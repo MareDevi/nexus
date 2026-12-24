@@ -1,6 +1,7 @@
 import { signal } from "nsh";
 import { SecretStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
+import { fetchUserViews } from "../../lib/emby/client";
 import {
   activeLibraryViews,
   activeServer,
@@ -11,6 +12,7 @@ import {
   fetchItemDetail,
   fetchLatestItems,
   fetchLibraryItems,
+  fetchNextUpItems,
   fetchResumeItems,
   fetchSeriesEpisodes,
   searchEmbyItems,
@@ -20,9 +22,17 @@ import {
   type EmbySessionAuth,
   type LibrarySortKey,
 } from "../../lib/emby/media";
+import type { EmbyLibraryView } from "../../lib/emby/types";
+
+export interface LibraryShelf {
+  view: EmbyLibraryView;
+  items: EmbyMediaItem[];
+}
 
 export const resumeItems = signal<EmbyMediaItem[]>([]);
+export const nextUpItems = signal<EmbyMediaItem[]>([]);
 export const latestItems = signal<EmbyMediaItem[]>([]);
+export const homeShelves = signal<LibraryShelf[]>([]);
 export const libraryItems = signal<EmbyMediaItem[]>([]);
 export const libraryTotalCount = signal<number>(0);
 export const selectedLibraryId = signal<string>("");
@@ -81,12 +91,37 @@ export async function loadHomeFeed(): Promise<void> {
   if (!session) return;
   try {
     await withDelayedSkeleton(showHomeSkeleton, async () => {
-      const [resume, latest] = await Promise.all([
-        fetchResumeItems(session, 10),
-        fetchLatestItems(session, 14),
+      let views = activeLibraryViews();
+      if (views.length === 0) {
+        views = await fetchUserViews(
+          session.url,
+          session.userId,
+          session.token,
+          session.deviceId,
+          session.deviceName,
+        );
+        activeLibraryViews.set(views);
+      }
+
+      const [resume, nextUp, latest, shelves] = await Promise.all([
+        fetchResumeItems(session, 12),
+        fetchNextUpItems(session, 12),
+        fetchLatestItems(session, 16),
+        Promise.all(
+          views.slice(0, 8).map(async (view) => {
+            try {
+              const items = await fetchLatestItems(session, 16, view.Id);
+              return { view, items };
+            } catch {
+              return { view, items: [] };
+            }
+          }),
+        ),
       ]);
       resumeItems.set(resume);
+      nextUpItems.set(nextUp);
       latestItems.set(latest);
+      homeShelves.set(shelves.filter((s) => s.items.length > 0));
     });
   } catch (err) {
     toast(err instanceof Error ? err.message : "加载首页内容失败");

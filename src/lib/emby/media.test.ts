@@ -4,6 +4,7 @@ import {
   buildEmbyImageUrl,
   fetchLatestItems,
   fetchLibraryItems,
+  fetchNextUpItems,
   formatBitrateMbps,
   formatFileSizeBytes,
   formatPositionTicks,
@@ -47,6 +48,11 @@ test("fetchLatestItems, fetchLibraryItems, searchEmbyItems, and setItemFavorite 
   const requested: Array<{ method: string; url: string }> = [];
   const fakeFetch: FetchLike = async (url, init) => {
     requested.push({ method: init?.method ?? "GET", url });
+    if (url.includes("/Shows/NextUp")) {
+      return jsonResponse({
+        Items: [{ Id: "ep-1", Name: "第四集", SeriesName: "人生切割术", Type: "Episode" }],
+      });
+    }
     if (url.includes("/Items/Latest")) {
       return jsonResponse([{ Id: "m1", Name: "沙丘 2", Type: "Movie", ProductionYear: 2024 }]);
     }
@@ -62,8 +68,12 @@ test("fetchLatestItems, fetchLibraryItems, searchEmbyItems, and setItemFavorite 
     });
   };
 
-  const latest = await fetchLatestItems(SESSION, 10, fakeFetch);
+  const latest = await fetchLatestItems(SESSION, 10, "view-movies", fakeFetch);
   expect(latest[0]?.Name).toBe("沙丘 2");
+  expect(requested[0]?.url).toContain("ParentId=view-movies");
+
+  const nextUp = await fetchNextUpItems(SESSION, 8, fakeFetch);
+  expect(nextUp[0]?.SeriesName).toBe("人生切割术");
 
   const lib = await fetchLibraryItems(
     SESSION,
@@ -71,14 +81,14 @@ test("fetchLatestItems, fetchLibraryItems, searchEmbyItems, and setItemFavorite 
     fakeFetch,
   );
   expect(lib.totalCount).toBe(418);
-  expect(requested[1]?.url).toContain("ParentId=view-movies");
-  expect(requested[1]?.url).toContain("Filters=IsUnplayed");
+  expect(requested[2]?.url).toContain("ParentId=view-movies");
+  expect(requested[2]?.url).toContain("Filters=IsUnplayed");
 
   const found = await searchEmbyItems(SESSION, "沙丘", 10, fakeFetch);
   expect(found.length).toBe(1);
 
   await setItemFavorite(SESSION, "m1", true, fakeFetch);
-  expect(requested[3]?.method).toBe("POST");
+  expect(requested[4]?.method).toBe("POST");
   await setItemFavorite(SESSION, "m1", false, fakeFetch);
-  expect(requested[4]?.method).toBe("DELETE");
+  expect(requested[5]?.method).toBe("DELETE");
 });

@@ -167,14 +167,18 @@ export async function fetchResumeItems(
 
 export async function fetchLatestItems(
   session: EmbySessionAuth,
-  limit = 14,
+  limit = 16,
+  parentId?: string,
   fetcher: FetchLike = fetch,
 ): Promise<EmbyMediaItem[]> {
   const baseUrl = normalizeServerUrl(session.url);
   const params = new URLSearchParams({
     Limit: String(limit),
-    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres",
+    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres,BackdropImageTags",
   });
+  if (parentId) {
+    params.set("ParentId", parentId);
+  }
   const res = await fetcher(
     `${baseUrl}/emby/Users/${encodeURIComponent(session.userId)}/Items/Latest?${params.toString()}`,
     { method: "GET", headers: authHeaders(session) },
@@ -182,6 +186,26 @@ export async function fetchLatestItems(
   if (!res.ok) throw new Error(`加载最近入库失败（HTTP ${res.status}）`);
   const data = (await res.json()) as EmbyMediaItem[] | { Items?: EmbyMediaItem[] };
   if (Array.isArray(data)) return data;
+  return Array.isArray(data?.Items) ? data.Items : [];
+}
+
+export async function fetchNextUpItems(
+  session: EmbySessionAuth,
+  limit = 12,
+  fetcher: FetchLike = fetch,
+): Promise<EmbyMediaItem[]> {
+  const baseUrl = normalizeServerUrl(session.url);
+  const params = new URLSearchParams({
+    UserId: session.userId,
+    Limit: String(limit),
+    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,BackdropImageTags",
+  });
+  const res = await fetcher(
+    `${baseUrl}/emby/Shows/NextUp?${params.toString()}`,
+    { method: "GET", headers: authHeaders(session) },
+  );
+  if (!res.ok) return [];
+  const data = (await res.json()) as { Items?: EmbyMediaItem[] };
   return Array.isArray(data?.Items) ? data.Items : [];
 }
 
