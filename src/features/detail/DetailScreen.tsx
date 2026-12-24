@@ -38,6 +38,7 @@ export function DetailScreen(props: DetailScreenProps) {
   const selectedSourceId = signal<string | null>(null);
   const selectedAudioIdx = signal<string | null>(null);
   const selectedSubIdx = signal<string | null>(null);
+  const selectedSeason = signal<number | null>(null);
 
   const srv = activeServer();
   const serverUrl = srv?.url ?? "";
@@ -45,7 +46,15 @@ export function DetailScreen(props: DetailScreenProps) {
   return (
     <Scroll style={{ flex: 1 }} contentStyle={{ width: "100%" }} smoothWheel>
       <View class="bg-background" style={{ width: "100%", paddingBottom: 48 }}>
-        <View class="px-8 py-4">
+        <View
+          class="px-8 py-4"
+          style={{
+            width: "100%",
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+          }}
+        >
           <Button
             label="返回"
             icon="chevron-left"
@@ -285,46 +294,160 @@ export function DetailScreen(props: DetailScreenProps) {
 
                       {detailEpisodes().length > 0 ? (
                         <TabsContent value="episodes">
-                          <View style={{ paddingTop: 14 }}>
-                            {detailEpisodes().map((ep) => (
-                              <View
-                                class="py-3 border-b border-border"
-                                style={{
-                                  flexDirection: "row",
-                                  alignItems: "center",
-                                  justifyContent: "space-between",
-                                  gap: 12,
-                                }}
-                              >
-                                <View style={{ flex: 1, gap: 2 }}>
-                                  <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
-                                    {ep.ParentIndexNumber ? `S${ep.ParentIndexNumber}` : ""}
-                                    {ep.IndexNumber
-                                      ? `E${String(ep.IndexNumber).padStart(2, "0")} · `
-                                      : ""}
-                                    {ep.Name}
-                                  </Text>
-                                  {ep.Overview ? (
-                                    <Text
-                                      class="text-muted-foreground line-clamp-1"
-                                      style={{ fontSize: 12 }}
-                                    >
-                                      {ep.Overview}
-                                    </Text>
-                                  ) : null}
+                          {(() => {
+                            const allEps = detailEpisodes();
+                            const seasonNumbers = Array.from(
+                              new Set(allEps.map((ep) => ep.ParentIndexNumber ?? 1)),
+                            ).sort((a, b) => {
+                              if (a === 0) return 1;
+                              if (b === 0) return -1;
+                              return a - b;
+                            });
+                            const activeSeason =
+                              selectedSeason() !== null && seasonNumbers.includes(selectedSeason()!)
+                                ? selectedSeason()!
+                                : (seasonNumbers[0] ?? 1);
+                            const seasonEps = allEps.filter(
+                              (ep) => (ep.ParentIndexNumber ?? 1) === activeSeason,
+                            );
+
+                            return (
+                              <View style={{ paddingTop: 16, gap: 16 }}>
+                                {seasonNumbers.length > 1 ? (
+                                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                                    {seasonNumbers.map((num) => (
+                                      <Button
+                                        label={num === 0 ? "特别篇" : `第 ${num} 季`}
+                                        size="sm"
+                                        variant={activeSeason === num ? "secondary" : "ghost"}
+                                        onPress={() => selectedSeason.set(num)}
+                                      />
+                                    ))}
+                                  </View>
+                                ) : null}
+
+                                <View style={{ gap: 14 }}>
+                                  {seasonEps.map((ep) => {
+                                    const epThumbTag = ep.ImageTags?.Primary;
+                                    const epThumbUrl =
+                                      serverUrl && epThumbTag
+                                        ? buildEmbyImageUrl(
+                                            serverUrl,
+                                            ep.Id,
+                                            "Primary",
+                                            epThumbTag,
+                                            480,
+                                          )
+                                        : null;
+                                    const epProgress = Math.min(
+                                      100,
+                                      Math.max(0, Math.round(ep.UserData?.PlayedPercentage ?? 0)),
+                                    );
+                                    const epPlayed = Boolean(ep.UserData?.Played);
+                                    const epLabel = ep.IndexNumber
+                                      ? `E${String(ep.IndexNumber).padStart(2, "0")}`
+                                      : "";
+
+                                    return (
+                                      <View
+                                        onPress={() => props.onPlayItem(ep)}
+                                        class="pb-4 border-b border-border"
+                                        style={{
+                                          flexDirection: "row",
+                                          alignItems: "center",
+                                          gap: 16,
+                                        }}
+                                      >
+                                        <View
+                                          class="rounded-md bg-card overflow-hidden"
+                                          style={{ width: 212, height: 120, position: "relative" }}
+                                        >
+                                          {epThumbUrl ? (
+                                            <Image
+                                              src={epThumbUrl}
+                                              class="object-cover"
+                                              style={{ width: 212, height: 120 }}
+                                            />
+                                          ) : (
+                                            <View
+                                              style={{
+                                                flex: 1,
+                                                alignItems: "center",
+                                                justifyContent: "center",
+                                              }}
+                                            >
+                                              <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
+                                                {epLabel || ep.Name}
+                                              </Text>
+                                            </View>
+                                          )}
+
+                                          {epProgress > 0 && epProgress < 95 ? (
+                                            <View
+                                              style={{
+                                                position: "absolute",
+                                                left: 8,
+                                                right: 8,
+                                                bottom: 8,
+                                                height: 3,
+                                                backgroundColor: "rgba(255,255,255,0.25)",
+                                                borderRadius: 99,
+                                              }}
+                                            >
+                                              <View
+                                                style={{
+                                                  width: `${epProgress}%`,
+                                                  height: 3,
+                                                  backgroundColor: "#f4f4f5",
+                                                  borderRadius: 99,
+                                                }}
+                                              />
+                                            </View>
+                                          ) : null}
+                                        </View>
+
+                                        <View style={{ flex: 1, gap: 6 }}>
+                                          <View
+                                            style={{
+                                              flexDirection: "row",
+                                              alignItems: "center",
+                                              justifyContent: "space-between",
+                                              gap: 12,
+                                            }}
+                                          >
+                                            <Text
+                                              class="text-foreground font-medium line-clamp-1"
+                                              style={{ fontSize: 14, flex: 1 }}
+                                            >
+                                              {epLabel ? `${epLabel} · ` : ""}
+                                              {ep.Name}
+                                            </Text>
+                                            <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                                              {[
+                                                epPlayed ? "已看" : "",
+                                                formatRuntimeTicks(ep.RunTimeTicks),
+                                              ]
+                                                .filter(Boolean)
+                                                .join(" · ")}
+                                            </Text>
+                                          </View>
+
+                                          {ep.Overview ? (
+                                            <Text
+                                              class="text-muted-foreground line-clamp-2"
+                                              style={{ fontSize: 12, lineHeight: 19 }}
+                                            >
+                                              {ep.Overview}
+                                            </Text>
+                                          ) : null}
+                                        </View>
+                                      </View>
+                                    );
+                                  })}
                                 </View>
-                                <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                                  {formatRuntimeTicks(ep.RunTimeTicks)}
-                                </Text>
-                                <Button
-                                  label="播放"
-                                  size="sm"
-                                  variant="ghost"
-                                  onPress={() => props.onPlayItem(ep)}
-                                />
                               </View>
-                            ))}
-                          </View>
+                            );
+                          })()}
                         </TabsContent>
                       ) : null}
 
