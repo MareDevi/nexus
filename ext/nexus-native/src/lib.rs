@@ -18,6 +18,7 @@ fn native(registry: &mut Registry) {
     registry
         .module::<DeviceInfo>()
         .module::<ConfigStore>()
+        .module::<CacheStore>()
         .module::<SecretStore>()
         .module::<LanDiscovery>();
 }
@@ -89,6 +90,60 @@ fn resolve_data_dir() -> PathBuf {
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_owned());
     PathBuf::from(home).join(".local").join("share").join("nexus")
+}
+
+fn resolve_cache_dir() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
+        && !xdg.trim().is_empty()
+    {
+        return PathBuf::from(xdg).join("nexus");
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_owned());
+    PathBuf::from(home).join(".cache").join("nexus")
+}
+
+/// Persistent XDG cache storage (`~/.cache/nexus/`) for Stale-While-Revalidate snapshots.
+#[module]
+pub struct CacheStore;
+
+#[module]
+impl CacheStore {
+    /// Reads a cached JSON payload by key, or returns `""` on miss.
+    pub fn read_cache(key: String) -> String {
+        read_cache_in_dir(&resolve_cache_dir(), &key).unwrap_or_default()
+    }
+
+    /// Atomically writes a JSON cache payload under `key`.
+    pub fn write_cache(key: String, json: String) -> bool {
+        write_cache_in_dir(&resolve_cache_dir(), &key, &json)
+    }
+}
+
+fn cache_file_path(dir: &Path, key: &str) -> PathBuf {
+    let safe: String = key
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    dir.join(format!("{safe}.json"))
+}
+
+fn read_cache_in_dir(dir: &Path, key: &str) -> Option<String> {
+    if key.trim().is_empty() {
+        return None;
+    }
+    fs::read_to_string(cache_file_path(dir, key)).ok()
+}
+
+fn write_cache_in_dir(dir: &Path, key: &str, json: &str) -> bool {
+    if key.trim().is_empty() || fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let target = cache_file_path(dir, key);
+    let tmp = target.with_extension("json.tmp");
+    if fs::write(&tmp, json.as_bytes()).is_err() {
+        return false;
+    }
+    fs::rename(&tmp, &target).is_ok()
 }
 
 /// Application configuration & custom theme directory storage.
@@ -350,5 +405,20 @@ mod tests {
             joined,
             r#"[{"Address":"http://192.168.1.8:8096","Id":"srv1","Name":"Home NAS"},{"Address":"http://192.168.1.9:8096","Id":"srv2","Name":"Studio"}]"#
         );
+    }
+
+    #[test]
+    fn cache_store_round_trips_atomically() {
+        let temp_dir = std::env::temp_dir().join(format!("nexus-cache-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+
+        assert!(write_cache_in_dir(&temp_dir, "home:srv-1", r#"{"ok":true}"#));
+        assert_eq!(
+            read_cache_in_dir(&temp_dir, "home:srv-1").as_deref(),
+            Some(r#"{"ok":true}"#)
+        );
+        assert_eq!(read_cache_in_dir(&temp_dir, "missing"), None);
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }
