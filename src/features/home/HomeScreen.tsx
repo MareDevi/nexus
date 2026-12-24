@@ -1,4 +1,4 @@
-import { Image, Scroll, Text, View, signal } from "nsh";
+import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
 import { Button, Skeleton } from "nsh-shadcn";
 import { PosterTile } from "../../components/media/PosterTile";
 import {
@@ -27,6 +27,8 @@ export function HomeScreen(props: HomeScreenProps) {
   const srv = activeServer();
   const serverUrl = srv?.url ?? "";
 
+  const heroHeight = () => Math.max(580, Math.round(windowSize().height * 0.62));
+
   const featuredItems = (): EmbyMediaItem[] => {
     const pool = [...resumeItems(), ...latestItems()];
     const seen = new Set<string>();
@@ -47,12 +49,12 @@ export function HomeScreen(props: HomeScreenProps) {
   };
 
   return (
-    <Scroll style={{ flex: 1 }}>
-      <View class="bg-background" style={{ flex: 1, paddingBottom: 64 }}>
+    <Scroll style={{ flex: 1 }} contentStyle={{ width: "100%" }} smoothWheel>
+      <View class="bg-background" style={{ width: "100%", paddingBottom: 64 }}>
         {showHomeSkeleton() ? (
-          <View style={{ gap: 28 }}>
-            <Skeleton style={{ height: 500, width: "100%" }} />
-            <View class="px-12" style={{ flexDirection: "row", gap: 20 }}>
+          <View style={{ width: "100%", gap: 28 }}>
+            <Skeleton style={{ height: heroHeight(), width: "100%" }} />
+            <View class="px-8" style={{ flexDirection: "row", gap: 20 }}>
               <Skeleton style={{ width: 180, height: 270 }} />
               <Skeleton style={{ width: 180, height: 270 }} />
               <Skeleton style={{ width: 180, height: 270 }} />
@@ -61,7 +63,7 @@ export function HomeScreen(props: HomeScreenProps) {
             </View>
           </View>
         ) : (
-          <View style={{ gap: 38 }}>
+          <View style={{ width: "100%", gap: 36 }}>
             {activeHero() ? (
               (() => {
                 const item = activeHero()!;
@@ -89,7 +91,8 @@ export function HomeScreen(props: HomeScreenProps) {
                   <View
                     class="bg-card"
                     style={{
-                      height: 510,
+                      width: "100%",
+                      height: heroHeight(),
                       position: "relative",
                       justifyContent: "flex-end",
                       overflow: "hidden",
@@ -105,12 +108,11 @@ export function HomeScreen(props: HomeScreenProps) {
                           left: 0,
                           right: 0,
                           bottom: 0,
-                          opacity: 0.68,
+                          opacity: 0.72,
                         }}
                       />
                     ) : null}
 
-                    {/* Clean dark readability veil over lower & left hero region */}
                     <View
                       style={{
                         position: "absolute",
@@ -118,13 +120,14 @@ export function HomeScreen(props: HomeScreenProps) {
                         left: 0,
                         right: 0,
                         bottom: 0,
-                        backgroundColor: "rgba(9, 9, 11, 0.42)",
+                        backgroundColor: "rgba(9, 9, 11, 0.38)",
                       }}
                     />
 
                     <View
-                      class="px-12 pb-12"
+                      class="px-8 pb-12"
                       style={{
+                        width: "100%",
                         flexDirection: "row",
                         alignItems: "flex-end",
                         justifyContent: "space-between",
@@ -133,19 +136,19 @@ export function HomeScreen(props: HomeScreenProps) {
                     >
                       <View style={{ maxWidth: 680, gap: 12 }}>
                         {metaParts.length > 0 ? (
-                          <Text class="text-foreground/80" style={{ fontSize: 13 }}>
+                          <Text class="text-foreground/85" style={{ fontSize: 13 }}>
                             {metaParts.join("  ·  ")}
                           </Text>
                         ) : null}
                         <Text
                           class="text-foreground font-semibold"
-                          style={{ fontSize: 44, lineHeight: 48 }}
+                          style={{ fontSize: 46, lineHeight: 50 }}
                         >
                           {item.SeriesName ? `${item.SeriesName} · ${item.Name}` : item.Name}
                         </Text>
                         {item.Overview ? (
                           <Text
-                            class="text-foreground/75 line-clamp-2"
+                            class="text-foreground/80 line-clamp-2"
                             style={{ fontSize: 14, lineHeight: 22 }}
                           >
                             {item.Overview}
@@ -182,7 +185,7 @@ export function HomeScreen(props: HomeScreenProps) {
                               heroIndex.set((heroIndex() - 1 + list.length) % list.length)
                             }
                           />
-                          <Text class="text-foreground/70" style={{ fontSize: 12 }}>
+                          <Text class="text-foreground/75" style={{ fontSize: 12 }}>
                             {(heroIndex() % list.length) + 1} / {list.length}
                           </Text>
                           <Button
@@ -199,7 +202,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 );
               })()
             ) : (
-              <View class="px-12 pt-24 pb-12" style={{ gap: 8 }}>
+              <View class="px-8 pt-24 pb-12" style={{ gap: 8 }}>
                 <Text class="text-foreground font-semibold" style={{ fontSize: 22 }}>
                   媒体库已就绪
                 </Text>
@@ -210,12 +213,14 @@ export function HomeScreen(props: HomeScreenProps) {
             )}
 
             {resumeItems().length > 0 ? (
-              <View class="px-12" style={{ gap: 14 }}>
-                <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
-                  继续观看
-                </Text>
-                <Scroll horizontal>
-                  <View style={{ flexDirection: "row", gap: 20 }}>
+              <View style={{ width: "100%", gap: 14 }}>
+                <View class="px-8">
+                  <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
+                    继续观看
+                  </Text>
+                </View>
+                <Scroll horizontal scrollbar={false} fadingEdgeLength={{ end: 40 }}>
+                  <View style={{ flexDirection: "row", gap: 20, paddingLeft: 32, paddingRight: 32 }}>
                     {resumeItems().map((item) => (
                       <PosterTile
                         item={item}
@@ -230,12 +235,14 @@ export function HomeScreen(props: HomeScreenProps) {
             ) : null}
 
             {nextUpItems().length > 0 ? (
-              <View class="px-12" style={{ gap: 14 }}>
-                <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
-                  下一集待播
-                </Text>
-                <Scroll horizontal>
-                  <View style={{ flexDirection: "row", gap: 20 }}>
+              <View style={{ width: "100%", gap: 14 }}>
+                <View class="px-8">
+                  <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
+                    下一集待播
+                  </Text>
+                </View>
+                <Scroll horizontal scrollbar={false} fadingEdgeLength={{ end: 40 }}>
+                  <View style={{ flexDirection: "row", gap: 20, paddingLeft: 32, paddingRight: 32 }}>
                     {nextUpItems().map((item) => (
                       <PosterTile
                         item={item}
@@ -250,20 +257,49 @@ export function HomeScreen(props: HomeScreenProps) {
             ) : null}
 
             {activeLibraryViews().length > 0 ? (
-              <View class="px-12" style={{ gap: 12 }}>
-                <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
-                  我的媒体库
-                </Text>
-                <Scroll horizontal>
-                  <View style={{ flexDirection: "row", gap: 10 }}>
-                    {activeLibraryViews().map((view) => (
-                      <Button
-                        label={view.Name}
-                        variant="secondary"
-                        size="sm"
-                        onPress={() => props.onSelectLibrary(view.Id)}
-                      />
-                    ))}
+              <View style={{ width: "100%", gap: 14 }}>
+                <View class="px-8">
+                  <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
+                    我的媒体库
+                  </Text>
+                </View>
+                <Scroll horizontal scrollbar={false} fadingEdgeLength={{ end: 40 }}>
+                  <View style={{ flexDirection: "row", gap: 18, paddingLeft: 32, paddingRight: 32 }}>
+                    {activeLibraryViews().map((view) => {
+                      const coverTag = view.ImageTags?.Primary;
+                      const coverUrl =
+                        serverUrl && coverTag
+                          ? buildEmbyImageUrl(serverUrl, view.Id, "Primary", coverTag, 640)
+                          : null;
+                      return (
+                        <View
+                          onPress={() => props.onSelectLibrary(view.Id)}
+                          class="rounded-md bg-card overflow-hidden"
+                          style={{ width: 280, height: 158, position: "relative" }}
+                        >
+                          {coverUrl ? (
+                            <Image
+                              src={coverUrl}
+                              class="object-cover"
+                              style={{ width: 280, height: 158 }}
+                            />
+                          ) : (
+                            <View
+                              style={{
+                                flex: 1,
+                                alignItems: "center",
+                                justifyContent: "center",
+                                padding: 16,
+                              }}
+                            >
+                              <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
+                                {view.Name}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+                      );
+                    })}
                   </View>
                 </Scroll>
               </View>
@@ -271,9 +307,11 @@ export function HomeScreen(props: HomeScreenProps) {
 
             {homeShelves().length > 0 ? (
               homeShelves().map((shelf) => (
-                <View class="px-12" style={{ gap: 14 }}>
+                <View style={{ width: "100%", gap: 14 }}>
                   <View
+                    class="px-8"
                     style={{
+                      width: "100%",
                       flexDirection: "row",
                       alignItems: "center",
                       justifyContent: "space-between",
@@ -290,8 +328,8 @@ export function HomeScreen(props: HomeScreenProps) {
                       onPress={() => props.onSelectLibrary(shelf.view.Id)}
                     />
                   </View>
-                  <Scroll horizontal>
-                    <View style={{ flexDirection: "row", gap: 20 }}>
+                  <Scroll horizontal scrollbar={false} fadingEdgeLength={{ end: 40 }}>
+                    <View style={{ flexDirection: "row", gap: 20, paddingLeft: 32, paddingRight: 32 }}>
                       {shelf.items.map((item) => (
                         <PosterTile
                           item={item}
@@ -304,9 +342,11 @@ export function HomeScreen(props: HomeScreenProps) {
                 </View>
               ))
             ) : latestItems().length > 0 ? (
-              <View class="px-12" style={{ gap: 14 }}>
+              <View style={{ width: "100%", gap: 14 }}>
                 <View
+                  class="px-8"
                   style={{
+                    width: "100%",
                     flexDirection: "row",
                     alignItems: "center",
                     justifyContent: "space-between",
@@ -323,8 +363,8 @@ export function HomeScreen(props: HomeScreenProps) {
                     onPress={() => props.onSelectLibrary()}
                   />
                 </View>
-                <Scroll horizontal>
-                  <View style={{ flexDirection: "row", gap: 20 }}>
+                <Scroll horizontal scrollbar={false} fadingEdgeLength={{ end: 40 }}>
+                  <View style={{ flexDirection: "row", gap: 20, paddingLeft: 32, paddingRight: 32 }}>
                     {latestItems().map((item) => (
                       <PosterTile
                         item={item}

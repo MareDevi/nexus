@@ -43,9 +43,9 @@ export function DetailScreen(props: DetailScreenProps) {
   const serverUrl = srv?.url ?? "";
 
   return (
-    <Scroll style={{ flex: 1 }}>
-      <View class="bg-background" style={{ flex: 1, paddingBottom: 48 }}>
-        <View class="px-12 py-4">
+    <Scroll style={{ flex: 1 }} contentStyle={{ width: "100%" }} smoothWheel>
+      <View class="bg-background" style={{ width: "100%", paddingBottom: 48 }}>
+        <View class="px-8 py-4">
           <Button
             label="返回"
             icon="chevron-left"

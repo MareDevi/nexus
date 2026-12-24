@@ -32,8 +32,8 @@ export function LibraryScreen(props: LibraryScreenProps) {
   const items = () => (props.mode === "favorites" ? favoriteItems() : libraryItems());
 
   return (
-    <Scroll style={{ flex: 1 }}>
-      <View class="px-12 py-6 bg-background" style={{ flex: 1, gap: 20 }}>
+    <Scroll style={{ flex: 1 }} contentStyle={{ width: "100%" }} smoothWheel>
+      <View class="px-8 py-6 bg-background" style={{ width: "100%", gap: 20 }}>
         {props.mode === "library" ? (
           <View style={{ gap: 14 }}>
             <View
