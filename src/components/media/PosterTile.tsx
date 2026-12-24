@@ -5,13 +5,14 @@ export interface PosterTileProps {
   item: EmbyMediaItem;
   serverUrl: string;
   variant?: "portrait" | "landscape";
+  width?: number;
   onOpen: (itemId: string) => void;
 }
 
 export function PosterTile(props: PosterTileProps) {
   const isLandscape = props.variant === "landscape";
-  const width = isLandscape ? 288 : 180;
-  const height = isLandscape ? 162 : 270;
+  const width = props.width ?? (isLandscape ? 288 : 180);
+  const height = isLandscape ? Math.round(width * (9 / 16)) : Math.round(width * 1.5);
 
   const backdropTag = props.item.BackdropImageTags?.[0];
   const primaryTag = props.item.ImageTags?.Primary;

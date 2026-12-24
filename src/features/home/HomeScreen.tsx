@@ -1,5 +1,6 @@
 import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
 import { Button, Skeleton } from "nsh-shadcn";
+import { HorizontalShelf } from "../../components/media/HorizontalShelf";
 import { PosterTile } from "../../components/media/PosterTile";
 import {
   buildEmbyImageUrl,
@@ -213,168 +214,120 @@ export function HomeScreen(props: HomeScreenProps) {
             )}
 
             {resumeItems().length > 0 ? (
-              <View style={{ width: "100%", gap: 14 }}>
-                <View class="px-8">
-                  <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
-                    继续观看
-                  </Text>
-                </View>
-                <Scroll horizontal scrollbar={false} fadingEdgeLength={{ end: 40 }}>
-                  <View style={{ flexDirection: "row", gap: 20, paddingLeft: 32, paddingRight: 32 }}>
-                    {resumeItems().map((item) => (
-                      <PosterTile
-                        item={item}
-                        serverUrl={serverUrl}
-                        variant="landscape"
-                        onOpen={props.onOpenDetail}
-                      />
-                    ))}
-                  </View>
-                </Scroll>
-              </View>
+              <HorizontalShelf title="继续观看" stepPx={620}>
+                {resumeItems().map((item) => (
+                  <PosterTile
+                    item={item}
+                    serverUrl={serverUrl}
+                    variant="landscape"
+                    onOpen={props.onOpenDetail}
+                  />
+                ))}
+              </HorizontalShelf>
             ) : null}
 
             {nextUpItems().length > 0 ? (
-              <View style={{ width: "100%", gap: 14 }}>
-                <View class="px-8">
-                  <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
-                    下一集待播
-                  </Text>
-                </View>
-                <Scroll horizontal scrollbar={false} fadingEdgeLength={{ end: 40 }}>
-                  <View style={{ flexDirection: "row", gap: 20, paddingLeft: 32, paddingRight: 32 }}>
-                    {nextUpItems().map((item) => (
-                      <PosterTile
-                        item={item}
-                        serverUrl={serverUrl}
-                        variant="landscape"
-                        onOpen={props.onOpenDetail}
-                      />
-                    ))}
-                  </View>
-                </Scroll>
-              </View>
+              <HorizontalShelf title="下一集待播" stepPx={620}>
+                {nextUpItems().map((item) => (
+                  <PosterTile
+                    item={item}
+                    serverUrl={serverUrl}
+                    variant="landscape"
+                    onOpen={props.onOpenDetail}
+                  />
+                ))}
+              </HorizontalShelf>
             ) : null}
 
             {activeLibraryViews().length > 0 ? (
-              <View style={{ width: "100%", gap: 14 }}>
-                <View class="px-8">
-                  <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
-                    我的媒体库
-                  </Text>
-                </View>
-                <Scroll horizontal scrollbar={false} fadingEdgeLength={{ end: 40 }}>
-                  <View style={{ flexDirection: "row", gap: 18, paddingLeft: 32, paddingRight: 32 }}>
-                    {activeLibraryViews().map((view) => {
-                      const coverTag = view.ImageTags?.Primary;
-                      const coverUrl =
-                        serverUrl && coverTag
-                          ? buildEmbyImageUrl(serverUrl, view.Id, "Primary", coverTag, 640)
-                          : null;
-                      return (
-                        <View
-                          onPress={() => props.onSelectLibrary(view.Id)}
-                          class="rounded-md bg-card overflow-hidden"
-                          style={{ width: 280, height: 158, position: "relative" }}
-                        >
-                          {coverUrl ? (
-                            <Image
-                              src={coverUrl}
-                              class="object-cover"
-                              style={{ width: 280, height: 158 }}
-                            />
-                          ) : (
-                            <View
-                              style={{
-                                flex: 1,
-                                alignItems: "center",
-                                justifyContent: "center",
-                                padding: 16,
-                              }}
-                            >
-                              <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
-                                {view.Name}
-                              </Text>
-                            </View>
-                          )}
-                        </View>
-                      );
-                    })}
-                  </View>
-                </Scroll>
-              </View>
+              <HorizontalShelf title="我的媒体库" stepPx={600}>
+                {activeLibraryViews().map((view) => {
+                  const coverTag = view.ImageTags?.Primary;
+                  const coverUrl =
+                    serverUrl && coverTag
+                      ? buildEmbyImageUrl(serverUrl, view.Id, "Primary", coverTag, 640)
+                      : null;
+                  return (
+                    <View
+                      onPress={() => props.onSelectLibrary(view.Id)}
+                      style={{ width: 280, gap: 8 }}
+                    >
+                      <View
+                        class="rounded-md bg-card overflow-hidden"
+                        style={{ width: 280, height: 158, position: "relative" }}
+                      >
+                        {coverUrl ? (
+                          <Image
+                            src={coverUrl}
+                            class="object-cover"
+                            style={{ width: 280, height: 158 }}
+                          />
+                        ) : (
+                          <View
+                            style={{
+                              flex: 1,
+                              alignItems: "center",
+                              justifyContent: "center",
+                              padding: 16,
+                            }}
+                          >
+                            <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
+                              {view.Name}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                      <Text class="text-foreground font-medium line-clamp-1" style={{ fontSize: 13 }}>
+                        {view.Name}
+                      </Text>
+                    </View>
+                  );
+                })}
+              </HorizontalShelf>
             ) : null}
 
             {homeShelves().length > 0 ? (
               homeShelves().map((shelf) => (
-                <View style={{ width: "100%", gap: 14 }}>
-                  <View
-                    class="px-8"
-                    style={{
-                      width: "100%",
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                    }}
-                  >
-                    <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
-                      最新 · {shelf.view.Name}
-                    </Text>
+                <HorizontalShelf
+                  title={`最新 · ${shelf.view.Name}`}
+                  action={
                     <Button
                       label="查看全部"
-                      icon="chevron-right"
                       variant="ghost"
                       size="sm"
                       onPress={() => props.onSelectLibrary(shelf.view.Id)}
                     />
-                  </View>
-                  <Scroll horizontal scrollbar={false} fadingEdgeLength={{ end: 40 }}>
-                    <View style={{ flexDirection: "row", gap: 20, paddingLeft: 32, paddingRight: 32 }}>
-                      {shelf.items.map((item) => (
-                        <PosterTile
-                          item={item}
-                          serverUrl={serverUrl}
-                          onOpen={props.onOpenDetail}
-                        />
-                      ))}
-                    </View>
-                  </Scroll>
-                </View>
+                  }
+                >
+                  {shelf.items.map((item) => (
+                    <PosterTile
+                      item={item}
+                      serverUrl={serverUrl}
+                      onOpen={props.onOpenDetail}
+                    />
+                  ))}
+                </HorizontalShelf>
               ))
             ) : latestItems().length > 0 ? (
-              <View style={{ width: "100%", gap: 14 }}>
-                <View
-                  class="px-8"
-                  style={{
-                    width: "100%",
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                  }}
-                >
-                  <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
-                    最近入库
-                  </Text>
+              <HorizontalShelf
+                title="最近入库"
+                action={
                   <Button
                     label="浏览全部媒体库"
-                    icon="chevron-right"
                     variant="ghost"
                     size="sm"
                     onPress={() => props.onSelectLibrary()}
                   />
-                </View>
-                <Scroll horizontal scrollbar={false} fadingEdgeLength={{ end: 40 }}>
-                  <View style={{ flexDirection: "row", gap: 20, paddingLeft: 32, paddingRight: 32 }}>
-                    {latestItems().map((item) => (
-                      <PosterTile
-                        item={item}
-                        serverUrl={serverUrl}
-                        onOpen={props.onOpenDetail}
-                      />
-                    ))}
-                  </View>
-                </Scroll>
-              </View>
+                }
+              >
+                {latestItems().map((item) => (
+                  <PosterTile
+                    item={item}
+                    serverUrl={serverUrl}
+                    onOpen={props.onOpenDetail}
+                  />
+                ))}
+              </HorizontalShelf>
             ) : null}
           </View>
         )}

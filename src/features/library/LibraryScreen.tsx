@@ -1,4 +1,4 @@
-import { Scroll, Text, View } from "nsh";
+import { Scroll, Text, View, windowSize } from "nsh";
 import { Button, Select, Separator, Skeleton, Switch } from "nsh-shadcn";
 import { PosterTile } from "../../components/media/PosterTile";
 import type { LibrarySortKey } from "../../lib/emby/media";
@@ -30,6 +30,13 @@ export function LibraryScreen(props: LibraryScreenProps) {
   const srv = activeServer();
   const serverUrl = srv?.url ?? "";
   const items = () => (props.mode === "favorites" ? favoriteItems() : libraryItems());
+
+  const gridGap = 20;
+  const tileWidth = () => {
+    const avail = Math.max(560, windowSize().width - 64);
+    const cols = Math.max(3, Math.floor((avail + gridGap) / 200));
+    return Math.floor((avail - (cols - 1) * gridGap) / cols);
+  };
 
   return (
     <Scroll style={{ flex: 1 }} contentStyle={{ width: "100%" }} smoothWheel>
@@ -131,11 +138,12 @@ export function LibraryScreen(props: LibraryScreenProps) {
             </Text>
           </View>
         ) : (
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 18 }}>
+          <View style={{ width: "100%", flexDirection: "row", flexWrap: "wrap", gap: gridGap }}>
             {items().map((item) => (
               <PosterTile
                 item={item}
                 serverUrl={serverUrl}
+                width={tileWidth()}
                 onOpen={props.onOpenDetail}
               />
             ))}
