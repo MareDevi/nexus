@@ -363,6 +363,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         (guard.hwdec.clone(), guard.ctx.clone(), guard.pending_load.take())
     };
 
+    mpv_ffi::ensure_c_numeric_locale();
     // SAFETY: Creating and initializing libmpv handle on the GTK main thread.
     let handle = unsafe { mpv_ffi::mpv_create() };
     if handle.is_null() {

@@ -137,7 +137,11 @@ unsafe extern "C" {
 
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    fn setlocale(category: c_int, locale: *const c_char) -> *const c_char;
 }
+
+#[cfg(target_os = "linux")]
+const LC_NUMERIC: c_int = 1;
 
 #[cfg(target_os = "linux")]
 const RTLD_LAZY: c_int = 0x0001;
@@ -145,6 +149,18 @@ const RTLD_LAZY: c_int = 0x0001;
 const RTLD_LOCAL: c_int = 0x0000;
 #[cfg(target_os = "linux")]
 const RTLD_DEFAULT: *mut c_void = ptr::null_mut();
+
+/// Resets `LC_NUMERIC` to `"C"` as required by `libmpv` before `mpv_create()`.
+/// GTK4 initializes the process locale from the environment, which causes
+/// `mpv_create()` to return `NULL` under non-C numeric locales.
+#[cfg(target_os = "linux")]
+pub fn ensure_c_numeric_locale() {
+    // SAFETY: Setting `LC_NUMERIC` to `"C"` on the main thread before `mpv_create()`
+    // is explicitly required by libmpv.
+    unsafe {
+        setlocale(LC_NUMERIC, c"C".as_ptr());
+    }
+}
 
 /// Formats the packed `mpv_client_api_version()` integer (`(major << 16) | minor`) as `"major.minor"`.
 pub fn format_api_version(raw: u64) -> String {
