@@ -13,14 +13,14 @@ export interface FloatingNavProps {
 export function FloatingNav(props: FloatingNavProps) {
   return (
     <View
-      class="w-full px-8 py-3 border-b border-border bg-background"
+      class="w-full px-8 py-4 bg-background"
       style={{
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "space-between",
       }}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 20 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
         {props.route === "settings" ? (
           <Button
             label="返回"
@@ -34,30 +34,33 @@ export function FloatingNav(props: FloatingNavProps) {
             Nexus
           </Text>
         )}
-
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-          <Button
-            label="首页"
-            variant={props.route === "home" ? "secondary" : "ghost"}
-            size="sm"
-            onPress={() => props.onNavigate("home")}
-          />
-          <Button
-            label="媒体库"
-            variant={props.route === "library" ? "secondary" : "ghost"}
-            size="sm"
-            onPress={() => props.onNavigate("library")}
-          />
-          <Button
-            label="收藏"
-            variant={props.route === "favorites" ? "secondary" : "ghost"}
-            size="sm"
-            onPress={() => props.onNavigate("favorites")}
-          />
-        </View>
       </View>
 
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+      <View
+        class="p-1 rounded-full bg-card border border-border"
+        style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
+      >
+        <Button
+          label="首页"
+          variant={props.route === "home" ? "secondary" : "ghost"}
+          size="sm"
+          onPress={() => props.onNavigate("home")}
+        />
+        <Button
+          label="媒体库"
+          variant={props.route === "library" ? "secondary" : "ghost"}
+          size="sm"
+          onPress={() => props.onNavigate("library")}
+        />
+        <Button
+          label="收藏"
+          variant={props.route === "favorites" ? "secondary" : "ghost"}
+          size="sm"
+          onPress={() => props.onNavigate("favorites")}
+        />
+      </View>
+
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
         {props.serverName ? (
           <Button
             label={props.serverName}

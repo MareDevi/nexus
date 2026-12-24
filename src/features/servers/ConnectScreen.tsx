@@ -159,10 +159,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
           <Separator />
 
           {savedServers().length === 0 ? (
-            <View
-              class="p-10 rounded-lg border border-border bg-card"
-              style={{ alignItems: "center", gap: 8 }}
-            >
+            <View class="py-12" style={{ alignItems: "center", gap: 8 }}>
               <Text class="text-foreground font-medium" style={{ fontSize: 15 }}>
                 暂无已保存的服务器
               </Text>
@@ -171,10 +168,10 @@ export function ConnectScreen(props: ConnectScreenProps) {
               </Text>
             </View>
           ) : (
-            <View style={{ gap: 10 }}>
+            <View>
               {savedServers().map((srv) => (
                 <View
-                  class="p-4 rounded-lg border border-border bg-card"
+                  class="py-4 border-b border-border"
                   style={{
                     flexDirection: "row",
                     alignItems: "center",
@@ -190,11 +187,11 @@ export function ConnectScreen(props: ConnectScreenProps) {
                       {srv.url} · {srv.username}
                     </Text>
                   </View>
-                  <View style={{ flexDirection: "row", gap: 6 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                     <Button
                       label="进入"
                       size="sm"
-                      variant="default"
+                      variant="secondary"
                       disabled={connecting()}
                       onPress={() => void handleSelectSaved(srv.id)}
                     />
@@ -212,13 +209,13 @@ export function ConnectScreen(props: ConnectScreenProps) {
           )}
 
           {discoveredServers().length > 0 ? (
-            <View style={{ gap: 10 }}>
+            <View style={{ gap: 6 }}>
               <Text class="text-muted-foreground font-medium" style={{ fontSize: 12 }}>
                 局域网发现的服务器
               </Text>
               {discoveredServers().map((item) => (
                 <View
-                  class="p-3 rounded-lg border border-border bg-card"
+                  class="py-3 border-b border-border"
                   style={{
                     flexDirection: "row",
                     alignItems: "center",
@@ -236,7 +233,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                   <Button
                     label="连接"
                     size="sm"
-                    variant="secondary"
+                    variant="ghost"
                     onPress={() => openAddDialog(item.address)}
                   />
                 </View>
