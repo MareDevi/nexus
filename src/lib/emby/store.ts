@@ -86,6 +86,7 @@ export async function connectAndSaveServer(
   rawUrl: string,
   username: string,
   password: string,
+  customName?: string,
 ): Promise<EmbyServerConfig> {
   const normalizedUrl = normalizeServerUrl(rawUrl);
   const { info, latencyMs } = await pingEmbyServer(normalizedUrl);
@@ -98,9 +99,10 @@ export async function connectAndSaveServer(
   );
 
   const serverId = auth.ServerId || info.Id;
+  const resolvedName = customName?.trim() || info.ServerName || normalizedUrl;
   const server: EmbyServerConfig = {
     id: serverId,
-    name: info.ServerName || normalizedUrl,
+    name: resolvedName,
     url: normalizedUrl,
     userId: auth.User.Id,
     username: auth.User.Name || username.trim(),

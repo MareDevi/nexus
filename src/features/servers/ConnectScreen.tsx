@@ -12,9 +12,15 @@ import {
   Field,
   FieldLabel,
   Input,
+  Select,
   Separator,
   toast,
 } from "nsh-shadcn";
+import {
+  composeServerUrl,
+  parseServerAddressInput,
+  type ServerProtocol,
+} from "../../lib/emby/client";
 import {
   activateSavedServer,
   connectAndSaveServer,
@@ -29,19 +35,42 @@ export interface ConnectScreenProps {
   onOpenSettings: () => void;
 }
 
+const PROTOCOL_ITEMS = [
+  { value: "http://", title: "http://" },
+  { value: "https://", title: "https://" },
+];
+
 export function ConnectScreen(props: ConnectScreenProps) {
   const addDialogOpen = signal(false);
-  const serverUrl = signal("");
+  const customName = signal("");
+  const protocol = signal<ServerProtocol>("http://");
+  const serverHost = signal("");
+  const serverPort = signal("");
   const username = signal("");
   const password = signal("");
+  const showPassword = signal(false);
   const connecting = signal(false);
   const scanning = signal(false);
   const errorText = signal<string | null>(null);
 
-  function openAddDialog(prefillUrl = "") {
+  function applyAddressPaste(raw: string) {
+    const parsed = parseServerAddressInput(raw);
+    if (parsed.protocol) {
+      protocol.set(parsed.protocol);
+    }
+    if (parsed.port !== undefined) {
+      serverPort.set(parsed.port);
+    }
+    serverHost.set(parsed.host);
+  }
+
+  function openAddDialog(prefillUrl = "", prefillName = "") {
     errorText.set(null);
+    if (prefillName) {
+      customName.set(prefillName);
+    }
     if (prefillUrl) {
-      serverUrl.set(prefillUrl);
+      applyAddressPaste(prefillUrl);
     }
     addDialogOpen.set(true);
   }
@@ -50,7 +79,8 @@ export function ConnectScreen(props: ConnectScreenProps) {
     errorText.set(null);
     connecting.set(true);
     try {
-      const server = await connectAndSaveServer(serverUrl(), username(), password());
+      const fullUrl = composeServerUrl(protocol(), serverHost(), serverPort());
+      const server = await connectAndSaveServer(fullUrl, username(), password(), customName());
       addDialogOpen.set(false);
       toast(`已连接到 ${server.name}`);
       props.onConnected();
@@ -234,7 +264,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                     label="连接"
                     size="sm"
                     variant="ghost"
-                    onPress={() => openAddDialog(item.address)}
+                    onPress={() => openAddDialog(item.address, item.name)}
                   />
                 </View>
               ))}
@@ -247,7 +277,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
         <DialogContent class="text-foreground">
           <DialogHeader>
             <DialogTitle text="添加 Emby 服务器" />
-            <DialogDescription text="输入服务器地址与账号，登录凭证将安全保存于系统钥匙串。" />
+            <DialogDescription text="粘贴完整链接可自动识别协议与端口；服务器名称留空将自动从服务端获取。" />
           </DialogHeader>
 
           <View style={{ gap: 14, paddingTop: 8, paddingBottom: 8 }}>
@@ -258,13 +288,46 @@ export function ConnectScreen(props: ConnectScreenProps) {
             ) : null}
 
             <Field>
-              <FieldLabel label="服务器地址" />
+              <FieldLabel label="名称（可选）" />
               <Input
-                value={serverUrl()}
-                placeholder="例如 http://192.168.1.8:8096"
-                type="url"
-                onChange={(e) => serverUrl.set(e.value)}
+                value={customName()}
+                placeholder="留空则自动使用 Emby 服务器名称"
+                onChange={(e) => customName.set(e.value)}
               />
+            </Field>
+
+            <Field>
+              <FieldLabel label="服务器地址与端口" />
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <View style={{ width: 108 }}>
+                  <Select
+                    items={PROTOCOL_ITEMS}
+                    value={protocol()}
+                    accessibilityLabel="协议"
+                    onValueChange={(e) => {
+                      if (e.value === "http://" || e.value === "https://") {
+                        protocol.set(e.value);
+                      }
+                    }}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Input
+                    value={serverHost()}
+                    placeholder="地址（支持粘贴完整 URL）"
+                    type="url"
+                    onChange={(e) => applyAddressPaste(e.value)}
+                  />
+                </View>
+                <View style={{ width: 92 }}>
+                  <Input
+                    value={serverPort()}
+                    placeholder="端口"
+                    type="number"
+                    onChange={(e) => serverPort.set(e.value)}
+                  />
+                </View>
+              </View>
             </Field>
 
             <Field>
@@ -278,13 +341,24 @@ export function ConnectScreen(props: ConnectScreenProps) {
 
             <Field>
               <FieldLabel label="密码" />
-              <Input
-                value={password()}
-                placeholder="输入密码（无密码可留空）"
-                type="password"
-                onChange={(e) => password.set(e.value)}
-                onSubmit={() => void handleConnect()}
-              />
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <View style={{ flex: 1 }}>
+                  <Input
+                    value={password()}
+                    placeholder="输入密码（无密码可留空）"
+                    type={showPassword() ? "text" : "password"}
+                    onChange={(e) => password.set(e.value)}
+                    onSubmit={() => void handleConnect()}
+                  />
+                </View>
+                <Button
+                  icon={showPassword() ? "eye-off" : "eye"}
+                  variant="outline"
+                  size="icon"
+                  accessibilityLabel={showPassword() ? "隐藏密码" : "显示密码"}
+                  onPress={() => showPassword.set(!showPassword())}
+                />
+              </View>
             </Field>
           </View>
 
@@ -296,7 +370,8 @@ export function ConnectScreen(props: ConnectScreenProps) {
               onPress={() => addDialogOpen.set(false)}
             />
             <Button
-              label={connecting() ? "正在连接…" : "连接并保存"}
+              label={connecting() ? "正在连接…" : "添加并连接"}
+              icon="plus"
               variant="default"
               disabled={connecting()}
               onPress={() => void handleConnect()}

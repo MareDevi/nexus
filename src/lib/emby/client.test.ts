@@ -2,12 +2,43 @@ import { expect, test } from "nsh/test";
 import {
   authenticateByName,
   buildEmbyAuthHeader,
+  composeServerUrl,
   fetchUserViews,
   normalizeServerUrl,
   parseDiscoveredServers,
+  parseServerAddressInput,
   pingEmbyServer,
   type FetchLike,
 } from "./client";
+
+test("parseServerAddressInput splits pasted URLs into protocol, host/path, and port", () => {
+  expect(parseServerAddressInput("https://emby.example.net:8920/media/")).toEqual({
+    protocol: "https://",
+    host: "emby.example.net/media",
+    port: "8920",
+  });
+  expect(parseServerAddressInput("192.168.1.8:8096")).toEqual({
+    protocol: undefined,
+    host: "192.168.1.8",
+    port: "8096",
+  });
+  expect(parseServerAddressInput("http://192.168.1.8")).toEqual({
+    protocol: "http://",
+    host: "192.168.1.8",
+    port: undefined,
+  });
+});
+
+test("composeServerUrl combines protocol, host, subpath, and optional port cleanly", () => {
+  expect(composeServerUrl("http://", "192.168.1.8", "8096")).toBe("http://192.168.1.8:8096");
+  expect(composeServerUrl("https://", "emby.example.net/emby", "443")).toBe(
+    "https://emby.example.net/emby",
+  );
+  expect(composeServerUrl("https://", "emby.example.net/sub", "8920")).toBe(
+    "https://emby.example.net:8920/sub",
+  );
+  expect(() => composeServerUrl("http://", "192.168.1.8", "abc")).toThrow("端口格式无效");
+});
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {

@@ -11,6 +11,78 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 const CLIENT_NAME = "Nexus";
 const CLIENT_VERSION = "1.0.0";
 
+export type ServerProtocol = "http://" | "https://";
+
+export interface ParsedServerInput {
+  protocol?: ServerProtocol;
+  host: string;
+  port?: string;
+}
+
+/**
+ * Parses a pasted/typed server address (like Tsukimi):
+ * e.g. "https://emby.example.net:8920/media" -> { protocol: "https://", host: "emby.example.net/media", port: "8920" }
+ * e.g. "192.168.1.8:8096" -> { host: "192.168.1.8", port: "8096" }
+ */
+export function parseServerAddressInput(raw: string): ParsedServerInput {
+  const trimmed = raw.trim();
+  if (!trimmed) return { host: "" };
+
+  let protocol: ServerProtocol | undefined;
+  let rest = trimmed;
+  if (/^https:\/\//i.test(rest)) {
+    protocol = "https://";
+    rest = rest.replace(/^https:\/\//i, "");
+  } else if (/^http:\/\//i.test(rest)) {
+    protocol = "http://";
+    rest = rest.replace(/^http:\/\//i, "");
+  }
+
+  // Only split port when the input looks like a full URL or host:port paste
+  const parsed = URL.parse(`${protocol ?? "http://"}${rest}`);
+  if (parsed && parsed.hostname && (protocol || parsed.port)) {
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    const hostWithPath = cleanPath ? `${parsed.hostname}${cleanPath}` : parsed.hostname;
+    return {
+      protocol,
+      host: hostWithPath,
+      port: parsed.port || undefined,
+    };
+  }
+
+  return { protocol, host: rest };
+}
+
+export function composeServerUrl(
+  protocol: ServerProtocol,
+  rawHost: string,
+  rawPort: string,
+): string {
+  const hostTrimmed = rawHost.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  if (!hostTrimmed) {
+    throw new Error("请输入 Emby 服务器地址");
+  }
+  const portTrimmed = rawPort.trim().replace(/^:/, "");
+  if (portTrimmed && !/^\d{1,5}$/.test(portTrimmed)) {
+    throw new Error("端口格式无效");
+  }
+
+  const slashIdx = hostTrimmed.indexOf("/");
+  const hostnameOnly = slashIdx >= 0 ? hostTrimmed.slice(0, slashIdx) : hostTrimmed;
+  const pathSuffix = slashIdx >= 0 ? hostTrimmed.slice(slashIdx) : "";
+
+  const isDefaultPort =
+    (protocol === "http://" && portTrimmed === "80") ||
+    (protocol === "https://" && portTrimmed === "443");
+  const hasInlinePort = /:\d+$/.test(hostnameOnly);
+  const hostWithPort =
+    portTrimmed && !isDefaultPort && !hasInlinePort
+      ? `${hostnameOnly}:${portTrimmed}`
+      : hostnameOnly;
+
+  return normalizeServerUrl(`${protocol}${hostWithPort}${pathSuffix}`);
+}
+
 export function normalizeServerUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) {
