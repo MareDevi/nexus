@@ -89,7 +89,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
   }
 
   return (
-    <View class="flex-1 bg-background" style={{ flex: 1 }}>
+    <View class="flex-1 bg-background text-foreground" style={{ flex: 1 }}>
       <View
         class="w-full px-8 py-3 border-b border-border"
         style={{
@@ -244,7 +244,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
       </Scroll>
 
       <Dialog open={addDialogOpen()} onOpenChange={(e) => addDialogOpen.set(e.open)}>
-        <DialogContent>
+        <DialogContent class="text-foreground">
           <DialogHeader>
             <DialogTitle text="添加 Emby 服务器" />
             <DialogDescription text="输入服务器地址与账号，登录凭证将安全保存于系统钥匙串。" />

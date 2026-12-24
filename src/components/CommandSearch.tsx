@@ -48,7 +48,7 @@ export function CommandSearch(props: CommandSearchProps) {
 
   return (
     <Dialog open={props.open} onOpenChange={(e) => props.onOpenChange(e.open)}>
-      <DialogContent showCloseButton={false}>
+      <DialogContent class="text-foreground" showCloseButton={false}>
         <View style={{ minWidth: 520 }}>
           <Command
             items={items()}

@@ -29,10 +29,13 @@ test("all builtin theme presets satisfy required light and dark semantic tokens"
   }
 });
 
-test("buildNshTheme applies selected radius preset without mutating preset", () => {
+test("buildNshTheme applies selected radius preset and derived radius steps without mutating preset", () => {
   const nord = findThemePreset("nord");
   const built = buildNshTheme(nord, 12);
   expect(built.cssVars.theme?.radius).toBe("12px");
+  expect(built.cssVars.theme?.["radius-sm"]).toBe("9px");
+  expect(built.cssVars.theme?.["radius-md"]).toBe("12px");
+  expect(built.cssVars.theme?.["radius-lg"]).toBe("18px");
   expect(built.cssVars.dark?.background).toBe("#2e3440");
   expect(built.cssVars.light?.background).toBe("#eceff4");
 });

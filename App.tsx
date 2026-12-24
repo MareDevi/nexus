@@ -52,7 +52,7 @@ function App() {
   }
 
   return (
-    <View class="flex-1 bg-background" style={{ flex: 1 }}>
+    <View class="flex-1 bg-background text-foreground" style={{ flex: 1 }}>
       <Toaster />
 
       <CommandSearch
