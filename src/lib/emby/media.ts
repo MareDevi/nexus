@@ -1,0 +1,318 @@
+import { buildEmbyAuthHeader, normalizeServerUrl, type FetchLike } from "./client";
+
+export interface EmbyMediaStream {
+  Index: number;
+  Type: "Video" | "Audio" | "Subtitle" | string;
+  Codec?: string;
+  DisplayTitle?: string;
+  Language?: string;
+  Title?: string;
+  Width?: number;
+  Height?: number;
+  BitRate?: number;
+  VideoRange?: string;
+  Channels?: number;
+  IsDefault?: boolean;
+  IsExternal?: boolean;
+}
+
+export interface EmbyMediaSource {
+  Id: string;
+  Name?: string;
+  Container?: string;
+  Size?: number;
+  Bitrate?: number;
+  MediaStreams?: EmbyMediaStream[];
+}
+
+export interface EmbyPerson {
+  Id?: string;
+  Name: string;
+  Role?: string;
+  Type: "Actor" | "Director" | "Writer" | "Producer" | string;
+}
+
+export interface EmbyUserData {
+  Played?: boolean;
+  IsFavorite?: boolean;
+  PlaybackPositionTicks?: number;
+  PlayedPercentage?: number;
+}
+
+export interface EmbyChapterInfo {
+  StartPositionTicks: number;
+  Name?: string;
+}
+
+export interface EmbyMediaItem {
+  Id: string;
+  Name: string;
+  OriginalTitle?: string;
+  Type: "Movie" | "Series" | "Episode" | "BoxSet" | string;
+  SeriesId?: string;
+  SeriesName?: string;
+  ParentIndexNumber?: number;
+  IndexNumber?: number;
+  ProductionYear?: number;
+  PremiereDate?: string;
+  DateCreated?: string;
+  RunTimeTicks?: number;
+  CommunityRating?: number;
+  OfficialRating?: string;
+  Overview?: string;
+  Genres?: string[];
+  Studios?: Array<{ Name: string }>;
+  People?: EmbyPerson[];
+  MediaSources?: EmbyMediaSource[];
+  Chapters?: EmbyChapterInfo[];
+  ProviderIds?: Record<string, string>;
+  UserData?: EmbyUserData;
+  ImageTags?: Record<string, string>;
+  BackdropImageTags?: string[];
+}
+
+export type LibrarySortKey = "DateCreated" | "CommunityRating" | "ProductionYear" | "SortName";
+
+export interface EmbySessionAuth {
+  url: string;
+  userId: string;
+  token: string;
+  deviceId: string;
+  deviceName: string;
+}
+
+const TICKS_PER_SECOND = 10_000_000;
+
+export function formatRuntimeTicks(ticks?: number): string {
+  if (!ticks || ticks <= 0) return "";
+  const totalMinutes = Math.round(ticks / TICKS_PER_SECOND / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  }
+  return `${Math.max(1, minutes)}m`;
+}
+
+export function formatPositionTicks(ticks?: number): string {
+  if (!ticks || ticks <= 0) return "00:00";
+  const totalSeconds = Math.floor(ticks / TICKS_PER_SECOND);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return hours > 0 ? `${pad(hours)}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`;
+}
+
+export function formatFileSizeBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return "";
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) return `${gb.toFixed(1)} GB`;
+  const mb = bytes / (1024 * 1024);
+  return `${Math.round(mb)} MB`;
+}
+
+export function formatBitrateMbps(bitrate?: number): string {
+  if (!bitrate || bitrate <= 0) return "";
+  return `${(bitrate / 1_000_000).toFixed(1)} Mbps`;
+}
+
+export function buildEmbyImageUrl(
+  rawUrl: string,
+  itemId: string,
+  kind: "Primary" | "Backdrop",
+  tag?: string,
+  maxWidth = 600,
+): string {
+  const baseUrl = normalizeServerUrl(rawUrl);
+  const params = new URLSearchParams({ maxWidth: String(maxWidth), quality: "90" });
+  if (tag) {
+    params.set("tag", tag);
+  }
+  return `${baseUrl}/emby/Items/${encodeURIComponent(itemId)}/Images/${kind}?${params.toString()}`;
+}
+
+function authHeaders(session: EmbySessionAuth): Record<string, string> {
+  return {
+    Accept: "application/json",
+    "X-Emby-Authorization": buildEmbyAuthHeader(
+      session.deviceId,
+      session.deviceName,
+      session.token,
+    ),
+    "X-Emby-Token": session.token,
+  };
+}
+
+export async function fetchResumeItems(
+  session: EmbySessionAuth,
+  limit = 12,
+  fetcher: FetchLike = fetch,
+): Promise<EmbyMediaItem[]> {
+  const baseUrl = normalizeServerUrl(session.url);
+  const params = new URLSearchParams({
+    Limit: String(limit),
+    Recursive: "true",
+    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres,MediaSources",
+    MediaTypes: "Video",
+  });
+  const res = await fetcher(
+    `${baseUrl}/emby/Users/${encodeURIComponent(session.userId)}/Items/Resume?${params.toString()}`,
+    { method: "GET", headers: authHeaders(session) },
+  );
+  if (!res.ok) throw new Error(`加载继续观看失败（HTTP ${res.status}）`);
+  const data = (await res.json()) as { Items?: EmbyMediaItem[] };
+  return Array.isArray(data?.Items) ? data.Items : [];
+}
+
+export async function fetchLatestItems(
+  session: EmbySessionAuth,
+  limit = 14,
+  fetcher: FetchLike = fetch,
+): Promise<EmbyMediaItem[]> {
+  const baseUrl = normalizeServerUrl(session.url);
+  const params = new URLSearchParams({
+    Limit: String(limit),
+    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres",
+  });
+  const res = await fetcher(
+    `${baseUrl}/emby/Users/${encodeURIComponent(session.userId)}/Items/Latest?${params.toString()}`,
+    { method: "GET", headers: authHeaders(session) },
+  );
+  if (!res.ok) throw new Error(`加载最近入库失败（HTTP ${res.status}）`);
+  const data = (await res.json()) as EmbyMediaItem[] | { Items?: EmbyMediaItem[] };
+  if (Array.isArray(data)) return data;
+  return Array.isArray(data?.Items) ? data.Items : [];
+}
+
+export async function fetchLibraryItems(
+  session: EmbySessionAuth,
+  options: {
+    parentId?: string;
+    sortBy?: LibrarySortKey;
+    unwatchedOnly?: boolean;
+    favoritesOnly?: boolean;
+    limit?: number;
+    startIndex?: number;
+  },
+  fetcher: FetchLike = fetch,
+): Promise<{ items: EmbyMediaItem[]; totalCount: number }> {
+  const baseUrl = normalizeServerUrl(session.url);
+  const sortBy = options.sortBy ?? "DateCreated";
+  const sortOrder = sortBy === "SortName" ? "Ascending" : "Descending";
+  const params = new URLSearchParams({
+    Recursive: "true",
+    IncludeItemTypes: "Movie,Series",
+    SortBy: sortBy,
+    SortOrder: sortOrder,
+    Limit: String(options.limit ?? 60),
+    StartIndex: String(options.startIndex ?? 0),
+    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres",
+  });
+  if (options.parentId) {
+    params.set("ParentId", options.parentId);
+  }
+  const filters: string[] = [];
+  if (options.unwatchedOnly) filters.push("IsUnplayed");
+  if (options.favoritesOnly) filters.push("IsFavorite");
+  if (filters.length > 0) {
+    params.set("Filters", filters.join(","));
+  }
+
+  const res = await fetcher(
+    `${baseUrl}/emby/Users/${encodeURIComponent(session.userId)}/Items?${params.toString()}`,
+    { method: "GET", headers: authHeaders(session) },
+  );
+  if (!res.ok) throw new Error(`加载媒体库条目失败（HTTP ${res.status}）`);
+  const data = (await res.json()) as { Items?: EmbyMediaItem[]; TotalRecordCount?: number };
+  return {
+    items: Array.isArray(data?.Items) ? data.Items : [],
+    totalCount: typeof data?.TotalRecordCount === "number" ? data.TotalRecordCount : 0,
+  };
+}
+
+export async function fetchItemDetail(
+  session: EmbySessionAuth,
+  itemId: string,
+  fetcher: FetchLike = fetch,
+): Promise<EmbyMediaItem> {
+  const baseUrl = normalizeServerUrl(session.url);
+  const res = await fetcher(
+    `${baseUrl}/emby/Users/${encodeURIComponent(session.userId)}/Items/${encodeURIComponent(itemId)}`,
+    { method: "GET", headers: authHeaders(session) },
+  );
+  if (!res.ok) throw new Error(`加载影片详情失败（HTTP ${res.status}）`);
+  return (await res.json()) as EmbyMediaItem;
+}
+
+export async function fetchSeriesEpisodes(
+  session: EmbySessionAuth,
+  seriesId: string,
+  fetcher: FetchLike = fetch,
+): Promise<EmbyMediaItem[]> {
+  const baseUrl = normalizeServerUrl(session.url);
+  const params = new URLSearchParams({
+    UserId: session.userId,
+    Fields: "Overview,RunTimeTicks,UserData",
+  });
+  const res = await fetcher(
+    `${baseUrl}/emby/Shows/${encodeURIComponent(seriesId)}/Episodes?${params.toString()}`,
+    { method: "GET", headers: authHeaders(session) },
+  );
+  if (!res.ok) throw new Error(`加载剧集分集失败（HTTP ${res.status}）`);
+  const data = (await res.json()) as { Items?: EmbyMediaItem[] };
+  return Array.isArray(data?.Items) ? data.Items : [];
+}
+
+export async function searchEmbyItems(
+  session: EmbySessionAuth,
+  query: string,
+  limit = 20,
+  fetcher: FetchLike = fetch,
+): Promise<EmbyMediaItem[]> {
+  const clean = query.trim();
+  if (!clean) return [];
+  const baseUrl = normalizeServerUrl(session.url);
+  const params = new URLSearchParams({
+    SearchTerm: clean,
+    Recursive: "true",
+    IncludeItemTypes: "Movie,Series,Episode",
+    Limit: String(limit),
+    Fields: "ProductionYear,CommunityRating,Overview",
+  });
+  const res = await fetcher(
+    `${baseUrl}/emby/Users/${encodeURIComponent(session.userId)}/Items?${params.toString()}`,
+    { method: "GET", headers: authHeaders(session) },
+  );
+  if (!res.ok) throw new Error(`搜索失败（HTTP ${res.status}）`);
+  const data = (await res.json()) as { Items?: EmbyMediaItem[] };
+  return Array.isArray(data?.Items) ? data.Items : [];
+}
+
+export async function setItemFavorite(
+  session: EmbySessionAuth,
+  itemId: string,
+  favorite: boolean,
+  fetcher: FetchLike = fetch,
+): Promise<void> {
+  const baseUrl = normalizeServerUrl(session.url);
+  const res = await fetcher(
+    `${baseUrl}/emby/Users/${encodeURIComponent(session.userId)}/FavoriteItems/${encodeURIComponent(itemId)}`,
+    { method: favorite ? "POST" : "DELETE", headers: authHeaders(session) },
+  );
+  if (!res.ok) throw new Error(`更新收藏状态失败（HTTP ${res.status}）`);
+}
+
+export async function setItemPlayed(
+  session: EmbySessionAuth,
+  itemId: string,
+  played: boolean,
+  fetcher: FetchLike = fetch,
+): Promise<void> {
+  const baseUrl = normalizeServerUrl(session.url);
+  const res = await fetcher(
+    `${baseUrl}/emby/Users/${encodeURIComponent(session.userId)}/PlayedItems/${encodeURIComponent(itemId)}`,
+    { method: played ? "POST" : "DELETE", headers: authHeaders(session) },
+  );
+  if (!res.ok) throw new Error(`更新观看状态失败（HTTP ${res.status}）`);
+}

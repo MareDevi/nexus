@@ -1,0 +1,147 @@
+import { Scroll, Text, View } from "nsh";
+import { Button, Select, Separator, Skeleton, Switch } from "nsh-shadcn";
+import { PosterTile } from "../../components/media/PosterTile";
+import type { LibrarySortKey } from "../../lib/emby/media";
+import { activeLibraryViews, activeServer } from "../../lib/emby/store";
+import {
+  favoriteItems,
+  libraryItems,
+  librarySortBy,
+  libraryTotalCount,
+  libraryUnwatchedOnly,
+  loadLibraryFeed,
+  selectedLibraryId,
+  showLibrarySkeleton,
+} from "../media/store";
+
+export interface LibraryScreenProps {
+  mode: "library" | "favorites";
+  onOpenDetail: (itemId: string) => void;
+}
+
+const SORT_OPTIONS = [
+  { value: "DateCreated", title: "按入库时间" },
+  { value: "CommunityRating", title: "按评分高低" },
+  { value: "ProductionYear", title: "按发行年份" },
+  { value: "SortName", title: "按名称排序" },
+];
+
+export function LibraryScreen(props: LibraryScreenProps) {
+  const srv = activeServer();
+  const serverUrl = srv?.url ?? "";
+  const items = () => (props.mode === "favorites" ? favoriteItems() : libraryItems());
+
+  return (
+    <Scroll style={{ flex: 1 }}>
+      <View class="px-12 py-6 bg-background" style={{ flex: 1, gap: 20 }}>
+        {props.mode === "library" ? (
+          <View style={{ gap: 14 }}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 16,
+              }}
+            >
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                {activeLibraryViews().map((view) => (
+                  <Button
+                    label={view.Name}
+                    size="sm"
+                    variant={selectedLibraryId() === view.Id ? "secondary" : "ghost"}
+                    onPress={() => void loadLibraryFeed(view.Id)}
+                  />
+                ))}
+              </View>
+
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 14 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                    仅看未播
+                  </Text>
+                  <Switch
+                    checked={libraryUnwatchedOnly()}
+                    size="sm"
+                    accessibilityLabel="仅看未播放"
+                    onCheckedChange={(e) => {
+                      libraryUnwatchedOnly.set(e.checked);
+                      void loadLibraryFeed();
+                    }}
+                  />
+                </View>
+
+                <View style={{ width: 148 }}>
+                  <Select
+                    items={SORT_OPTIONS}
+                    value={librarySortBy()}
+                    size="sm"
+                    accessibilityLabel="排序方式"
+                    onValueChange={(e) => {
+                      if (e.value) {
+                        librarySortBy.set(e.value as LibrarySortKey);
+                        void loadLibraryFeed();
+                      }
+                    }}
+                  />
+                </View>
+              </View>
+            </View>
+
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                共 {libraryTotalCount()} 部条目
+              </Text>
+            </View>
+            <Separator />
+          </View>
+        ) : (
+          <View style={{ gap: 10 }}>
+            <Text class="text-foreground font-semibold" style={{ fontSize: 20 }}>
+              我的收藏
+            </Text>
+            <Separator />
+          </View>
+        )}
+
+        {showLibrarySkeleton() ? (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 18 }}>
+            <Skeleton style={{ width: 152, height: 224 }} />
+            <Skeleton style={{ width: 152, height: 224 }} />
+            <Skeleton style={{ width: 152, height: 224 }} />
+            <Skeleton style={{ width: 152, height: 224 }} />
+            <Skeleton style={{ width: 152, height: 224 }} />
+            <Skeleton style={{ width: 152, height: 224 }} />
+          </View>
+        ) : items().length === 0 ? (
+          <View class="py-16" style={{ alignItems: "center", gap: 6 }}>
+            <Text class="text-foreground font-medium" style={{ fontSize: 15 }}>
+              {props.mode === "favorites" ? "暂无收藏条目" : "当前筛选条件下没有内容"}
+            </Text>
+            <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
+              {props.mode === "favorites"
+                ? "在影片详情页点击收藏按钮后，会出现在这里。"
+                : "尝试切换媒体库或关闭「仅看未播」筛选。"}
+            </Text>
+          </View>
+        ) : (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 18 }}>
+            {items().map((item) => (
+              <PosterTile
+                item={item}
+                serverUrl={serverUrl}
+                onOpen={props.onOpenDetail}
+              />
+            ))}
+          </View>
+        )}
+      </View>
+    </Scroll>
+  );
+}

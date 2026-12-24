@@ -1,0 +1,213 @@
+import { signal } from "nsh";
+import { SecretStore } from "nexus-native";
+import { toast } from "nsh-shadcn";
+import {
+  activeLibraryViews,
+  activeServer,
+  deviceIdSignal,
+  deviceNameSignal,
+} from "../../lib/emby/store";
+import {
+  fetchItemDetail,
+  fetchLatestItems,
+  fetchLibraryItems,
+  fetchResumeItems,
+  fetchSeriesEpisodes,
+  searchEmbyItems,
+  setItemFavorite,
+  setItemPlayed,
+  type EmbyMediaItem,
+  type EmbySessionAuth,
+  type LibrarySortKey,
+} from "../../lib/emby/media";
+
+export const resumeItems = signal<EmbyMediaItem[]>([]);
+export const latestItems = signal<EmbyMediaItem[]>([]);
+export const libraryItems = signal<EmbyMediaItem[]>([]);
+export const libraryTotalCount = signal<number>(0);
+export const selectedLibraryId = signal<string>("");
+export const librarySortBy = signal<LibrarySortKey>("DateCreated");
+export const libraryUnwatchedOnly = signal<boolean>(false);
+
+export const favoriteItems = signal<EmbyMediaItem[]>([]);
+export const detailItem = signal<EmbyMediaItem | null>(null);
+export const detailEpisodes = signal<EmbyMediaItem[]>([]);
+
+export const showHomeSkeleton = signal<boolean>(false);
+export const showLibrarySkeleton = signal<boolean>(false);
+export const showDetailSkeleton = signal<boolean>(false);
+export const searchResults = signal<EmbyMediaItem[]>([]);
+
+export function currentSessionAuth(): EmbySessionAuth | null {
+  const srv = activeServer();
+  if (!srv) return null;
+  const token = SecretStore.getSecret(`emby:${srv.id}`);
+  if (!token) return null;
+  return {
+    url: srv.url,
+    userId: srv.userId,
+    token,
+    deviceId: deviceIdSignal(),
+    deviceName: deviceNameSignal(),
+  };
+}
+
+/**
+ * Vibe Design Tips 017 — 300ms Rule:
+ * Only show Skeleton if loading lasts >300ms; once shown, avoid rapid flicker.
+ */
+async function withDelayedSkeleton<T>(
+  skeletonSignal: { set(v: boolean): void },
+  task: () => Promise<T>,
+): Promise<T> {
+  let shown = false;
+  const timer = setTimeout(() => {
+    shown = true;
+    skeletonSignal.set(true);
+  }, 300);
+
+  try {
+    return await task();
+  } finally {
+    clearTimeout(timer);
+    if (shown) {
+      skeletonSignal.set(false);
+    }
+  }
+}
+
+export async function loadHomeFeed(): Promise<void> {
+  const session = currentSessionAuth();
+  if (!session) return;
+  try {
+    await withDelayedSkeleton(showHomeSkeleton, async () => {
+      const [resume, latest] = await Promise.all([
+        fetchResumeItems(session, 10),
+        fetchLatestItems(session, 14),
+      ]);
+      resumeItems.set(resume);
+      latestItems.set(latest);
+    });
+  } catch (err) {
+    toast(err instanceof Error ? err.message : "加载首页内容失败");
+  }
+}
+
+export async function loadLibraryFeed(parentId?: string): Promise<void> {
+  const session = currentSessionAuth();
+  if (!session) return;
+
+  const views = activeLibraryViews();
+  const resolvedParent = parentId ?? (selectedLibraryId() || views[0]?.Id || "");
+  if (resolvedParent !== selectedLibraryId()) {
+    selectedLibraryId.set(resolvedParent);
+  }
+
+  try {
+    await withDelayedSkeleton(showLibrarySkeleton, async () => {
+      const res = await fetchLibraryItems(session, {
+        parentId: resolvedParent || undefined,
+        sortBy: librarySortBy(),
+        unwatchedOnly: libraryUnwatchedOnly(),
+        limit: 60,
+      });
+      libraryItems.set(res.items);
+      libraryTotalCount.set(res.totalCount);
+    });
+  } catch (err) {
+    toast(err instanceof Error ? err.message : "加载媒体库失败");
+  }
+}
+
+export async function loadFavoritesFeed(): Promise<void> {
+  const session = currentSessionAuth();
+  if (!session) return;
+  try {
+    const res = await fetchLibraryItems(session, { favoritesOnly: true, limit: 60 });
+    favoriteItems.set(res.items);
+  } catch (err) {
+    toast(err instanceof Error ? err.message : "加载收藏失败");
+  }
+}
+
+export async function loadMediaDetail(itemId: string): Promise<void> {
+  const session = currentSessionAuth();
+  if (!session) return;
+  detailEpisodes.set([]);
+  try {
+    await withDelayedSkeleton(showDetailSkeleton, async () => {
+      const item = await fetchItemDetail(session, itemId);
+      detailItem.set(item);
+      if (item.Type === "Series") {
+        const eps = await fetchSeriesEpisodes(session, item.Id);
+        detailEpisodes.set(eps);
+      }
+    });
+  } catch (err) {
+    toast(err instanceof Error ? err.message : "加载影片详情失败");
+  }
+}
+
+export async function runGlobalSearch(query: string): Promise<void> {
+  const session = currentSessionAuth();
+  if (!session || !query.trim()) {
+    searchResults.set([]);
+    return;
+  }
+  try {
+    const items = await searchEmbyItems(session, query, 16);
+    searchResults.set(items);
+  } catch {
+    searchResults.set([]);
+  }
+}
+
+/** Optimistic favorite toggle (Vibe Design Tips 017) with rollback on error. */
+export async function toggleDetailFavorite(): Promise<void> {
+  const session = currentSessionAuth();
+  const current = detailItem();
+  if (!session || !current) return;
+
+  const prevFav = Boolean(current.UserData?.IsFavorite);
+  const nextFav = !prevFav;
+  detailItem.set({
+    ...current,
+    UserData: { ...(current.UserData ?? {}), IsFavorite: nextFav },
+  });
+
+  try {
+    await setItemFavorite(session, current.Id, nextFav);
+    toast(nextFav ? "已加入收藏" : "已取消收藏");
+  } catch (err) {
+    detailItem.set({
+      ...current,
+      UserData: { ...(current.UserData ?? {}), IsFavorite: prevFav },
+    });
+    toast(err instanceof Error ? err.message : "收藏操作失败，已还原");
+  }
+}
+
+/** Optimistic played toggle (Vibe Design Tips 017) with rollback on error. */
+export async function toggleDetailPlayed(): Promise<void> {
+  const session = currentSessionAuth();
+  const current = detailItem();
+  if (!session || !current) return;
+
+  const prevPlayed = Boolean(current.UserData?.Played);
+  const nextPlayed = !prevPlayed;
+  detailItem.set({
+    ...current,
+    UserData: { ...(current.UserData ?? {}), Played: nextPlayed },
+  });
+
+  try {
+    await setItemPlayed(session, current.Id, nextPlayed);
+    toast(nextPlayed ? "已标记为看过" : "已标记为未看");
+  } catch (err) {
+    detailItem.set({
+      ...current,
+      UserData: { ...(current.UserData ?? {}), Played: prevPlayed },
+    });
+    toast(err instanceof Error ? err.message : "观看状态更新失败，已还原");
+  }
+}

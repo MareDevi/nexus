@@ -1,28 +1,74 @@
-import { mount, signal, Text, View } from "nsh";
+import { mount, signal, View } from "nsh";
 import { Window } from "nsh/desktop";
-import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Toaster } from "nsh-shadcn";
+import { Toaster, toast } from "nsh-shadcn";
+import { CommandSearch } from "./src/components/CommandSearch";
 import { FloatingNav, type TopRoute } from "./src/components/FloatingNav";
+import { DetailScreen } from "./src/features/detail/DetailScreen";
+import { HomeScreen } from "./src/features/home/HomeScreen";
+import { LibraryScreen } from "./src/features/library/LibraryScreen";
+import {
+  loadFavoritesFeed,
+  loadHomeFeed,
+  loadLibraryFeed,
+  loadMediaDetail,
+} from "./src/features/media/store";
 import { ConnectScreen } from "./src/features/servers/ConnectScreen";
 import { SettingsScreen } from "./src/features/settings/SettingsScreen";
-import { activeLibraryViews, activeServer, bootstrapAppState } from "./src/lib/emby/store";
+import type { EmbyMediaItem } from "./src/lib/emby/media";
+import { activeServer, bootstrapAppState } from "./src/lib/emby/store";
 
 bootstrapAppState();
 
-type AppScreen = "connect" | "shell" | "settings";
+type AppScreen = "connect" | "shell" | "detail" | "settings";
 
 function App() {
   const screen = signal<AppScreen>(activeServer() ? "shell" : "connect");
   const route = signal<TopRoute>("home");
+  const searchOpen = signal<boolean>(false);
+
+  if (activeServer()) {
+    void loadHomeFeed();
+  }
+
+  function openMediaDetail(itemId: string) {
+    screen.set("detail");
+    void loadMediaDetail(itemId);
+  }
+
+  function handleNavigate(next: TopRoute) {
+    if (next === "settings") {
+      screen.set("settings");
+      return;
+    }
+    route.set(next);
+    screen.set("shell");
+    if (next === "home") void loadHomeFeed();
+    if (next === "library") void loadLibraryFeed();
+    if (next === "favorites") void loadFavoritesFeed();
+  }
+
+  function handlePlayRequest(item: EmbyMediaItem) {
+    toast(`准备播放「${item.Name}」（MPV 渲染引擎将在阶段 3 接入）`);
+  }
 
   return (
     <View class="flex-1 bg-background" style={{ flex: 1 }}>
       <Toaster />
+
+      <CommandSearch
+        open={searchOpen()}
+        onOpenChange={(open) => searchOpen.set(open)}
+        onSelectMedia={(itemId) => openMediaDetail(itemId)}
+        onOpenSettings={() => screen.set("settings")}
+        onOpenConnect={() => screen.set("connect")}
+      />
 
       {screen() === "connect" ? (
         <ConnectScreen
           onConnected={() => {
             route.set("home");
             screen.set("shell");
+            void loadHomeFeed();
           }}
           onOpenSettings={() => screen.set("settings")}
         />
@@ -35,42 +81,34 @@ function App() {
         />
       ) : null}
 
+      {screen() === "detail" ? (
+        <DetailScreen
+          onBack={() => screen.set("shell")}
+          onPlayItem={(item) => handlePlayRequest(item)}
+        />
+      ) : null}
+
       {screen() === "shell" ? (
         <View class="flex-1 bg-background" style={{ flex: 1 }}>
           <FloatingNav
             route={route()}
             serverName={activeServer()?.name ?? null}
-            onNavigate={(next) => {
-              if (next === "settings") {
-                screen.set("settings");
-              } else {
-                route.set(next);
-              }
-            }}
+            onNavigate={handleNavigate}
             onOpenConnect={() => screen.set("connect")}
+            onOpenSearch={() => searchOpen.set(true)}
           />
 
-          <View class="p-10" style={{ flex: 1, gap: 20 }}>
-            <Card>
-              <CardHeader>
-                <CardTitle title={`已连接 · ${activeServer()?.name ?? "Emby"}`} />
-                <CardDescription description="阶段 1 认证与媒体库拉取已就绪，下一阶段将构建全宽首页与海报画廊" />
-              </CardHeader>
-              <CardContent>
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                  {activeLibraryViews().length === 0 ? (
-                    <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
-                      未获取到媒体库视图
-                    </Text>
-                  ) : (
-                    activeLibraryViews().map((lib) => (
-                      <Badge label={lib.Name} variant="secondary" />
-                    ))
-                  )}
-                </View>
-              </CardContent>
-            </Card>
-          </View>
+          {route() === "home" ? (
+            <HomeScreen
+              onOpenDetail={openMediaDetail}
+              onOpenLibrary={() => handleNavigate("library")}
+              onPlayItem={handlePlayRequest}
+            />
+          ) : null}
+
+          {route() === "library" || route() === "favorites" ? (
+            <LibraryScreen mode={route() as "library" | "favorites"} onOpenDetail={openMediaDetail} />
+          ) : null}
         </View>
       ) : null}
     </View>

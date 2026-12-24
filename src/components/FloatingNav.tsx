@@ -8,6 +8,7 @@ export interface FloatingNavProps {
   serverName?: string | null;
   onNavigate: (next: TopRoute) => void;
   onOpenConnect: () => void;
+  onOpenSearch: () => void;
 }
 
 export function FloatingNav(props: FloatingNavProps) {
@@ -61,6 +62,13 @@ export function FloatingNav(props: FloatingNavProps) {
       </View>
 
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+        <Button
+          label="搜索"
+          icon="search"
+          variant="ghost"
+          size="sm"
+          onPress={props.onOpenSearch}
+        />
         {props.serverName ? (
           <Button
             label={props.serverName}
