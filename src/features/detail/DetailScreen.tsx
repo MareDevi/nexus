@@ -33,6 +33,7 @@ export function DetailScreen(props: DetailScreenProps) {
   const selectedAudioIdx = signal<string | null>(null);
   const selectedSubIdx = signal<string | null>(null);
   const selectedSeason = signal<number | null>(null);
+  const selectedEpisodeId = signal<string | null>(null);
 
   const srv = activeServer();
   const serverUrl = srv?.url ?? "";
@@ -65,7 +66,30 @@ export function DetailScreen(props: DetailScreenProps) {
                 ? buildEmbyImageUrl(serverUrl, item.Id, "Backdrop", backdropTag, 1920)
                 : null;
 
-            const sources = item.MediaSources ?? [];
+            const allEps = detailEpisodes();
+            const seasonNumbers = Array.from(
+              new Set(allEps.map((ep) => ep.ParentIndexNumber ?? 1)),
+            ).sort((a, b) => {
+              if (a === 0) return 1;
+              if (b === 0) return -1;
+              return a - b;
+            });
+            const activeSeason =
+              selectedSeason() !== null && seasonNumbers.includes(selectedSeason()!)
+                ? selectedSeason()!
+                : (seasonNumbers[0] ?? 1);
+            const seasonEps = allEps.filter((ep) => (ep.ParentIndexNumber ?? 1) === activeSeason);
+
+            const activeEpisode =
+              allEps.length > 0
+                ? (allEps.find((e) => e.Id === selectedEpisodeId()) ??
+                  seasonEps.find((e) => !e.UserData?.Played) ??
+                  seasonEps[0] ??
+                  allEps[0])
+                : null;
+            const playableTarget = activeEpisode ?? item;
+
+            const sources = playableTarget.MediaSources ?? [];
             const activeSource =
               sources.find((s) => s.Id === selectedSourceId()) ?? sources[0] ?? null;
             const streams = activeSource?.MediaStreams ?? [];
@@ -99,15 +123,19 @@ export function DetailScreen(props: DetailScreenProps) {
             const studios = (item.Studios ?? []).map((s) => s.Name).slice(0, 4);
             const externalLinks = item.ExternalUrls ?? [];
 
-            const resumeTicks = item.UserData?.PlaybackPositionTicks ?? 0;
+            const resumeTicks = playableTarget.UserData?.PlaybackPositionTicks ?? 0;
             const isFav = Boolean(item.UserData?.IsFavorite);
             const isPlayed = Boolean(item.UserData?.Played);
+
+            const activeEpTag = activeEpisode?.IndexNumber
+              ? `E${String(activeEpisode.IndexNumber).padStart(2, "0")}`
+              : "";
 
             const metaItems: string[] = [];
             if (item.CommunityRating) metaItems.push(`★ ${item.CommunityRating.toFixed(1)}`);
             if (item.PremiereDate) metaItems.push(item.PremiereDate.slice(0, 10));
             else if (item.ProductionYear) metaItems.push(String(item.ProductionYear));
-            const runtime = formatRuntimeTicks(item.RunTimeTicks);
+            const runtime = formatRuntimeTicks(playableTarget.RunTimeTicks ?? item.RunTimeTicks);
             if (runtime) metaItems.push(runtime);
             if (item.OfficialRating) metaItems.push(item.OfficialRating);
 
@@ -120,20 +148,6 @@ export function DetailScreen(props: DetailScreenProps) {
                   : undefined,
               fromStart,
             });
-
-            const allEps = detailEpisodes();
-            const seasonNumbers = Array.from(
-              new Set(allEps.map((ep) => ep.ParentIndexNumber ?? 1)),
-            ).sort((a, b) => {
-              if (a === 0) return 1;
-              if (b === 0) return -1;
-              return a - b;
-            });
-            const activeSeason =
-              selectedSeason() !== null && seasonNumbers.includes(selectedSeason()!)
-                ? selectedSeason()!
-                : (seasonNumbers[0] ?? 1);
-            const seasonEps = allEps.filter((ep) => (ep.ParentIndexNumber ?? 1) === activeSeason);
 
             return (
               <View style={{ width: "100%", gap: 36 }}>
@@ -240,17 +254,19 @@ export function DetailScreen(props: DetailScreenProps) {
                           <Button
                             label={
                               resumeTicks > 0
-                                ? `继续播放 · ${formatPositionTicks(resumeTicks)}`
-                                : "立即播放"
+                                ? `继续播放${activeEpTag ? ` ${activeEpTag}` : ""} · ${formatPositionTicks(resumeTicks)}`
+                                : activeEpTag
+                                  ? `播放 ${activeEpTag}`
+                                  : "立即播放"
                             }
                             variant="default"
-                            onPress={() => props.onPlayItem(item, buildPlaySelection(false))}
+                            onPress={() => props.onPlayItem(playableTarget, buildPlaySelection(false))}
                           />
                           {resumeTicks > 0 ? (
                             <Button
                               label="从头播放"
                               variant="secondary"
-                              onPress={() => props.onPlayItem(item, buildPlaySelection(true))}
+                              onPress={() => props.onPlayItem(playableTarget, buildPlaySelection(true))}
                             />
                           ) : null}
                           <Button
@@ -272,42 +288,54 @@ export function DetailScreen(props: DetailScreenProps) {
                     </View>
 
                     {sources.length > 0 ? (
-                      <View style={{ flexDirection: "row", gap: 16, maxWidth: 960 }}>
-                        <View style={{ flex: 1, gap: 5 }}>
-                          <Text class="text-foreground/65" style={{ fontSize: 11 }}>
-                            版本 / 视频轨
+                      <View style={{ gap: 8, maxWidth: 960 }}>
+                        {activeEpisode ? (
+                          <Text class="text-foreground/75" style={{ fontSize: 12 }}>
+                            当前剧集：{activeEpTag ? `${activeEpTag} · ` : ""}
+                            {activeEpisode.Name}
                           </Text>
-                          <Select
-                            items={sourceOptions}
-                            value={activeSource?.Id ?? null}
-                            size="sm"
-                            placeholder="选择版本"
-                            onValueChange={(e) => selectedSourceId.set(e.value)}
-                          />
-                        </View>
-                        <View style={{ flex: 1, gap: 5 }}>
-                          <Text class="text-foreground/65" style={{ fontSize: 11 }}>
-                            音频轨
-                          </Text>
-                          <Select
-                            items={audioOptions}
-                            value={selectedAudioIdx() ?? (audioOptions[0]?.value ?? null)}
-                            size="sm"
-                            placeholder="默认音轨"
-                            onValueChange={(e) => selectedAudioIdx.set(e.value)}
-                          />
-                        </View>
-                        <View style={{ flex: 1, gap: 5 }}>
-                          <Text class="text-foreground/65" style={{ fontSize: 11 }}>
-                            字幕轨
-                          </Text>
-                          <Select
-                            items={subOptions}
-                            value={selectedSubIdx() ?? (subOptions[1]?.value ?? "off")}
-                            size="sm"
-                            placeholder="默认字幕"
-                            onValueChange={(e) => selectedSubIdx.set(e.value)}
-                          />
+                        ) : null}
+                        <View style={{ flexDirection: "row", gap: 16 }}>
+                          <View style={{ flex: 1, gap: 5 }}>
+                            <Text class="text-foreground/65" style={{ fontSize: 11 }}>
+                              版本 / 视频轨
+                            </Text>
+                            <Select
+                              items={sourceOptions}
+                              value={activeSource?.Id ?? null}
+                              size="sm"
+                              placeholder="选择版本"
+                              onValueChange={(e) => {
+                                selectedSourceId.set(e.value);
+                                selectedAudioIdx.set(null);
+                                selectedSubIdx.set(null);
+                              }}
+                            />
+                          </View>
+                          <View style={{ flex: 1, gap: 5 }}>
+                            <Text class="text-foreground/65" style={{ fontSize: 11 }}>
+                              音频轨
+                            </Text>
+                            <Select
+                              items={audioOptions}
+                              value={selectedAudioIdx() ?? (audioOptions[0]?.value ?? null)}
+                              size="sm"
+                              placeholder="默认音轨"
+                              onValueChange={(e) => selectedAudioIdx.set(e.value)}
+                            />
+                          </View>
+                          <View style={{ flex: 1, gap: 5 }}>
+                            <Text class="text-foreground/65" style={{ fontSize: 11 }}>
+                              字幕轨
+                            </Text>
+                            <Select
+                              items={subOptions}
+                              value={selectedSubIdx() ?? (subOptions[1]?.value ?? "off")}
+                              size="sm"
+                              placeholder="默认字幕"
+                              onValueChange={(e) => selectedSubIdx.set(e.value)}
+                            />
+                          </View>
                         </View>
                       </View>
                     ) : null}
@@ -351,14 +379,24 @@ export function DetailScreen(props: DetailScreenProps) {
                           const epLabel = ep.IndexNumber
                             ? `E${String(ep.IndexNumber).padStart(2, "0")}`
                             : "";
+                          const isSelected = activeEpisode?.Id === ep.Id;
 
                           return (
                             <View
-                              onPress={() => props.onPlayItem(ep)}
+                              onPress={() => {
+                                selectedEpisodeId.set(ep.Id);
+                                selectedSourceId.set(null);
+                                selectedAudioIdx.set(null);
+                                selectedSubIdx.set(null);
+                              }}
                               style={{ width: 268, gap: 8 }}
                             >
                               <View
-                                class="rounded-md bg-card overflow-hidden"
+                                class={
+                                  isSelected
+                                    ? "rounded-md bg-card overflow-hidden border-2 border-primary"
+                                    : "rounded-md bg-card overflow-hidden"
+                                }
                                 style={{ width: 268, height: 150, position: "relative" }}
                               >
                                 {epThumbUrl ? (

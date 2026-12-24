@@ -285,7 +285,7 @@ export async function fetchSeriesEpisodes(
   const baseUrl = normalizeServerUrl(session.url);
   const params = new URLSearchParams({
     UserId: session.userId,
-    Fields: "Overview,RunTimeTicks,UserData",
+    Fields: "Overview,RunTimeTicks,UserData,MediaSources",
   });
   const res = await fetcher(
     `${baseUrl}/emby/Shows/${encodeURIComponent(seriesId)}/Episodes?${params.toString()}`,
