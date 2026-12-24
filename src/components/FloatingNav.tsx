@@ -6,6 +6,8 @@ export type TopRoute = "home" | "library" | "favorites" | "settings";
 export interface FloatingNavProps {
   route: TopRoute;
   overlay?: boolean;
+  showBack?: boolean;
+  onBack?: () => void;
   serverName?: string | null;
   onNavigate: (next: TopRoute) => void;
   onOpenConnect: () => void;
@@ -15,7 +17,7 @@ export interface FloatingNavProps {
 export function FloatingNav(props: FloatingNavProps) {
   return (
     <View
-      class={props.overlay ? "w-full px-10 py-4" : "w-full px-10 py-4 bg-background border-b border-border"}
+      class={props.overlay ? "w-full px-8 py-4" : "w-full px-8 py-4 bg-background border-b border-border"}
       style={
         props.overlay
           ? {
@@ -26,23 +28,30 @@ export function FloatingNav(props: FloatingNavProps) {
               zIndex: 20,
               flexDirection: "row",
               alignItems: "center",
-              justifyContent: "space-between",
             }
           : {
               flexDirection: "row",
               alignItems: "center",
-              justifyContent: "space-between",
             }
       }
     >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        {props.route === "settings" ? (
+      {/* Left slot: flex: 1 keeps center nav pill pixel-exact centered */}
+      <View
+        style={{
+          flex: 1,
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "flex-start",
+          gap: 10,
+        }}
+      >
+        {props.showBack || props.route === "settings" ? (
           <Button
             label="返回"
             icon="chevron-left"
             variant="ghost"
             size="sm"
-            onPress={() => props.onNavigate("home")}
+            onPress={() => (props.onBack ? props.onBack() : props.onNavigate("home"))}
           />
         ) : (
           <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
@@ -51,31 +60,41 @@ export function FloatingNav(props: FloatingNavProps) {
         )}
       </View>
 
+      {/* Center floating pill */}
       <View
         class="p-1 rounded-full bg-card/85 border border-border"
         style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
       >
         <Button
           label="首页"
-          variant={props.route === "home" ? "secondary" : "ghost"}
+          variant={props.route === "home" && !props.showBack ? "secondary" : "ghost"}
           size="sm"
           onPress={() => props.onNavigate("home")}
         />
         <Button
           label="媒体库"
-          variant={props.route === "library" ? "secondary" : "ghost"}
+          variant={props.route === "library" && !props.showBack ? "secondary" : "ghost"}
           size="sm"
           onPress={() => props.onNavigate("library")}
         />
         <Button
           label="收藏"
-          variant={props.route === "favorites" ? "secondary" : "ghost"}
+          variant={props.route === "favorites" && !props.showBack ? "secondary" : "ghost"}
           size="sm"
           onPress={() => props.onNavigate("favorites")}
         />
       </View>
 
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      {/* Right slot: flex: 1 balances left slot for exact centering */}
+      <View
+        style={{
+          flex: 1,
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "flex-end",
+          gap: 6,
+        }}
+      >
         <Button
           label="搜索"
           icon="search"
