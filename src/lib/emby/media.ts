@@ -10,7 +10,13 @@ export interface EmbyMediaStream {
   Width?: number;
   Height?: number;
   BitRate?: number;
+  BitDepth?: number;
+  SampleRate?: number;
+  ChannelLayout?: string;
   VideoRange?: string;
+  ColorSpace?: string;
+  PixelFormat?: string;
+  AverageFrameRate?: number;
   Channels?: number;
   IsDefault?: boolean;
   IsExternal?: boolean;
@@ -30,6 +36,7 @@ export interface EmbyPerson {
   Name: string;
   Role?: string;
   Type: "Actor" | "Director" | "Writer" | "Producer" | string;
+  PrimaryImageTag?: string;
 }
 
 export interface EmbyUserData {
@@ -65,6 +72,7 @@ export interface EmbyMediaItem {
   People?: EmbyPerson[];
   MediaSources?: EmbyMediaSource[];
   Chapters?: EmbyChapterInfo[];
+  ExternalUrls?: Array<{ Name: string; Url: string }>;
   ProviderIds?: Record<string, string>;
   UserData?: EmbyUserData;
   ImageTags?: Record<string, string>;
@@ -284,6 +292,27 @@ export async function fetchSeriesEpisodes(
     { method: "GET", headers: authHeaders(session) },
   );
   if (!res.ok) throw new Error(`加载剧集分集失败（HTTP ${res.status}）`);
+  const data = (await res.json()) as { Items?: EmbyMediaItem[] };
+  return Array.isArray(data?.Items) ? data.Items : [];
+}
+
+export async function fetchSimilarItems(
+  session: EmbySessionAuth,
+  itemId: string,
+  limit = 14,
+  fetcher: FetchLike = fetch,
+): Promise<EmbyMediaItem[]> {
+  const baseUrl = normalizeServerUrl(session.url);
+  const params = new URLSearchParams({
+    UserId: session.userId,
+    Limit: String(limit),
+    Fields: "ProductionYear,CommunityRating",
+  });
+  const res = await fetcher(
+    `${baseUrl}/emby/Items/${encodeURIComponent(itemId)}/Similar?${params.toString()}`,
+    { method: "GET", headers: authHeaders(session) },
+  );
+  if (!res.ok) return [];
   const data = (await res.json()) as { Items?: EmbyMediaItem[] };
   return Array.isArray(data?.Items) ? data.Items : [];
 }

@@ -84,10 +84,22 @@ function App() {
       ) : null}
 
       {screen() === "detail" ? (
-        <DetailScreen
-          onBack={() => screen.set("shell")}
-          onPlayItem={(item) => handlePlayRequest(item)}
-        />
+        <View class="flex-1 bg-background" style={{ flex: 1, position: "relative" }}>
+          <FloatingNav
+            route={route()}
+            overlay
+            showBack
+            onBack={() => screen.set("shell")}
+            serverName={activeServer()?.name ?? null}
+            onNavigate={handleNavigate}
+            onOpenConnect={() => screen.set("connect")}
+            onOpenSearch={() => searchOpen.set(true)}
+          />
+          <DetailScreen
+            onOpenDetail={openMediaDetail}
+            onPlayItem={(item) => handlePlayRequest(item)}
+          />
+        </View>
       ) : null}
 
       {screen() === "shell" ? (

@@ -15,6 +15,7 @@ import {
   fetchNextUpItems,
   fetchResumeItems,
   fetchSeriesEpisodes,
+  fetchSimilarItems,
   searchEmbyItems,
   setItemFavorite,
   setItemPlayed,
@@ -42,6 +43,7 @@ export const libraryUnwatchedOnly = signal<boolean>(false);
 export const favoriteItems = signal<EmbyMediaItem[]>([]);
 export const detailItem = signal<EmbyMediaItem | null>(null);
 export const detailEpisodes = signal<EmbyMediaItem[]>([]);
+export const detailSimilar = signal<EmbyMediaItem[]>([]);
 
 export const showHomeSkeleton = signal<boolean>(false);
 export const showLibrarySkeleton = signal<boolean>(false);
@@ -202,10 +204,15 @@ export async function loadMediaDetail(itemId: string): Promise<void> {
   const session = currentSessionAuth();
   if (!session) return;
   detailEpisodes.set([]);
+  detailSimilar.set([]);
   try {
     await withDelayedSkeleton(showDetailSkeleton, async () => {
-      const item = await fetchItemDetail(session, itemId);
+      const [item, similar] = await Promise.all([
+        fetchItemDetail(session, itemId),
+        fetchSimilarItems(session, itemId, 14),
+      ]);
       detailItem.set(item);
+      detailSimilar.set(similar);
       if (item.Type === "Series") {
         const eps = await fetchSeriesEpisodes(session, item.Id);
         detailEpisodes.set(eps);
