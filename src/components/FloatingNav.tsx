@@ -5,6 +5,7 @@ export type TopRoute = "home" | "library" | "favorites" | "settings";
 
 export interface FloatingNavProps {
   route: TopRoute;
+  overlay?: boolean;
   serverName?: string | null;
   onNavigate: (next: TopRoute) => void;
   onOpenConnect: () => void;
@@ -14,12 +15,25 @@ export interface FloatingNavProps {
 export function FloatingNav(props: FloatingNavProps) {
   return (
     <View
-      class="w-full px-8 py-4 bg-background"
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        justifyContent: "space-between",
-      }}
+      class={props.overlay ? "w-full px-10 py-4" : "w-full px-10 py-4 bg-background border-b border-border"}
+      style={
+        props.overlay
+          ? {
+              position: "absolute",
+              top: 0,
+              left: 0,
+              right: 0,
+              zIndex: 20,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+            }
+          : {
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+            }
+      }
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
         {props.route === "settings" ? (
@@ -38,7 +52,7 @@ export function FloatingNav(props: FloatingNavProps) {
       </View>
 
       <View
-        class="p-1 rounded-full bg-card border border-border"
+        class="p-1 rounded-full bg-card/85 border border-border"
         style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
       >
         <Button

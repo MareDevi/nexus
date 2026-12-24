@@ -89,9 +89,10 @@ function App() {
       ) : null}
 
       {screen() === "shell" ? (
-        <View class="flex-1 bg-background" style={{ flex: 1 }}>
+        <View class="flex-1 bg-background" style={{ flex: 1, position: "relative" }}>
           <FloatingNav
             route={route()}
+            overlay={route() === "home"}
             serverName={activeServer()?.name ?? null}
             onNavigate={handleNavigate}
             onOpenConnect={() => screen.set("connect")}
@@ -101,7 +102,11 @@ function App() {
           {route() === "home" ? (
             <HomeScreen
               onOpenDetail={openMediaDetail}
-              onOpenLibrary={() => handleNavigate("library")}
+              onSelectLibrary={(libraryId) => {
+                route.set("library");
+                screen.set("shell");
+                void loadLibraryFeed(libraryId);
+              }}
               onPlayItem={handlePlayRequest}
             />
           ) : null}

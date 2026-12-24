@@ -4,14 +4,26 @@ import { buildEmbyImageUrl, type EmbyMediaItem } from "../../lib/emby/media";
 export interface PosterTileProps {
   item: EmbyMediaItem;
   serverUrl: string;
+  variant?: "portrait" | "landscape";
   onOpen: (itemId: string) => void;
 }
 
 export function PosterTile(props: PosterTileProps) {
-  const posterTag = props.item.ImageTags?.Primary;
-  const posterUrl = posterTag
-    ? buildEmbyImageUrl(props.serverUrl, props.item.Id, "Primary", posterTag, 400)
-    : null;
+  const isLandscape = props.variant === "landscape";
+  const width = isLandscape ? 288 : 180;
+  const height = isLandscape ? 162 : 270;
+
+  const backdropTag = props.item.BackdropImageTags?.[0];
+  const primaryTag = props.item.ImageTags?.Primary;
+  const imageUrl = isLandscape
+    ? backdropTag
+      ? buildEmbyImageUrl(props.serverUrl, props.item.Id, "Backdrop", backdropTag, 640)
+      : primaryTag
+        ? buildEmbyImageUrl(props.serverUrl, props.item.Id, "Primary", primaryTag, 640)
+        : null
+    : primaryTag
+      ? buildEmbyImageUrl(props.serverUrl, props.item.Id, "Primary", primaryTag, 480)
+      : null;
 
   const progress = Math.min(100, Math.max(0, Math.round(props.item.UserData?.PlayedPercentage ?? 0)));
   const subtitleParts: string[] = [];
@@ -27,68 +39,55 @@ export function PosterTile(props: PosterTileProps) {
   }
 
   return (
-    <View onPress={() => props.onOpen(props.item.Id)} style={{ width: 152, gap: 8 }}>
-        <View
-          class="rounded-md bg-card border border-border overflow-hidden"
-          style={{ width: 152, height: 224, position: "relative" }}
-        >
-          {posterUrl ? (
-            <Image
-              src={posterUrl}
-              class="object-cover"
-              style={{ width: 152, height: 224 }}
-            />
-          ) : (
-            <View
-              style={{
-                flex: 1,
-                padding: 12,
-                justifyContent: "flex-end",
-              }}
-            >
-              <Text class="text-muted-foreground font-medium" style={{ fontSize: 12 }}>
-                {props.item.Name}
-              </Text>
-            </View>
-          )}
+    <View onPress={() => props.onOpen(props.item.Id)} style={{ width, gap: 9 }}>
+      <View
+        class="rounded-md bg-card overflow-hidden"
+        style={{ width, height, position: "relative" }}
+      >
+        {imageUrl ? (
+          <Image src={imageUrl} class="object-cover" style={{ width, height }} />
+        ) : (
+          <View style={{ flex: 1, padding: 14, justifyContent: "flex-end" }}>
+            <Text class="text-muted-foreground font-medium line-clamp-2" style={{ fontSize: 13 }}>
+              {props.item.Name}
+            </Text>
+          </View>
+        )}
 
-          {progress > 0 && progress < 95 ? (
+        {progress > 0 && progress < 95 ? (
+          <View
+            style={{
+              position: "absolute",
+              left: 10,
+              right: 10,
+              bottom: 10,
+              height: 3,
+              backgroundColor: "rgba(255,255,255,0.25)",
+              borderRadius: 99,
+            }}
+          >
             <View
               style={{
-                position: "absolute",
-                left: 10,
-                right: 10,
-                bottom: 10,
+                width: `${progress}%`,
                 height: 3,
-                backgroundColor: "rgba(255,255,255,0.22)",
+                backgroundColor: "#f4f4f5",
                 borderRadius: 99,
               }}
-            >
-              <View
-                style={{
-                  width: `${progress}%`,
-                  height: 3,
-                  backgroundColor: "#f4f4f5",
-                  borderRadius: 99,
-                }}
-              />
-            </View>
-          ) : null}
-        </View>
+            />
+          </View>
+        ) : null}
+      </View>
 
-        <View style={{ gap: 2 }}>
-          <Text
-            class="text-foreground font-medium line-clamp-1"
-            style={{ fontSize: 13 }}
-          >
-            {props.item.SeriesName ?? props.item.Name}
-          </Text>
-          {subtitleParts.length > 0 ? (
-            <Text class="text-muted-foreground line-clamp-1" style={{ fontSize: 11 }}>
-              {subtitleParts.join(" · ")}
-            </Text>
-          ) : null}
-        </View>
+      <View style={{ gap: 2 }}>
+        <Text class="text-foreground font-medium line-clamp-1" style={{ fontSize: 13 }}>
+          {props.item.SeriesName ? `${props.item.SeriesName}` : props.item.Name}
+        </Text>
+        <Text class="text-muted-foreground line-clamp-1" style={{ fontSize: 11 }}>
+          {props.item.SeriesName && props.item.Type === "Episode"
+            ? [subtitleParts[0], props.item.Name].filter(Boolean).join(" · ")
+            : subtitleParts.join(" · ")}
+        </Text>
+      </View>
     </View>
   );
 }
