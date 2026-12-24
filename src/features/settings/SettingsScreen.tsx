@@ -39,6 +39,7 @@ import {
 type SettingsSection = "appearance" | "servers" | "trackers";
 
 export interface SettingsScreenProps {
+  onDiagnostics: () => void;
   onBack: () => void;
   onOpenConnect: () => void;
 }
@@ -121,6 +122,8 @@ export function SettingsScreen(props: SettingsScreenProps) {
               variant={section() === "trackers" ? "secondary" : "ghost"}
               onPress={() => section.set("trackers")}
             />
+            <Separator />
+            <Button label="日志与诊断" icon="file-text" variant="ghost" onPress={props.onDiagnostics} />
           </View>
 
           <View style={{ flex: 1, gap: 20 }}>

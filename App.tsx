@@ -19,6 +19,7 @@ import {
 import { PlayerScreen } from "./src/features/player/PlayerScreen";
 import { startPlaybackSession, stopPlaybackSession } from "./src/features/player/store";
 import { ConnectScreen } from "./src/features/servers/ConnectScreen";
+import { DiagnosticsScreen } from "./src/features/diagnostics/DiagnosticsScreen";
 import { SettingsScreen } from "./src/features/settings/SettingsScreen";
 import type { EmbyMediaItem } from "./src/lib/emby/media";
 import type { PlaybackSelection } from "./src/lib/emby/playback";
@@ -30,7 +31,7 @@ Application.on("quit", async () => {
 });
 bootstrapAppState();
 
-type AppScreen = "connect" | "shell" | "detail" | "settings" | "player";
+type AppScreen = "connect" | "shell" | "detail" | "settings" | "diagnostics" | "player";
 
 function App() {
   const screen = signal<AppScreen>(activeServer() ? "shell" : "connect");
@@ -112,8 +113,13 @@ function App() {
         />
       ) : null}
 
+      {screen() === "diagnostics" ? (
+        <DiagnosticsScreen onBack={() => screen.set("settings")} />
+      ) : null}
+
       {screen() === "settings" ? (
         <SettingsScreen
+          onDiagnostics={() => screen.set("diagnostics")}
           onBack={() => screen.set(activeServer() ? "shell" : "connect")}
           onOpenConnect={() => screen.set("connect")}
         />

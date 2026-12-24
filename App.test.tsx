@@ -11,6 +11,7 @@ test("opens app, navigates to settings, and can open add-server dialog", async (
 
     await app.press("设置");
     expect(app.texts()).toContain("外观与配色主题");
+    expect(app.texts()).toContain("日志与诊断");
     await app.press("返回");
     expect(app.texts()).toContain("选择服务器");
   } else {
@@ -21,7 +22,24 @@ test("opens app, navigates to settings, and can open add-server dialog", async (
 
     await app.press("应用设置");
     expect(app.texts()).toContain("外观与配色主题");
+    expect(app.texts()).toContain("日志与诊断");
     await app.press("返回");
     expect(app.texts()).toContain("首页");
   }
+});
+
+test("diagnostics opens session, previews a local report and switches streams", async () => {
+  const app = await open("./App.tsx", { width: 1280, height: 800 });
+  await app.press(app.texts().includes("选择服务器") ? "设置" : "应用设置");
+  await app.press("日志与诊断");
+  await app.waitFor("导出本次记录");
+  await app.press("导出本次记录");
+  await app.waitFor("保存到本机");
+  await app.press("返回");
+  await app.press("全部事件");
+  await app.waitFor("应用启动");
+  await app.press("运行日志");
+  await app.waitFor("运行日志由 NSH 管理，仅显示安全摘要。");
+  await app.press("返回");
+  expect(app.texts()).toContain("外观与配色主题");
 });
