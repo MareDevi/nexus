@@ -1,4 +1,5 @@
 import {
+  computed,
   effect,
   signal,
   Text,
@@ -220,51 +221,58 @@ export function PlayerScreen(props: PlayerScreenProps) {
     }
   }
 
-  const plan = playerPlan();
-  const duration = playerDuration();
-  const displayPos = scrubbingValue() ?? playerPosition();
-  const activeChapter = plan ? findActiveChapter(plan.chapters, displayPos) : null;
-  const stats = playerStats();
-  const osdVisible = playerOsdVisible();
+  const displayPos = computed(() => scrubbingValue() ?? playerPosition());
+  const activeChapter = computed(() => {
+    const plan = playerPlan();
+    return plan ? findActiveChapter(plan.chapters, displayPos()) : null;
+  });
 
-  const liveTracks = playerTracks();
-  const audioItems =
-    liveTracks.filter((t) => t.type === "audio").length > 0
-      ? liveTracks
-          .filter((t) => t.type === "audio")
-          .map((t) => ({
-            mpvId: t.id,
-            label:
-              [t.title, t.lang?.toUpperCase(), t.codec?.toUpperCase()]
-                .filter(Boolean)
-                .join(" · ") || `音轨 ${t.id}`,
-          }))
-      : (plan?.audioTracks ?? []).map((t) => ({ mpvId: t.mpvId, label: t.label }));
+  const audioItems = computed(() => {
+    const liveTracks = playerTracks();
+    const liveAudio = liveTracks.filter((t) => t.type === "audio");
+    if (liveAudio.length > 0) {
+      return liveAudio.map((t) => ({
+        mpvId: t.id,
+        label:
+          [t.title, t.lang?.toUpperCase(), t.codec?.toUpperCase()]
+            .filter(Boolean)
+            .join(" · ") || `音轨 ${t.id}`,
+      }));
+    }
+    return (playerPlan()?.audioTracks ?? []).map((t) => ({
+      mpvId: t.mpvId,
+      label: t.label,
+    }));
+  });
 
-  const subItems =
-    liveTracks.filter((t) => t.type === "sub").length > 0
-      ? liveTracks
-          .filter((t) => t.type === "sub")
-          .map((t) => ({
-            mpvId: String(t.id),
-            label:
-              [t.title, t.lang?.toUpperCase(), t.codec?.toUpperCase()]
-                .filter(Boolean)
-                .join(" · ") || `字幕 ${t.id}`,
-            badge: t.external ? "外挂" : "",
-          }))
-      : (plan?.subtitleTracks ?? [])
-          .filter((t) => t.mpvId !== null)
-          .map((t) => ({
-            mpvId: String(t.mpvId),
-            label: t.label,
-            badge: t.isExternal ? "外挂" : "",
-          }));
+  const subItems = computed(() => {
+    const liveTracks = playerTracks();
+    const liveSub = liveTracks.filter((t) => t.type === "sub");
+    if (liveSub.length > 0) {
+      return liveSub.map((t) => ({
+        mpvId: String(t.id),
+        label:
+          [t.title, t.lang?.toUpperCase(), t.codec?.toUpperCase()]
+            .filter(Boolean)
+            .join(" · ") || `字幕 ${t.id}`,
+        badge: t.external ? "外挂" : "",
+      }));
+    }
+    return (playerPlan()?.subtitleTracks ?? [])
+      .filter((t) => t.mpvId !== null)
+      .map((t) => ({
+        mpvId: String(t.mpvId),
+        label: t.label,
+        badge: t.isExternal ? "外挂" : "",
+      }));
+  });
 
-  const bufferRatio =
-    duration > 0
-      ? Math.min(1, Math.max(0, (displayPos + playerCacheDuration()) / duration))
+  const bufferRatio = computed(() => {
+    const dur = playerDuration();
+    return dur > 0
+      ? Math.min(1, Math.max(0, (displayPos() + playerCacheDuration()) / dur))
       : 0;
+  });
 
   return (
     <View
@@ -366,7 +374,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
       </View>
 
       {/* Top OSD Bar */}
-      {osdVisible ? (
+      {playerOsdVisible() ? (
         <View
           onMouseEnter={() => setPointerInOsd(true)}
           onMouseLeave={() => setPointerInOsd(false)}
@@ -400,20 +408,21 @@ export function PlayerScreen(props: PlayerScreenProps) {
                 class="line-clamp-1"
                 style={{ color: "#fafafa", fontSize: 16, fontWeight: "600" }}
               >
-                {plan?.title ?? "正在加载影片"}
+                {playerPlan()?.title ?? "正在加载影片"}
               </Text>
-              <Text
-                class="line-clamp-1"
-                style={{ color: "rgba(244,244,245,0.68)", fontSize: 12 }}
-              >
-                {[
-                  plan?.subtitle,
-                  activeChapter ? activeChapter.name : "",
-                  "Emby 进度自动同步中",
-                ]
+              {(() => {
+                const subline = [playerPlan()?.subtitle, activeChapter()?.name ?? ""]
                   .filter(Boolean)
-                  .join("  ·  ")}
-              </Text>
+                  .join("  ·  ");
+                return subline ? (
+                  <Text
+                    class="line-clamp-1"
+                    style={{ color: "rgba(244,244,245,0.68)", fontSize: 12 }}
+                  >
+                    {subline}
+                  </Text>
+                ) : null;
+              })()}
             </View>
           </View>
 
@@ -436,26 +445,32 @@ export function PlayerScreen(props: PlayerScreenProps) {
                 播放统计信息（按 I 切换）
               </Text>
               <Text style={{ color: "#e4e4e7", fontSize: 11.5 }}>
-                {[
-                  stats ? formatResolutionTag(stats.width, stats.height) : "",
-                  stats?.videoCodec ? stats.videoCodec.toUpperCase() : "检测中",
-                  stats && stats.fps > 0 ? `${stats.fps.toFixed(3)} fps` : "",
-                  stats?.hwdec && stats.hwdec !== "software"
-                    ? `硬件解码 (${stats.hwdec})`
-                    : "软件解码",
-                  stats ? `${stats.droppedFrames} 丢帧` : "",
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
+                {(() => {
+                  const stats = playerStats();
+                  return [
+                    stats ? formatResolutionTag(stats.width, stats.height) : "",
+                    stats?.videoCodec ? stats.videoCodec.toUpperCase() : "检测中",
+                    stats && stats.fps > 0 ? `${stats.fps.toFixed(3)} fps` : "",
+                    stats?.hwdec && stats.hwdec !== "software"
+                      ? `硬件解码 (${stats.hwdec})`
+                      : "软件解码",
+                    stats ? `${stats.droppedFrames} 丢帧` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                })()}
               </Text>
               <Text style={{ color: "rgba(244,244,245,0.72)", fontSize: 11.5 }}>
-                {[
-                  `缓冲: ${formatCacheSizeMb(stats?.cacheBytes ?? 0)}`,
-                  stats?.audioCodec ? `音轨: ${stats.audioCodec.toUpperCase()}` : "",
-                  "原画直连",
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
+                {(() => {
+                  const stats = playerStats();
+                  return [
+                    `缓冲: ${formatCacheSizeMb(stats?.cacheBytes ?? 0)}`,
+                    stats?.audioCodec ? `音轨: ${stats.audioCodec.toUpperCase()}` : "",
+                    "原画直连",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                })()}
               </Text>
             </View>
           ) : null}
@@ -463,7 +478,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
       ) : null}
 
       {/* Bottom OSD Controls */}
-      {osdVisible ? (
+      {playerOsdVisible() ? (
         <View
           onMouseEnter={() => setPointerInOsd(true)}
           onMouseLeave={() => setPointerInOsd(false)}
@@ -484,17 +499,17 @@ export function PlayerScreen(props: PlayerScreenProps) {
           {/* Chapter Seek Bar */}
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
             <Text style={{ color: "#fafafa", fontSize: 12, minWidth: 56 }}>
-              {formatPlaybackClock(displayPos)}
+              {formatPlaybackClock(displayPos())}
             </Text>
 
             <View style={{ flex: 1, position: "relative", justifyContent: "center", height: 22 }}>
               {/* Buffer indicator track */}
-              {bufferRatio > 0 ? (
+              {bufferRatio() > 0 ? (
                 <View
                   style={{
                     position: "absolute",
                     left: 0,
-                    width: `${Math.round(bufferRatio * 100)}%`,
+                    width: `${Math.round(bufferRatio() * 100)}%`,
                     height: 4,
                     borderRadius: 99,
                     backgroundColor: "rgba(255,255,255,0.24)",
@@ -503,26 +518,29 @@ export function PlayerScreen(props: PlayerScreenProps) {
               ) : null}
 
               {/* Chapter tick marks */}
-              {plan && duration > 0
-                ? plan.chapters
-                    .filter((ch) => ch.startSeconds > 2 && ch.startSeconds < duration - 2)
-                    .map((ch) => (
-                      <View
-                        style={{
-                          position: "absolute",
-                          left: `${Math.min(99, Math.max(1, (ch.startSeconds / duration) * 100))}%`,
-                          width: 2,
-                          height: 8,
-                          backgroundColor: "rgba(255,255,255,0.55)",
-                        }}
-                      />
-                    ))
-                : null}
+              {(() => {
+                const plan = playerPlan();
+                const dur = playerDuration();
+                if (!plan || dur <= 0) return null;
+                return plan.chapters
+                  .filter((ch) => ch.startSeconds > 2 && ch.startSeconds < dur - 2)
+                  .map((ch) => (
+                    <View
+                      style={{
+                        position: "absolute",
+                        left: `${Math.min(99, Math.max(1, (ch.startSeconds / dur) * 100))}%`,
+                        width: 2,
+                        height: 8,
+                        backgroundColor: "rgba(255,255,255,0.55)",
+                      }}
+                    />
+                  ));
+              })()}
 
               <Slider
-                value={[duration > 0 ? Math.min(duration, displayPos) : 0]}
+                value={[playerDuration() > 0 ? Math.min(playerDuration(), displayPos()) : 0]}
                 min={0}
-                max={duration > 0 ? duration : 100}
+                max={playerDuration() > 0 ? playerDuration() : 100}
                 step={1}
                 accessibilityLabel="播放进度"
                 onValueChange={(e) => {
@@ -549,7 +567,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                 textAlign: "right",
               }}
             >
-              {formatPlaybackClock(duration)}
+              {formatPlaybackClock(playerDuration())}
             </Text>
           </View>
 
@@ -679,7 +697,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                     size="sm"
                     onPress={() => handleSelectSubtitle("no")}
                   />
-                  {subItems.map((sub) => (
+                  {subItems().map((sub) => (
                     <Button
                       label={sub.badge ? `${sub.label} · ${sub.badge}` : sub.label}
                       variant={playerSelectedSubId() === sub.mpvId ? "secondary" : "ghost"}
@@ -688,8 +706,8 @@ export function PlayerScreen(props: PlayerScreenProps) {
                     />
                   ))}
 
-                  {audioItems.length > 0 ? <Separator /> : null}
-                  {audioItems.length > 0 ? (
+                  {audioItems().length > 0 ? <Separator /> : null}
+                  {audioItems().length > 0 ? (
                     <Text
                       class="text-muted-foreground font-semibold px-2"
                       style={{ fontSize: 11 }}
@@ -697,7 +715,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                       音频轨道
                     </Text>
                   ) : null}
-                  {audioItems.map((aud) => (
+                  {audioItems().map((aud) => (
                     <Button
                       label={aud.label}
                       variant={playerSelectedAudioId() === aud.mpvId ? "secondary" : "ghost"}
