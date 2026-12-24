@@ -69,8 +69,10 @@ export function DetailScreen(props: DetailScreenProps) {
             const activeSource =
               sources.find((s) => s.Id === selectedSourceId()) ?? sources[0] ?? null;
             const streams = activeSource?.MediaStreams ?? [];
+            const videoStream = streams.find((s) => s.Type === "Video");
             const audioStreams = streams.filter((s) => s.Type === "Audio");
             const subStreams = streams.filter((s) => s.Type === "Subtitle");
+            const primaryAudio = audioStreams.find((a) => a.IsDefault) ?? audioStreams[0];
 
             const sourceOptions = sources.map((s) => ({
               value: s.Id,
@@ -312,356 +314,383 @@ export function DetailScreen(props: DetailScreenProps) {
                   </View>
                 </View>
 
-                {/* Episodes section (for Series, with multi-season switcher & 16:9 thumbnails) */}
-                {allEps.length > 0 ? (
-                  <View class="px-8" style={{ width: "100%", gap: 16 }}>
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 16,
-                      }}
-                    >
-                      <Text class="text-foreground font-semibold" style={{ fontSize: 17 }}>
-                        分集列表
+                {/* Two-column body: main media shelves on left, clean borderless specs/credits/trackers on right */}
+                <View class="px-8" style={{ width: "100%", flexDirection: "row", gap: 40, alignItems: "flex-start" }}>
+                  <View style={{ flex: 1, minWidth: 0, gap: 36 }}>
+                    {/* Episodes section (for Series, with multi-season switcher & 16:9 thumbnails) */}
+                    {allEps.length > 0 ? (
+                      <View style={{ width: "100%", gap: 16 }}>
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 16,
+                          }}
+                        >
+                          <Text class="text-foreground font-semibold" style={{ fontSize: 17 }}>
+                            分集列表
+                          </Text>
+                          {seasonNumbers.length > 1 ? (
+                            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                              {seasonNumbers.map((num) => (
+                                <Button
+                                  label={num === 0 ? "特别篇" : `第 ${num} 季`}
+                                  size="sm"
+                                  variant={activeSeason === num ? "secondary" : "ghost"}
+                                  onPress={() => selectedSeason.set(num)}
+                                />
+                              ))}
+                            </View>
+                          ) : null}
+                        </View>
+
+                        <View style={{ gap: 14 }}>
+                          {seasonEps.map((ep) => {
+                            const epThumbTag = ep.ImageTags?.Primary;
+                            const epThumbUrl =
+                              serverUrl && epThumbTag
+                                ? buildEmbyImageUrl(serverUrl, ep.Id, "Primary", epThumbTag, 480)
+                                : null;
+                            const epProgress = Math.min(
+                              100,
+                              Math.max(0, Math.round(ep.UserData?.PlayedPercentage ?? 0)),
+                            );
+                            const epPlayed = Boolean(ep.UserData?.Played);
+                            const epLabel = ep.IndexNumber
+                              ? `E${String(ep.IndexNumber).padStart(2, "0")}`
+                              : "";
+
+                            return (
+                              <View
+                                onPress={() => props.onPlayItem(ep)}
+                                class="pb-4 border-b border-border"
+                                style={{ flexDirection: "row", alignItems: "center", gap: 18 }}
+                              >
+                                <View
+                                  class="rounded-md bg-card overflow-hidden"
+                                  style={{ width: 212, height: 120, position: "relative" }}
+                                >
+                                  {epThumbUrl ? (
+                                    <Image
+                                      src={epThumbUrl}
+                                      class="object-cover"
+                                      style={{ width: 212, height: 120 }}
+                                    />
+                                  ) : (
+                                    <View
+                                      style={{
+                                        flex: 1,
+                                        alignItems: "center",
+                                        justifyContent: "center",
+                                      }}
+                                    >
+                                      <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
+                                        {epLabel || ep.Name}
+                                      </Text>
+                                    </View>
+                                  )}
+
+                                  {epProgress > 0 && epProgress < 95 ? (
+                                    <View
+                                      style={{
+                                        position: "absolute",
+                                        left: 8,
+                                        right: 8,
+                                        bottom: 8,
+                                        height: 3,
+                                        backgroundColor: "rgba(255,255,255,0.25)",
+                                        borderRadius: 99,
+                                      }}
+                                    >
+                                      <View
+                                        style={{
+                                          width: `${epProgress}%`,
+                                          height: 3,
+                                          backgroundColor: "#f4f4f5",
+                                          borderRadius: 99,
+                                        }}
+                                      />
+                                    </View>
+                                  ) : null}
+                                </View>
+
+                                <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
+                                  <View
+                                    style={{
+                                      flexDirection: "row",
+                                      alignItems: "center",
+                                      justifyContent: "space-between",
+                                      gap: 12,
+                                    }}
+                                  >
+                                    <Text
+                                      class="text-foreground font-medium line-clamp-1"
+                                      style={{ fontSize: 14, flex: 1 }}
+                                    >
+                                      {epLabel ? `${epLabel} · ` : ""}
+                                      {ep.Name}
+                                    </Text>
+                                    <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                                      {[epPlayed ? "已看" : "", formatRuntimeTicks(ep.RunTimeTicks)]
+                                        .filter(Boolean)
+                                        .join(" · ")}
+                                    </Text>
+                                  </View>
+                                  {ep.Overview ? (
+                                    <Text
+                                      class="text-muted-foreground line-clamp-2"
+                                      style={{ fontSize: 12.5, lineHeight: 20 }}
+                                    >
+                                      {ep.Overview}
+                                    </Text>
+                                  ) : null}
+                                </View>
+                              </View>
+                            );
+                          })}
+                        </View>
+                      </View>
+                    ) : null}
+
+                    {/* Actors & Voice Cast with real Emby portraits */}
+                    {actors.length > 0 ? (
+                      <HorizontalShelf title="演职员" stepPx={520}>
+                        {actors.map((person) => {
+                          const portraitUrl =
+                            serverUrl && person.Id && person.PrimaryImageTag
+                              ? buildEmbyImageUrl(
+                                  serverUrl,
+                                  person.Id,
+                                  "Primary",
+                                  person.PrimaryImageTag,
+                                  320,
+                                )
+                              : null;
+                          return (
+                            <View style={{ width: 132, gap: 8 }}>
+                              <View
+                                class="rounded-md bg-card overflow-hidden"
+                                style={{ width: 132, height: 186 }}
+                              >
+                                {portraitUrl ? (
+                                  <Image
+                                    src={portraitUrl}
+                                    class="object-cover"
+                                    style={{ width: 132, height: 186 }}
+                                  />
+                                ) : (
+                                  <View
+                                    style={{
+                                      flex: 1,
+                                      alignItems: "center",
+                                      justifyContent: "center",
+                                      padding: 10,
+                                    }}
+                                  >
+                                    <Text
+                                      class="text-muted-foreground font-semibold"
+                                      style={{ fontSize: 20 }}
+                                    >
+                                      {person.Name.slice(0, 1)}
+                                    </Text>
+                                  </View>
+                                )}
+                              </View>
+                              <View style={{ gap: 2 }}>
+                                <Text
+                                  class="text-foreground font-medium line-clamp-1"
+                                  style={{ fontSize: 13 }}
+                                >
+                                  {person.Name}
+                                </Text>
+                                {person.Role ? (
+                                  <Text
+                                    class="text-muted-foreground line-clamp-1"
+                                    style={{ fontSize: 11 }}
+                                  >
+                                    {person.Role}
+                                  </Text>
+                                ) : null}
+                              </View>
+                            </View>
+                          );
+                        })}
+                      </HorizontalShelf>
+                    ) : null}
+
+                    {/* Similar / Recommended shelf */}
+                    {detailSimilar().length > 0 ? (
+                      <HorizontalShelf title="相似推荐" stepPx={600}>
+                        {detailSimilar().map((sim) => (
+                          <PosterTile
+                            item={sim}
+                            serverUrl={serverUrl}
+                            onOpen={props.onOpenDetail}
+                          />
+                        ))}
+                      </HorizontalShelf>
+                    ) : null}
+                  </View>
+
+                  {/* Clean borderless right info column */}
+                  <View
+                    class="border-l border-border pl-7"
+                    style={{ width: 300, gap: 22 }}
+                  >
+                    {activeSource ? (
+                      <View style={{ gap: 10 }}>
+                        <Text class="text-muted-foreground font-semibold" style={{ fontSize: 12 }}>
+                          媒体规格
+                        </Text>
+                        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
+                          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                            文件
+                          </Text>
+                          <Text class="text-foreground" style={{ fontSize: 12 }}>
+                            {[
+                              activeSource.Container?.toUpperCase(),
+                              formatFileSizeBytes(activeSource.Size),
+                            ]
+                              .filter(Boolean)
+                              .join(" · ") || "—"}
+                          </Text>
+                        </View>
+                        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
+                          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                            视频
+                          </Text>
+                          <Text class="text-foreground line-clamp-1" style={{ fontSize: 12 }}>
+                            {videoStream?.DisplayTitle ??
+                              [
+                                videoStream?.Codec?.toUpperCase(),
+                                videoStream?.Width && videoStream?.Height
+                                  ? `${videoStream.Width}×${videoStream.Height}`
+                                  : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" · ") ??
+                              "—"}
+                          </Text>
+                        </View>
+                        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
+                          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                            动态范围
+                          </Text>
+                          <Text class="text-foreground" style={{ fontSize: 12 }}>
+                            {videoStream?.VideoRange ?? "SDR"}
+                          </Text>
+                        </View>
+                        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
+                          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                            码率
+                          </Text>
+                          <Text class="text-foreground" style={{ fontSize: 12 }}>
+                            {formatBitrateMbps(activeSource.Bitrate) || "—"}
+                          </Text>
+                        </View>
+                        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
+                          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                            音频
+                          </Text>
+                          <Text class="text-foreground line-clamp-1" style={{ fontSize: 12 }}>
+                            {primaryAudio?.DisplayTitle ??
+                              [
+                                primaryAudio?.Codec?.toUpperCase(),
+                                primaryAudio?.ChannelLayout ??
+                                  (primaryAudio?.Channels ? `${primaryAudio.Channels}ch` : ""),
+                              ]
+                                .filter(Boolean)
+                                .join(" · ") ??
+                              "—"}
+                          </Text>
+                        </View>
+                        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
+                          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                            字幕轨
+                          </Text>
+                          <Text class="text-foreground" style={{ fontSize: 12 }}>
+                            {subStreams.length > 0 ? `${subStreams.length} 条` : "无"}
+                          </Text>
+                        </View>
+                      </View>
+                    ) : null}
+
+                    {activeSource ? <Separator /> : null}
+
+                    <View style={{ gap: 10 }}>
+                      <Text class="text-muted-foreground font-semibold" style={{ fontSize: 12 }}>
+                        制作与信息
                       </Text>
-                      {seasonNumbers.length > 1 ? (
-                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                          {seasonNumbers.map((num) => (
-                            <Button
-                              label={num === 0 ? "特别篇" : `第 ${num} 季`}
-                              size="sm"
-                              variant={activeSeason === num ? "secondary" : "ghost"}
-                              onPress={() => selectedSeason.set(num)}
-                            />
-                          ))}
+                      {directors ? (
+                        <View style={{ gap: 2 }}>
+                          <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+                            导演
+                          </Text>
+                          <Text class="text-foreground" style={{ fontSize: 12.5 }}>
+                            {directors}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {studios.length > 0 ? (
+                        <View style={{ gap: 2 }}>
+                          <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+                            制作方
+                          </Text>
+                          <Text class="text-foreground" style={{ fontSize: 12.5 }}>
+                            {studios.join(" · ")}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {item.Genres && item.Genres.length > 0 ? (
+                        <View style={{ gap: 2 }}>
+                          <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+                            类型
+                          </Text>
+                          <Text class="text-foreground" style={{ fontSize: 12.5 }}>
+                            {item.Genres.join(" · ")}
+                          </Text>
+                        </View>
+                      ) : null}
+                      {externalLinks.length > 0 ? (
+                        <View style={{ gap: 2 }}>
+                          <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+                            外部数据库
+                          </Text>
+                          <Text class="text-foreground" style={{ fontSize: 12.5 }}>
+                            {externalLinks.map((l) => l.Name).join(" · ")}
+                          </Text>
                         </View>
                       ) : null}
                     </View>
 
-                    <View style={{ gap: 14 }}>
-                      {seasonEps.map((ep) => {
-                        const epThumbTag = ep.ImageTags?.Primary;
-                        const epThumbUrl =
-                          serverUrl && epThumbTag
-                            ? buildEmbyImageUrl(serverUrl, ep.Id, "Primary", epThumbTag, 480)
-                            : null;
-                        const epProgress = Math.min(
-                          100,
-                          Math.max(0, Math.round(ep.UserData?.PlayedPercentage ?? 0)),
-                        );
-                        const epPlayed = Boolean(ep.UserData?.Played);
-                        const epLabel = ep.IndexNumber
-                          ? `E${String(ep.IndexNumber).padStart(2, "0")}`
-                          : "";
+                    <Separator />
 
-                        return (
-                          <View
-                            onPress={() => props.onPlayItem(ep)}
-                            class="pb-4 border-b border-border"
-                            style={{ flexDirection: "row", alignItems: "center", gap: 18 }}
-                          >
-                            <View
-                              class="rounded-md bg-card overflow-hidden"
-                              style={{ width: 224, height: 126, position: "relative" }}
-                            >
-                              {epThumbUrl ? (
-                                <Image
-                                  src={epThumbUrl}
-                                  class="object-cover"
-                                  style={{ width: 224, height: 126 }}
-                                />
-                              ) : (
-                                <View
-                                  style={{
-                                    flex: 1,
-                                    alignItems: "center",
-                                    justifyContent: "center",
-                                  }}
-                                >
-                                  <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
-                                    {epLabel || ep.Name}
-                                  </Text>
-                                </View>
-                              )}
-
-                              {epProgress > 0 && epProgress < 95 ? (
-                                <View
-                                  style={{
-                                    position: "absolute",
-                                    left: 8,
-                                    right: 8,
-                                    bottom: 8,
-                                    height: 3,
-                                    backgroundColor: "rgba(255,255,255,0.25)",
-                                    borderRadius: 99,
-                                  }}
-                                >
-                                  <View
-                                    style={{
-                                      width: `${epProgress}%`,
-                                      height: 3,
-                                      backgroundColor: "#f4f4f5",
-                                      borderRadius: 99,
-                                    }}
-                                  />
-                                </View>
-                              ) : null}
-                            </View>
-
-                            <View style={{ flex: 1, gap: 6 }}>
-                              <View
-                                style={{
-                                  flexDirection: "row",
-                                  alignItems: "center",
-                                  justifyContent: "space-between",
-                                  gap: 12,
-                                }}
-                              >
-                                <Text
-                                  class="text-foreground font-medium line-clamp-1"
-                                  style={{ fontSize: 14, flex: 1 }}
-                                >
-                                  {epLabel ? `${epLabel} · ` : ""}
-                                  {ep.Name}
-                                </Text>
-                                <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                                  {[epPlayed ? "已看" : "", formatRuntimeTicks(ep.RunTimeTicks)]
-                                    .filter(Boolean)
-                                    .join(" · ")}
-                                </Text>
-                              </View>
-                              {ep.Overview ? (
-                                <Text
-                                  class="text-muted-foreground line-clamp-2"
-                                  style={{ fontSize: 12.5, lineHeight: 20 }}
-                                >
-                                  {ep.Overview}
-                                </Text>
-                              ) : null}
-                            </View>
-                          </View>
-                        );
-                      })}
-                    </View>
-                  </View>
-                ) : null}
-
-                {/* Actors & Voice Cast with real Emby portraits (Tsukimi-inspired) */}
-                {actors.length > 0 ? (
-                  <HorizontalShelf title="演职员" stepPx={560}>
-                    {actors.map((person) => {
-                      const portraitUrl =
-                        serverUrl && person.Id && person.PrimaryImageTag
-                          ? buildEmbyImageUrl(
-                              serverUrl,
-                              person.Id,
-                              "Primary",
-                              person.PrimaryImageTag,
-                              320,
-                            )
-                          : null;
-                      return (
-                        <View style={{ width: 136, gap: 8 }}>
-                          <View
-                            class="rounded-md bg-card overflow-hidden"
-                            style={{ width: 136, height: 192 }}
-                          >
-                            {portraitUrl ? (
-                              <Image
-                                src={portraitUrl}
-                                class="object-cover"
-                                style={{ width: 136, height: 192 }}
-                              />
-                            ) : (
-                              <View
-                                style={{
-                                  flex: 1,
-                                  alignItems: "center",
-                                  justifyContent: "center",
-                                  padding: 10,
-                                }}
-                              >
-                                <Text class="text-muted-foreground font-semibold" style={{ fontSize: 20 }}>
-                                  {person.Name.slice(0, 1)}
-                                </Text>
-                              </View>
-                            )}
-                          </View>
-                          <View style={{ gap: 2 }}>
-                            <Text class="text-foreground font-medium line-clamp-1" style={{ fontSize: 13 }}>
-                              {person.Name}
-                            </Text>
-                            {person.Role ? (
-                              <Text class="text-muted-foreground line-clamp-1" style={{ fontSize: 11 }}>
-                                {person.Role}
-                              </Text>
-                            ) : null}
-                          </View>
-                        </View>
-                      );
-                    })}
-                  </HorizontalShelf>
-                ) : null}
-
-                {/* Similar / Recommended shelf (Tsukimi-inspired) */}
-                {detailSimilar().length > 0 ? (
-                  <HorizontalShelf title="相似推荐" stepPx={640}>
-                    {detailSimilar().map((sim) => (
-                      <PosterTile
-                        item={sim}
-                        serverUrl={serverUrl}
-                        onOpen={props.onOpenDetail}
-                      />
-                    ))}
-                  </HorizontalShelf>
-                ) : null}
-
-                {/* Metadata, Genres, Studios, External Links & Tracker Sync */}
-                <View class="px-8" style={{ width: "100%", gap: 18 }}>
-                  <Separator />
-                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 36 }}>
-                    {directors ? (
-                      <View style={{ maxWidth: 320, gap: 4 }}>
-                        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                          导演
-                        </Text>
-                        <Text class="text-foreground" style={{ fontSize: 13 }}>
-                          {directors}
-                        </Text>
-                      </View>
-                    ) : null}
-
-                    {studios.length > 0 ? (
-                      <View style={{ maxWidth: 320, gap: 4 }}>
-                        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                          制作方
-                        </Text>
-                        <Text class="text-foreground" style={{ fontSize: 13 }}>
-                          {studios.join(" · ")}
-                        </Text>
-                      </View>
-                    ) : null}
-
-                    {item.Genres && item.Genres.length > 0 ? (
-                      <View style={{ maxWidth: 360, gap: 4 }}>
-                        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                          类型
-                        </Text>
-                        <Text class="text-foreground" style={{ fontSize: 13 }}>
-                          {item.Genres.join(" · ")}
-                        </Text>
-                      </View>
-                    ) : null}
-
-                    {externalLinks.length > 0 ? (
-                      <View style={{ gap: 4 }}>
-                        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                          外部数据库
-                        </Text>
-                        <Text class="text-foreground" style={{ fontSize: 13 }}>
-                          {externalLinks.map((l) => l.Name).join(" · ")}
-                        </Text>
-                      </View>
-                    ) : null}
-
-                    <View style={{ gap: 4 }}>
-                      <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                        追踪同步
+                    <View style={{ gap: 10 }}>
+                      <Text class="text-muted-foreground font-semibold" style={{ fontSize: 12 }}>
+                        追踪平台同步
                       </Text>
-                      <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
-                        Bangumi / AniList / MAL（阶段 4 接入）
-                      </Text>
+                      <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+                        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                          Bangumi
+                        </Text>
+                        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                          {item.ProviderIds?.Bangumi ? `#${item.ProviderIds.Bangumi}` : "待绑定"}
+                        </Text>
+                      </View>
+                      <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+                        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                          AniList / MAL
+                        </Text>
+                        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                          {item.ProviderIds?.AniList || item.ProviderIds?.MyAnimeList
+                            ? "已关联"
+                            : "待绑定"}
+                        </Text>
+                      </View>
                     </View>
                   </View>
                 </View>
-
-                {/* Tsukimi-inspired Full MediaInfo Streams strip */}
-                {sources.length > 0 ? (
-                  <View class="px-8" style={{ width: "100%", gap: 16 }}>
-                    <Separator />
-                    <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
-                      媒体流信息
-                    </Text>
-
-                    {sources.map((src) => {
-                      const srcStreams = src.MediaStreams ?? [];
-                      return (
-                        <View style={{ width: "100%", gap: 10 }}>
-                          <View style={{ gap: 2 }}>
-                            <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
-                              {src.Name ?? "媒体源"}
-                            </Text>
-                            <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                              {[
-                                src.Container?.toUpperCase(),
-                                formatFileSizeBytes(src.Size),
-                                formatBitrateMbps(src.Bitrate),
-                              ]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            </Text>
-                          </View>
-
-                          <Scroll horizontal scrollbar={false} fadingEdgeLength={{ end: 32 }}>
-                            <View style={{ flexDirection: "row", gap: 12 }}>
-                              {srcStreams.map((st) => (
-                                <View
-                                  class="p-3 rounded-md bg-card border border-border"
-                                  style={{ width: 220, gap: 4 }}
-                                >
-                                  <Text class="text-foreground font-semibold" style={{ fontSize: 12 }}>
-                                    {st.Type === "Video"
-                                      ? "视频"
-                                      : st.Type === "Audio"
-                                        ? "音频"
-                                        : st.Type === "Subtitle"
-                                          ? "字幕"
-                                          : st.Type}
-                                  </Text>
-                                  {st.Codec ? (
-                                    <Text class="text-muted-foreground" style={{ fontSize: 11.5 }}>
-                                      编码：{st.Codec.toUpperCase()}
-                                    </Text>
-                                  ) : null}
-                                  {st.Width && st.Height ? (
-                                    <Text class="text-muted-foreground" style={{ fontSize: 11.5 }}>
-                                      分辨率：{st.Width}×{st.Height}
-                                    </Text>
-                                  ) : null}
-                                  {st.VideoRange ? (
-                                    <Text class="text-muted-foreground" style={{ fontSize: 11.5 }}>
-                                      动态范围：{st.VideoRange}
-                                    </Text>
-                                  ) : null}
-                                  {st.Language ? (
-                                    <Text class="text-muted-foreground" style={{ fontSize: 11.5 }}>
-                                      语言：{st.Language}
-                                    </Text>
-                                  ) : null}
-                                  {st.ChannelLayout || st.Channels ? (
-                                    <Text class="text-muted-foreground" style={{ fontSize: 11.5 }}>
-                                      声道：{st.ChannelLayout ?? `${st.Channels} ch`}
-                                    </Text>
-                                  ) : null}
-                                  {st.DisplayTitle ? (
-                                    <Text
-                                      class="text-muted-foreground line-clamp-2"
-                                      style={{ fontSize: 11 }}
-                                    >
-                                      {st.DisplayTitle}
-                                    </Text>
-                                  ) : null}
-                                </View>
-                              ))}
-                            </View>
-                          </Scroll>
-                        </View>
-                      );
-                    })}
-                  </View>
-                ) : null}
               </View>
             );
           })()
