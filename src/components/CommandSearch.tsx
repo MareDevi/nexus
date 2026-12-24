@@ -48,8 +48,8 @@ export function CommandSearch(props: CommandSearchProps) {
 
   return (
     <Dialog open={props.open} onOpenChange={(e) => props.onOpenChange(e.open)}>
-      <DialogContent class="text-foreground" showCloseButton={false}>
-        <View style={{ minWidth: 520 }}>
+      <DialogContent class="p-0 overflow-hidden text-foreground sm:max-w-xl" showCloseButton={false}>
+        <View style={{ width: "100%" }}>
           <Command
             items={items()}
             placeholder="搜索影片、剧集或输入快捷操作…"

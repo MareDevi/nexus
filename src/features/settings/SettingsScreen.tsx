@@ -91,30 +91,39 @@ export function SettingsScreen(props: SettingsScreenProps) {
         {activeServer() ? <Badge label={activeServer()!.name} variant="secondary" /> : null}
       </View>
 
-      <View style={{ flex: 1, flexDirection: "row", padding: 28, gap: 28 }}>
-        <View style={{ width: 200, gap: 6 }}>
-          <Button
-            label="外观与主题"
-            icon="settings-2"
-            variant={section() === "appearance" ? "secondary" : "ghost"}
-            onPress={() => section.set("appearance")}
-          />
-          <Button
-            label="服务器管理"
-            icon="cloud"
-            variant={section() === "servers" ? "secondary" : "ghost"}
-            onPress={() => section.set("servers")}
-          />
-          <Button
-            label="追踪平台同步"
-            icon="bookmark"
-            variant={section() === "trackers" ? "secondary" : "ghost"}
-            onPress={() => section.set("trackers")}
-          />
-        </View>
+      <Scroll style={{ flex: 1 }} contentStyle={{ width: "100%" }} smoothWheel>
+        <View
+          style={{
+            width: "100%",
+            maxWidth: 1080,
+            alignSelf: "center",
+            flexDirection: "row",
+            padding: 32,
+            gap: 36,
+          }}
+        >
+          <View style={{ width: 210, gap: 6 }}>
+            <Button
+              label="外观与主题"
+              icon="settings-2"
+              variant={section() === "appearance" ? "secondary" : "ghost"}
+              onPress={() => section.set("appearance")}
+            />
+            <Button
+              label="服务器管理"
+              icon="cloud"
+              variant={section() === "servers" ? "secondary" : "ghost"}
+              onPress={() => section.set("servers")}
+            />
+            <Button
+              label="追踪平台同步"
+              icon="bookmark"
+              variant={section() === "trackers" ? "secondary" : "ghost"}
+              onPress={() => section.set("trackers")}
+            />
+          </View>
 
-        <Scroll style={{ flex: 1 }}>
-          <View style={{ maxWidth: 780, gap: 20 }}>
+          <View style={{ flex: 1, gap: 20 }}>
             {section() === "appearance" ? (
               <Card>
                 <CardHeader>
@@ -294,8 +303,8 @@ export function SettingsScreen(props: SettingsScreenProps) {
               </Card>
             ) : null}
           </View>
-        </Scroll>
-      </View>
+        </View>
+      </Scroll>
     </View>
   );
 }
