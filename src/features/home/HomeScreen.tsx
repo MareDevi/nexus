@@ -90,7 +90,7 @@ export function HomeScreen(props: HomeScreenProps) {
 
                 return (
                   <View
-                    class="bg-card"
+                    class="bg-background"
                     style={{
                       width: "100%",
                       height: heroHeight(),
@@ -109,7 +109,9 @@ export function HomeScreen(props: HomeScreenProps) {
                           left: 0,
                           right: 0,
                           bottom: 0,
-                          opacity: 0.72,
+                          opacity: 0.78,
+                          maskImage:
+                            "linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.92) 48%, rgba(0,0,0,0.42) 78%, rgba(0,0,0,0) 100%)",
                         }}
                       />
                     ) : null}
@@ -121,7 +123,10 @@ export function HomeScreen(props: HomeScreenProps) {
                         left: 0,
                         right: 0,
                         bottom: 0,
-                        backgroundColor: "rgba(9, 9, 11, 0.38)",
+                        backgroundImage:
+                          "linear-gradient(to right, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.2) 55%, rgba(0,0,0,0) 100%)",
+                        maskImage:
+                          "linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.8) 65%, rgba(0,0,0,0) 100%)",
                       }}
                     />
 

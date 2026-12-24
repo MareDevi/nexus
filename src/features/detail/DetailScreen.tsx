@@ -153,7 +153,7 @@ export function DetailScreen(props: DetailScreenProps) {
               <View style={{ width: "100%", gap: 36 }}>
                 {/* Full-bleed Backdrop Hero under overlaid FloatingNav */}
                 <View
-                  class="bg-card"
+                  class="bg-background"
                   style={{
                     width: "100%",
                     minHeight: 450,
@@ -172,7 +172,9 @@ export function DetailScreen(props: DetailScreenProps) {
                         left: 0,
                         right: 0,
                         bottom: 0,
-                        opacity: 0.45,
+                        opacity: 0.56,
+                        maskImage:
+                          "linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.88) 45%, rgba(0,0,0,0.35) 78%, rgba(0,0,0,0) 100%)",
                       }}
                     />
                   ) : null}
@@ -184,7 +186,10 @@ export function DetailScreen(props: DetailScreenProps) {
                       left: 0,
                       right: 0,
                       bottom: 0,
-                      backgroundColor: "rgba(9, 9, 11, 0.56)",
+                      backgroundImage:
+                        "linear-gradient(to right, rgba(0,0,0,0.58) 0%, rgba(0,0,0,0.22) 60%, rgba(0,0,0,0) 100%)",
+                      maskImage:
+                        "linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.8) 65%, rgba(0,0,0,0) 100%)",
                     }}
                   />
 
