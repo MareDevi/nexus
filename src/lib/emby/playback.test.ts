@@ -153,3 +153,67 @@ test("fetchPlaybackInfo posts DirectPlay DeviceProfile and createPlaybackReporte
   const stoppedBody = JSON.parse(calls[3]?.body ?? "{}") as { PositionTicks?: number };
   expect(ticksToSeconds(stoppedBody.PositionTicks)).toBe(300);
 });
+
+test("progress recovery and failed exit retain the last confirmed snapshot", async () => {
+  const observations: Array<{ code: string; confirmed?: number; position?: number; http?: number }> = [];
+  const statuses = [200, 503, 503, 204, 503];
+  let position = 12;
+  const reporter = createPlaybackReporter(
+    SESSION,
+    { itemId: "private", mediaSourceId: "private", playSessionId: "private" },
+    () => ({ positionSeconds: position, paused: false, muted: false, volume: 90 }),
+    {
+      fetcher: async () => {
+        const status = statuses.shift()!;
+        return { ok: status < 300, status } as Response;
+      },
+      observe: (code, fields) => observations.push({ code, ...fields }),
+    },
+  );
+  await reporter.start();
+  for (position of [22, 32, 42]) await reporter.reportEvent("TimeUpdate");
+  position = 49;
+  await reporter.stop();
+  expect(observations.map((r) => r.code)).toEqual([
+    "progress.start", "progress.failed", "progress.failed", "progress.recovered", "progress.stop_failed",
+  ]);
+  expect(observations[4]?.confirmed).toBe(42);
+  expect(observations[4]?.position).toBe(49);
+  expect(observations[4]?.http).toBe(503);
+  expect(JSON.stringify(observations)).not.toContain("private");
+});
+
+test("a late heartbeat cannot move the confirmed snapshot after a seek", async () => {
+  let position = 2;
+  let release!: (response: Response) => void;
+  const slow = new Promise<Response>((resolve) => { release = resolve; });
+  const success = { ok: true, status: 204 } as Response;
+  let request = 0;
+  let confirmed: number | undefined;
+  const reporter = createPlaybackReporter(
+    SESSION,
+    { itemId: "test", mediaSourceId: "test", playSessionId: "test" },
+    () => ({ positionSeconds: position, paused: false, muted: false, volume: 90 }),
+    {
+      fetcher: async () => {
+        request++;
+        if (request === 2) return slow;
+        if (request === 4) return { ok: false, status: 503 } as Response;
+        return success;
+      },
+      observe: (code, fields) => {
+        if (code === "progress.stop_failed") confirmed = fields.confirmed;
+      },
+    },
+  );
+  await reporter.start();
+  position = 12;
+  const pending = reporter.reportEvent("TimeUpdate");
+  position = 5;
+  await reporter.reportEvent("Seek");
+  release(success);
+  await pending;
+  position = 8;
+  await reporter.stop();
+  expect(confirmed).toBe(5);
+});

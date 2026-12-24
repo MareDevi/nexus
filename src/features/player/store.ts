@@ -1,9 +1,11 @@
+import { nextSession, record } from "../../lib/diagnostics";
 import { signal } from "nsh";
 import { SecretStore } from "nexus-native";
 import type { EmbyMediaItem, EmbySessionAuth } from "../../lib/emby/media";
 import {
   createPlaybackReporter,
   fetchPlaybackInfo,
+  PlaybackHttpError,
   resolvePlaybackPlan,
   type PlaybackReporter,
   type PlaybackSelection,
@@ -15,6 +17,7 @@ import type { MpvStateEvent, MpvStatsEvent, MpvTrackItem } from "./MpvSurface";
 
 export const SPEED_PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as const;
 
+export const playbackDiagnosticId = signal(0);
 export const playerPlan = signal<ResolvedPlaybackPlan | null>(null);
 export const playerLoading = signal<boolean>(false);
 export const playerError = signal<string | null>(null);
@@ -182,14 +185,23 @@ export function reportDiscretePlayerEvent(eventName: string): void {
   void activeReporter?.reportEvent(eventName);
 }
 
+let playbackGeneration = 0;
+
 export async function startPlaybackSession(
   item: EmbyMediaItem,
   selection?: PlaybackSelection,
 ): Promise<ResolvedPlaybackPlan | null> {
-  await stopPlaybackSession();
+  const sid = nextSession();
+  const begin = Date.now();
+  const generation = ++playbackGeneration;
+  await clearPlaybackSession(generation);
+  if (generation !== playbackGeneration) return null;
+  playbackDiagnosticId.set(sid);
+  record("playback.prepare", sid);
 
   const session = currentSession();
   if (!session) {
+    record("playback.failed", sid);
     playerError.set("未连接到 Emby 服务器，无法开始播放");
     return null;
   }
@@ -206,10 +218,16 @@ export async function startPlaybackSession(
     const startTicks = selection?.fromStart
       ? 0
       : (item.UserData?.PlaybackPositionTicks ?? 0);
+    let http: number | undefined;
     const playbackInfo = await fetchPlaybackInfo(session, item.Id, {
       mediaSourceId: selection?.sourceId,
       startTimeTicks: startTicks,
-    }).catch(() => null);
+    }).catch((error) => {
+      if (error instanceof PlaybackHttpError) http = error.status;
+      return null;
+    });
+    if (generation !== playbackGeneration) return null;
+    record(playbackInfo ? "playback.info" : "playback.fallback", sid, { http, ms: Math.max(0, Date.now() - begin) });
 
     const plan = resolvePlaybackPlan(session, item, playbackInfo, selection);
     playerPlan.set(plan);
@@ -242,7 +260,7 @@ export async function startPlaybackSession(
             subId === "no" ? -1 : (matchedSub?.embyIndex ?? plan.initialSubtitleEmbyIndex),
         };
       },
-      { intervalMs: 10_000 },
+      { intervalMs: 10_000, observe: (code, fields) => record(code, sid, fields) },
     );
 
     activeReporter = reporter;
@@ -250,20 +268,27 @@ export async function startPlaybackSession(
     pokePlayerOsd();
     return plan;
   } catch (err) {
+    record("playback.failed", sid);
     playerError.set(err instanceof Error ? err.message : "准备播放会话失败");
     return null;
   } finally {
-    playerLoading.set(false);
+    if (generation === playbackGeneration) playerLoading.set(false);
   }
 }
 
-export async function stopPlaybackSession(): Promise<void> {
+export function stopPlaybackSession(): Promise<void> {
+  return clearPlaybackSession(++playbackGeneration);
+}
+
+async function clearPlaybackSession(generation: number): Promise<void> {
   clearOsdHideTimer();
   const reporter = activeReporter;
   activeReporter = null;
   if (reporter) {
     await reporter.stop();
   }
+  if (generation !== playbackGeneration) return;
+  playerLoading.set(false);
   playerPlan.set(null);
   playerError.set(null);
   playerBuffering.set(false);

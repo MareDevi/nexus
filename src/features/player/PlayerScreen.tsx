@@ -33,6 +33,7 @@ import {
   playerMuted,
   playerOsdVisible,
   playerPaused,
+  playbackDiagnosticId,
   playerPlan,
   playerPosition,
   playerSelectedAudioId,
@@ -76,6 +77,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
     lastLoadedUrl = plan.streamUrl;
 
     surfaceRef.command("load", {
+      diagnosticId: playbackDiagnosticId(),
       url: plan.streamUrl,
       headers: plan.headers,
       startSeconds: plan.startSeconds,

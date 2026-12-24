@@ -1,3 +1,4 @@
+import type { EventCode, Measurements } from "../diagnostics";
 import { buildEmbyAuthHeader, normalizeServerUrl, type FetchLike } from "./client";
 import type {
   EmbyChapterInfo,
@@ -197,7 +198,7 @@ export async function fetchPlaybackInfo(
     },
   );
   if (!res.ok) {
-    throw new Error(`获取播放信息失败（HTTP ${res.status}）`);
+    throw new PlaybackHttpError(`获取播放信息失败（HTTP ${res.status}）`, res.status);
   }
   return (await res.json()) as EmbyPlaybackInfoResponse;
 }
@@ -354,6 +355,12 @@ export function resolvePlaybackPlan(
   };
 }
 
+export class PlaybackHttpError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 export async function reportPlaybackStart(
   session: EmbySessionAuth,
   payload: PlaybackReportPayload,
@@ -366,7 +373,7 @@ export async function reportPlaybackStart(
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    throw new Error(`上报播放开始失败（HTTP ${res.status}）`);
+    throw new PlaybackHttpError(`上报播放开始失败（HTTP ${res.status}）`, res.status);
   }
 }
 
@@ -382,7 +389,7 @@ export async function reportPlaybackProgress(
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    throw new Error(`上报播放进度失败（HTTP ${res.status}）`);
+    throw new PlaybackHttpError(`上报播放进度失败（HTTP ${res.status}）`, res.status);
   }
 }
 
@@ -398,7 +405,7 @@ export async function reportPlaybackStopped(
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    throw new Error(`上报播放结束失败（HTTP ${res.status}）`);
+    throw new PlaybackHttpError(`上报播放结束失败（HTTP ${res.status}）`, res.status);
   }
 }
 
@@ -427,7 +434,11 @@ export function createPlaybackReporter(
   session: EmbySessionAuth,
   plan: Pick<ResolvedPlaybackPlan, "itemId" | "mediaSourceId" | "playSessionId">,
   getSnapshot: () => ReporterStateSnapshot,
-  options?: { intervalMs?: number; fetcher?: FetchLike },
+  options?: {
+    intervalMs?: number;
+    fetcher?: FetchLike;
+    observe?: (code: EventCode, fields: Measurements) => void;
+  },
 ): PlaybackReporter {
   const fetcher = options?.fetcher ?? fetch;
   const intervalMs = options?.intervalMs ?? 10_000;
@@ -460,44 +471,86 @@ export function createPlaybackReporter(
     }
   };
 
+  let issued = 0;
+  let settled = 0;
+  let lastAck: { time: number; position: number } | undefined;
+  let failures = 0;
+  let successes = 0;
+
+  async function send(kind: "start" | "progress" | "stop", eventName?: string) {
+    // Bind both the request number and the snapshot before yielding. A slow
+    // heartbeat must never overwrite a more recent acknowledgement.
+    const request = ++issued;
+    const began = Date.now();
+    const payload = buildPayload(eventName);
+    const position = Math.floor(payload.PositionTicks / TICKS_PER_SECOND);
+    const fields: Measurements = { request, position };
+    let ok = false;
+    try {
+      if (kind === "stop") {
+        const { ItemId, MediaSourceId, PlaySessionId, PositionTicks } = payload;
+        await reportPlaybackStopped(session, { ItemId, MediaSourceId, PlaySessionId, PositionTicks }, fetcher);
+      } else if (kind === "start") {
+        await reportPlaybackStart(session, payload, fetcher);
+      } else {
+        await reportPlaybackProgress(session, payload, fetcher);
+      }
+      ok = true;
+    } catch (err) {
+      if (err instanceof PlaybackHttpError) fields.http = err.status;
+    }
+    const now = Date.now();
+    fields.ms = Math.max(0, now - began);
+    const late = request < settled || (stopped && kind !== "stop");
+    if (!late) {
+      settled = request;
+      if (ok) lastAck = { time: now, position };
+    }
+    if (lastAck) {
+      fields.sinceAckMs = Math.max(0, now - lastAck.time);
+      fields.confirmed = lastAck.position;
+    }
+    const emit = options?.observe;
+    if (kind === "stop") {
+      emit?.(ok ? "progress.stopped" : "progress.stop_failed", fields);
+    } else if (kind === "start") {
+      emit?.(ok ? "progress.start" : "progress.start_failed", fields);
+    } else if (late) {
+      emit?.(ok ? "progress.saved" : "progress.failed", fields);
+    } else if (!ok) {
+      successes = 0;
+      emit?.("progress.failed", { ...fields, count: ++failures });
+    } else {
+      if (failures) {
+        emit?.("progress.recovered", { ...fields, count: failures });
+      } else {
+        emit?.("progress.saved", { ...fields, count: ++successes });
+      }
+      failures = 0;
+    }
+  }
+
   return {
     async start() {
       if (started || stopped) return;
       started = true;
-      await reportPlaybackStart(session, buildPayload(), fetcher).catch(() => undefined);
-      clearTimer();
+      await send("start");
+      if (stopped) return;
       timer = setInterval(() => {
-        if (!stopped) {
-          void reportPlaybackProgress(session, buildPayload("TimeUpdate"), fetcher).catch(
-            () => undefined,
-          );
-        }
+        if (!stopped) void send("progress", "TimeUpdate");
       }, intervalMs);
     },
 
     async reportEvent(eventName: string) {
       if (!started || stopped) return;
-      await reportPlaybackProgress(session, buildPayload(eventName), fetcher).catch(
-        () => undefined,
-      );
+      await send("progress", eventName);
     },
 
     async stop() {
       if (stopped) return;
       stopped = true;
       clearTimer();
-      if (!started) return;
-      const snap = getSnapshot();
-      await reportPlaybackStopped(
-        session,
-        {
-          ItemId: plan.itemId,
-          MediaSourceId: plan.mediaSourceId,
-          PlaySessionId: plan.playSessionId,
-          PositionTicks: secondsToTicks(snap.positionSeconds),
-        },
-        fetcher,
-      ).catch(() => undefined);
+      if (started) await send("stop");
     },
   };
 }

@@ -3,6 +3,8 @@
 #![cfg(target_os = "linux")]
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use nexus_diagnostics::{record, Event};
 use std::ffi::{CStr, CString, c_int, c_void};
 use std::ptr;
 use std::rc::Rc;
@@ -27,6 +29,7 @@ use crate::mpv_ffi::{
 
 #[derive(Clone, Debug)]
 struct LoadRequest {
+    diagnostic_id: u32,
     url: String,
     headers: Vec<(String, String)>,
     start_seconds: Option<f64>,
@@ -83,6 +86,7 @@ struct MpvLiveState {
     alive: Arc<AtomicBool>,
     event_thread: Option<JoinHandle<()>>,
     pending_after_load: Arc<Mutex<Option<PostLoadSelection>>>,
+    sessions: Arc<Mutex<HashMap<i64, u32>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -328,6 +332,7 @@ fn parse_load_request(args: &JsonValue) -> Option<LoadRequest> {
         .unwrap_or_default();
 
     Some(LoadRequest {
+        diagnostic_id: args.get("diagnosticId").and_then(JsonValue::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or_default(),
         url,
         headers,
         start_seconds,
@@ -341,6 +346,8 @@ fn parse_load_request(args: &JsonValue) -> Option<LoadRequest> {
 fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     area.make_current();
     if let Some(err) = area.error() {
+        let sid = inner.borrow().pending_load.as_ref().map_or(0, |req| req.diagnostic_id);
+        record(Event::new("mpv.error", sid));
         inner.borrow().ctx.emit(
             "error",
             json!({ "message": format!("OpenGL 上下文初始化失败: {err}") }),
@@ -359,6 +366,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     // SAFETY: Creating and initializing libmpv handle on the GTK main thread.
     let handle = unsafe { mpv_ffi::mpv_create() };
     if handle.is_null() {
+        record(Event::new("mpv.error", pending_load.as_ref().map_or(0, |req| req.diagnostic_id)));
         ctx.emit("error", json!({ "message": "无法创建播放器实例" }));
         return;
     }
@@ -382,6 +390,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     if init_rc < 0 {
         let msg = mpv_ffi::error_message(init_rc);
         unsafe { mpv_ffi::mpv_terminate_destroy(handle) };
+        record(Event::new("mpv.error", pending_load.as_ref().map_or(0, |req| req.diagnostic_id)));
         ctx.emit("error", json!({ "message": format!("播放器初始化失败: {msg}") }));
         return;
     }
@@ -414,6 +423,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     if rc < 0 || render_ctx.is_null() {
         let msg = mpv_ffi::error_message(rc);
         unsafe { mpv_ffi::mpv_terminate_destroy(handle) };
+        record(Event::new("mpv.error", pending_load.as_ref().map_or(0, |req| req.diagnostic_id)));
         ctx.emit(
             "error",
             json!({ "message": format!("OpenGL 视频渲染上下文创建失败: {msg}") }),
@@ -459,10 +469,12 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     let event_ctx = ctx.clone();
     let event_post_load = Arc::clone(&pending_after_load);
 
+    let sessions = Arc::new(Mutex::new(HashMap::new()));
+    let event_sessions = Arc::clone(&sessions);
     let event_thread = thread::Builder::new()
         .name("nexus-mpv-events".to_owned())
         .spawn(move || {
-            run_mpv_event_loop(event_handle, event_alive, event_ctx, event_post_load);
+            run_mpv_event_loop(event_handle, event_alive, event_ctx, event_post_load, event_sessions);
         })
         .ok();
 
@@ -474,6 +486,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         alive,
         event_thread,
         pending_after_load,
+        sessions,
     };
 
     if let Some(req) = pending_load {
@@ -515,8 +528,17 @@ fn apply_load_request(live: &MpvLiveState, req: &LoadRequest, ctx: &ComponentCon
         });
     }
 
+    // START_FILE can arrive before the command returns. Associate the playlist
+    // entry while the consumer waits, so a late END_FILE keeps the old id.
+    let mut sessions = live.sessions.lock().unwrap_or_else(|e| e.into_inner());
+    record(Event::new("mpv.load", req.diagnostic_id));
     if let Err(err) = unsafe { mpv_ffi::run_command(handle, &["loadfile", &req.url, "replace"]) } {
+        record(Event::new("mpv.error", req.diagnostic_id));
+        drop(sessions);
         ctx.emit("error", json!({ "message": err }));
+    } else if let Some(id) = unsafe { mpv_ffi::get_property_str(handle, "playlist/0/id") }
+        .and_then(|id| id.parse::<i64>().ok()) {
+        sessions.insert(id, req.diagnostic_id);
     }
 }
 
@@ -610,6 +632,7 @@ fn run_mpv_event_loop(
     alive: Arc<AtomicBool>,
     ctx: ComponentContext,
     pending_after_load: Arc<Mutex<Option<PostLoadSelection>>>,
+    sessions: Arc<Mutex<HashMap<i64, u32>>>,
 ) {
     let mut state = PlaybackSnapshot {
         volume: 100.0,
@@ -620,6 +643,12 @@ fn run_mpv_event_loop(
     let mut last_stats_emit = Instant::now() - Duration::from_secs(2);
     let mut state_dirty = false;
 
+    let mut current = None;
+    let mut diagnostic_id = 0;
+    let mut loaded = false;
+    let mut initial_position = None;
+    let mut playing = false;
+    let mut buffering_since = None;
     while alive.load(Ordering::Relaxed) {
         let ev_ptr = unsafe { mpv_ffi::mpv_wait_event(handle.0, 0.2) };
         if ev_ptr.is_null() {
@@ -630,7 +659,19 @@ fn run_mpv_event_loop(
         match ev.event_id {
             MPV_EVENT_SHUTDOWN => break,
             MPV_EVENT_NONE => {}
+            mpv_ffi::MPV_EVENT_START_FILE if !ev.data.is_null() => {
+                // mpv_event_start_file contains a single int64 playlist_entry_id.
+                let id = unsafe { *ev.data.cast::<i64>() };
+                current = Some(id);
+                diagnostic_id = sessions.lock().ok().and_then(|map| map.get(&id).copied()).unwrap_or(0);
+                loaded = false;
+                initial_position = None;
+                playing = false;
+                buffering_since = None;
+            }
             MPV_EVENT_FILE_LOADED => {
+                loaded = true;
+                record(Event::new("mpv.loaded",diagnostic_id));
                 if let Ok(mut slot) = pending_after_load.lock()
                     && let Some(sel) = slot.take()
                 {
@@ -657,6 +698,12 @@ fn run_mpv_event_loop(
             MPV_EVENT_END_FILE => {
                 if !ev.data.is_null() {
                     let end = unsafe { &*(ev.data as *const mpv_event_end_file) };
+                    let ended = sessions.lock().ok().and_then(|mut map| map.remove(&end.playlist_entry_id)).unwrap_or(0);
+                    record(Event::new(if end.error < 0 { "mpv.error" } else { "mpv.end" },ended));
+                    if current == Some(end.playlist_entry_id) {
+                        loaded = false;
+                        diagnostic_id = 0;
+                    }
                     if end.error < 0 {
                         ctx.emit(
                             "error",
@@ -679,6 +726,13 @@ fn run_mpv_event_loop(
                 match name.as_ref() {
                     "time-pos" if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() => {
                         state.position = unsafe { *(prop.data as *const f64) }.max(0.0);
+                        if loaded && !playing && !state.paused && !state.buffering {
+                            let first = initial_position.get_or_insert(state.position);
+                            if state.position > *first {
+                                playing = true;
+                                record(Event::new("mpv.started",diagnostic_id));
+                            }
+                        }
                         state_dirty = true;
                     }
                     "duration" if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() => {
@@ -698,6 +752,14 @@ fn run_mpv_event_loop(
                     }
                     "paused-for-cache" if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() => {
                         state.buffering = unsafe { *(prop.data as *const c_int) } != 0;
+                        if loaded && state.buffering && buffering_since.is_none() {
+                            buffering_since = Some(Instant::now());
+                            record(Event::new("mpv.buffer",diagnostic_id));
+                        } else if !state.buffering && let Some(start) = buffering_since.take() {
+                            let mut event = Event::new("mpv.resume",diagnostic_id);
+                            event.ms = Some(start.elapsed().as_millis() as u32);
+                            record(event);
+                        }
                         state_dirty = true;
                         immediate = true;
                     }
