@@ -1,0 +1,503 @@
+import { buildEmbyAuthHeader, normalizeServerUrl, type FetchLike } from "./client";
+import type {
+  EmbyChapterInfo,
+  EmbyMediaItem,
+  EmbyMediaSource,
+  EmbyMediaStream,
+  EmbySessionAuth,
+} from "./media";
+
+export const TICKS_PER_SECOND = 10_000_000;
+
+export interface EmbyPlaybackInfoResponse {
+  MediaSources?: EmbyMediaSource[];
+  PlaySessionId?: string;
+}
+
+export interface PlaybackSelection {
+  sourceId?: string;
+  audioIndex?: number;
+  subtitleIndex?: number | "off";
+  fromStart?: boolean;
+}
+
+export interface ResolvedAudioTrack {
+  embyIndex: number;
+  mpvId: number;
+  label: string;
+  language?: string;
+  codec?: string;
+  isDefault: boolean;
+}
+
+export interface ResolvedSubtitleTrack {
+  embyIndex: number;
+  /** 1-based mpv sid for embedded tracks; null for external subtitles added via sub-add. */
+  mpvId: number | null;
+  label: string;
+  language?: string;
+  codec?: string;
+  isExternal: boolean;
+  isDefault: boolean;
+  externalUrl?: string;
+}
+
+export interface ResolvedChapter {
+  index: number;
+  name: string;
+  startSeconds: number;
+}
+
+export interface ResolvedPlaybackPlan {
+  itemId: string;
+  title: string;
+  subtitle: string;
+  mediaSourceId: string;
+  playSessionId: string;
+  streamUrl: string;
+  headers: Record<string, string>;
+  startSeconds: number;
+  durationSeconds: number;
+  audioTracks: ResolvedAudioTrack[];
+  subtitleTracks: ResolvedSubtitleTrack[];
+  initialAudioMpvId: number | null;
+  initialSubtitleMpvId: string;
+  initialAudioEmbyIndex: number | null;
+  initialSubtitleEmbyIndex: number | null;
+  externalSubtitles: Array<{
+    url: string;
+    title: string;
+    lang: string;
+    select: boolean;
+    embyIndex: number;
+  }>;
+  chapters: ResolvedChapter[];
+}
+
+export interface PlaybackReportPayload {
+  ItemId: string;
+  MediaSourceId: string;
+  PlaySessionId: string;
+  PositionTicks: number;
+  IsPaused: boolean;
+  IsMuted: boolean;
+  VolumeLevel: number;
+  PlayMethod: "DirectPlay";
+  CanSeek: boolean;
+  AudioStreamIndex?: number;
+  SubtitleStreamIndex?: number;
+  EventName?: string;
+}
+
+function authHeaders(session: EmbySessionAuth): Record<string, string> {
+  return {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+    "X-Emby-Authorization": buildEmbyAuthHeader(
+      session.deviceId,
+      session.deviceName,
+      session.token,
+    ),
+    "X-Emby-Token": session.token,
+  };
+}
+
+export function secondsToTicks(seconds: number): number {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+  return Math.round(seconds * TICKS_PER_SECOND);
+}
+
+export function ticksToSeconds(ticks?: number): number {
+  if (!ticks || !Number.isFinite(ticks) || ticks <= 0) return 0;
+  return ticks / TICKS_PER_SECOND;
+}
+
+export function buildDirectPlayUrl(
+  session: EmbySessionAuth,
+  itemId: string,
+  mediaSourceId: string,
+  playSessionId?: string,
+): string {
+  const baseUrl = normalizeServerUrl(session.url);
+  const params = new URLSearchParams({
+    Static: "true",
+    MediaSourceId: mediaSourceId,
+    DeviceId: session.deviceId,
+    api_key: session.token,
+  });
+  if (playSessionId) {
+    params.set("PlaySessionId", playSessionId);
+  }
+  return `${baseUrl}/emby/Videos/${encodeURIComponent(itemId)}/stream?${params.toString()}`;
+}
+
+export function buildExternalSubtitleUrl(
+  session: EmbySessionAuth,
+  itemId: string,
+  mediaSourceId: string,
+  stream: EmbyMediaStream,
+): string {
+  const baseUrl = normalizeServerUrl(session.url);
+  const ext = (stream.Codec ?? "srt").toLowerCase().replace(/[^a-z0-9]/g, "") || "srt";
+  const params = new URLSearchParams({ api_key: session.token });
+  return `${baseUrl}/emby/Videos/${encodeURIComponent(itemId)}/${encodeURIComponent(mediaSourceId)}/Subtitles/${stream.Index}/Stream.${ext}?${params.toString()}`;
+}
+
+export async function fetchPlaybackInfo(
+  session: EmbySessionAuth,
+  itemId: string,
+  options?: { mediaSourceId?: string; startTimeTicks?: number },
+  fetcher: FetchLike = fetch,
+): Promise<EmbyPlaybackInfoResponse> {
+  const baseUrl = normalizeServerUrl(session.url);
+  const params = new URLSearchParams({
+    UserId: session.userId,
+    IsPlayback: "true",
+    AutoOpenLiveStream: "true",
+  });
+  if (options?.mediaSourceId) {
+    params.set("MediaSourceId", options.mediaSourceId);
+  }
+  if (options?.startTimeTicks && options.startTimeTicks > 0) {
+    params.set("StartTimeTicks", String(Math.round(options.startTimeTicks)));
+  }
+
+  const body = {
+    DeviceProfile: {
+      Name: "Nexus Linux DirectPlay",
+      MaxStaticBitrate: 200_000_000,
+      MaxStreamingBitrate: 200_000_000,
+      DirectPlayProfiles: [
+        {
+          Type: "Video",
+          Container: "mkv,mp4,webm,mov,ts,m2ts,avi,flv,ogv,m4v",
+        },
+        {
+          Type: "Audio",
+        },
+      ],
+      SubtitleProfiles: [
+        { Format: "ass", Method: "External" },
+        { Format: "ssa", Method: "External" },
+        { Format: "srt", Method: "External" },
+        { Format: "vtt", Method: "External" },
+        { Format: "subrip", Method: "External" },
+        { Format: "pgssub", Method: "Embed" },
+        { Format: "dvdsub", Method: "Embed" },
+      ],
+    },
+  };
+
+  const res = await fetcher(
+    `${baseUrl}/emby/Items/${encodeURIComponent(itemId)}/PlaybackInfo?${params.toString()}`,
+    {
+      method: "POST",
+      headers: authHeaders(session),
+      body: JSON.stringify(body),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(`获取播放信息失败（HTTP ${res.status}）`);
+  }
+  return (await res.json()) as EmbyPlaybackInfoResponse;
+}
+
+function formatTrackLabel(stream: EmbyMediaStream, fallbackPrefix: string): string {
+  if (stream.DisplayTitle?.trim()) return stream.DisplayTitle.trim();
+  const parts = [
+    stream.Title?.trim(),
+    stream.Language?.trim(),
+    stream.Codec?.toUpperCase(),
+    stream.ChannelLayout?.trim(),
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(" · ") : `${fallbackPrefix} ${stream.Index}`;
+}
+
+export function resolvePlaybackPlan(
+  session: EmbySessionAuth,
+  item: EmbyMediaItem,
+  playbackInfo: EmbyPlaybackInfoResponse | null,
+  selection?: PlaybackSelection,
+): ResolvedPlaybackPlan {
+  const sources =
+    playbackInfo?.MediaSources && playbackInfo.MediaSources.length > 0
+      ? playbackInfo.MediaSources
+      : (item.MediaSources ?? []);
+
+  const chosenSource =
+    (selection?.sourceId ? sources.find((s) => s.Id === selection.sourceId) : undefined) ??
+    sources[0];
+
+  const mediaSourceId = chosenSource?.Id ?? item.Id;
+  const playSessionId =
+    playbackInfo?.PlaySessionId?.trim() || `nexus-${item.Id}-${Date.now().toString(36)}`;
+
+  const streams = chosenSource?.MediaStreams ?? [];
+  let audioSeq = 0;
+  let embeddedSubSeq = 0;
+
+  const audioTracks: ResolvedAudioTrack[] = [];
+  const subtitleTracks: ResolvedSubtitleTrack[] = [];
+
+  for (const stream of streams) {
+    if (stream.Type === "Audio") {
+      audioSeq += 1;
+      audioTracks.push({
+        embyIndex: stream.Index,
+        mpvId: audioSeq,
+        label: formatTrackLabel(stream, "音轨"),
+        language: stream.Language,
+        codec: stream.Codec,
+        isDefault: Boolean(stream.IsDefault),
+      });
+    } else if (stream.Type === "Subtitle") {
+      const isExternal = Boolean(stream.IsExternal);
+      let mpvId: number | null = null;
+      let externalUrl: string | undefined;
+      if (isExternal) {
+        externalUrl = buildExternalSubtitleUrl(session, item.Id, mediaSourceId, stream);
+      } else {
+        embeddedSubSeq += 1;
+        mpvId = embeddedSubSeq;
+      }
+      subtitleTracks.push({
+        embyIndex: stream.Index,
+        mpvId,
+        label: formatTrackLabel(stream, "字幕"),
+        language: stream.Language,
+        codec: stream.Codec,
+        isExternal,
+        isDefault: Boolean(stream.IsDefault),
+        externalUrl,
+      });
+    }
+  }
+
+  const chosenAudio =
+    (typeof selection?.audioIndex === "number"
+      ? audioTracks.find((t) => t.embyIndex === selection.audioIndex)
+      : undefined) ??
+    audioTracks.find((t) => t.isDefault) ??
+    audioTracks[0] ??
+    null;
+
+  let chosenSub: ResolvedSubtitleTrack | null = null;
+  if (selection?.subtitleIndex === "off") {
+    chosenSub = null;
+  } else if (typeof selection?.subtitleIndex === "number") {
+    chosenSub = subtitleTracks.find((t) => t.embyIndex === selection.subtitleIndex) ?? null;
+  } else {
+    chosenSub = subtitleTracks.find((t) => t.isDefault) ?? subtitleTracks[0] ?? null;
+  }
+
+  const externalSubtitles = subtitleTracks
+    .filter((t) => t.isExternal && t.externalUrl)
+    .map((t) => ({
+      url: t.externalUrl!,
+      title: t.label,
+      lang: t.language ?? "",
+      select: chosenSub?.embyIndex === t.embyIndex,
+      embyIndex: t.embyIndex,
+    }));
+
+  const initialSubtitleMpvId =
+    chosenSub && !chosenSub.isExternal && chosenSub.mpvId !== null
+      ? String(chosenSub.mpvId)
+      : "no";
+
+  const resumeSeconds = selection?.fromStart
+    ? 0
+    : ticksToSeconds(item.UserData?.PlaybackPositionTicks);
+
+  const durationSeconds = ticksToSeconds(item.RunTimeTicks);
+
+  const chapters: ResolvedChapter[] = (item.Chapters ?? [])
+    .map((ch: EmbyChapterInfo, idx: number) => ({
+      index: idx,
+      name: ch.Name?.trim() || `章节 ${String(idx + 1).padStart(2, "0")}`,
+      startSeconds: ticksToSeconds(ch.StartPositionTicks),
+    }))
+    .sort((a, b) => a.startSeconds - b.startSeconds);
+
+  const epTag =
+    item.Type === "Episode" && item.IndexNumber
+      ? `${item.ParentIndexNumber ? `S${String(item.ParentIndexNumber).padStart(2, "0")}` : ""}E${String(item.IndexNumber).padStart(2, "0")}`
+      : "";
+  const title = item.SeriesName ? `${item.SeriesName}${epTag ? ` · ${epTag}` : ""}` : item.Name;
+  const subtitle = item.SeriesName ? item.Name : (item.OriginalTitle ?? "");
+
+  return {
+    itemId: item.Id,
+    title,
+    subtitle,
+    mediaSourceId,
+    playSessionId,
+    streamUrl: buildDirectPlayUrl(session, item.Id, mediaSourceId, playSessionId),
+    headers: {
+      "X-Emby-Token": session.token,
+      "X-Emby-Authorization": buildEmbyAuthHeader(
+        session.deviceId,
+        session.deviceName,
+        session.token,
+      ),
+    },
+    startSeconds: resumeSeconds,
+    durationSeconds,
+    audioTracks,
+    subtitleTracks,
+    initialAudioMpvId: chosenAudio?.mpvId ?? null,
+    initialSubtitleMpvId,
+    initialAudioEmbyIndex: chosenAudio?.embyIndex ?? null,
+    initialSubtitleEmbyIndex: chosenSub?.embyIndex ?? null,
+    externalSubtitles,
+    chapters,
+  };
+}
+
+export async function reportPlaybackStart(
+  session: EmbySessionAuth,
+  payload: PlaybackReportPayload,
+  fetcher: FetchLike = fetch,
+): Promise<void> {
+  const baseUrl = normalizeServerUrl(session.url);
+  const res = await fetcher(`${baseUrl}/emby/Sessions/Playing`, {
+    method: "POST",
+    headers: authHeaders(session),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(`上报播放开始失败（HTTP ${res.status}）`);
+  }
+}
+
+export async function reportPlaybackProgress(
+  session: EmbySessionAuth,
+  payload: PlaybackReportPayload,
+  fetcher: FetchLike = fetch,
+): Promise<void> {
+  const baseUrl = normalizeServerUrl(session.url);
+  const res = await fetcher(`${baseUrl}/emby/Sessions/Playing/Progress`, {
+    method: "POST",
+    headers: authHeaders(session),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(`上报播放进度失败（HTTP ${res.status}）`);
+  }
+}
+
+export async function reportPlaybackStopped(
+  session: EmbySessionAuth,
+  payload: Pick<PlaybackReportPayload, "ItemId" | "MediaSourceId" | "PlaySessionId" | "PositionTicks">,
+  fetcher: FetchLike = fetch,
+): Promise<void> {
+  const baseUrl = normalizeServerUrl(session.url);
+  const res = await fetcher(`${baseUrl}/emby/Sessions/Playing/Stopped`, {
+    method: "POST",
+    headers: authHeaders(session),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(`上报播放结束失败（HTTP ${res.status}）`);
+  }
+}
+
+export interface ReporterStateSnapshot {
+  positionSeconds: number;
+  paused: boolean;
+  muted: boolean;
+  volume: number;
+  audioStreamIndex?: number | null;
+  subtitleStreamIndex?: number | null;
+}
+
+export interface PlaybackReporter {
+  start: () => Promise<void>;
+  reportEvent: (eventName: string) => Promise<void>;
+  stop: () => Promise<void>;
+}
+
+/**
+ * Manages the full Emby playback reporting lifecycle:
+ * - `/Sessions/Playing` on start
+ * - `/Sessions/Playing/Progress` every 10s and on discrete events (pause/seek/track)
+ * - `/Sessions/Playing/Stopped` once on exit
+ */
+export function createPlaybackReporter(
+  session: EmbySessionAuth,
+  plan: Pick<ResolvedPlaybackPlan, "itemId" | "mediaSourceId" | "playSessionId">,
+  getSnapshot: () => ReporterStateSnapshot,
+  options?: { intervalMs?: number; fetcher?: FetchLike },
+): PlaybackReporter {
+  const fetcher = options?.fetcher ?? fetch;
+  const intervalMs = options?.intervalMs ?? 10_000;
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let started = false;
+  let stopped = false;
+
+  const buildPayload = (eventName?: string): PlaybackReportPayload => {
+    const snap = getSnapshot();
+    return {
+      ItemId: plan.itemId,
+      MediaSourceId: plan.mediaSourceId,
+      PlaySessionId: plan.playSessionId,
+      PositionTicks: secondsToTicks(snap.positionSeconds),
+      IsPaused: snap.paused,
+      IsMuted: snap.muted,
+      VolumeLevel: Math.round(Math.min(100, Math.max(0, snap.volume))),
+      PlayMethod: "DirectPlay",
+      CanSeek: true,
+      AudioStreamIndex: snap.audioStreamIndex ?? undefined,
+      SubtitleStreamIndex: snap.subtitleStreamIndex ?? undefined,
+      EventName: eventName,
+    };
+  };
+
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+
+  return {
+    async start() {
+      if (started || stopped) return;
+      started = true;
+      await reportPlaybackStart(session, buildPayload(), fetcher).catch(() => undefined);
+      clearTimer();
+      timer = setInterval(() => {
+        if (!stopped) {
+          void reportPlaybackProgress(session, buildPayload("TimeUpdate"), fetcher).catch(
+            () => undefined,
+          );
+        }
+      }, intervalMs);
+    },
+
+    async reportEvent(eventName: string) {
+      if (!started || stopped) return;
+      await reportPlaybackProgress(session, buildPayload(eventName), fetcher).catch(
+        () => undefined,
+      );
+    },
+
+    async stop() {
+      if (stopped) return;
+      stopped = true;
+      clearTimer();
+      if (!started) return;
+      const snap = getSnapshot();
+      await reportPlaybackStopped(
+        session,
+        {
+          ItemId: plan.itemId,
+          MediaSourceId: plan.mediaSourceId,
+          PlaySessionId: plan.playSessionId,
+          PositionTicks: secondsToTicks(snap.positionSeconds),
+        },
+        fetcher,
+      ).catch(() => undefined);
+    },
+  };
+}
