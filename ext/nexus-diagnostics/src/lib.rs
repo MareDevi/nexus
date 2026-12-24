@@ -1,0 +1,304 @@
+//! Shared by both NSH modules in the Linux host. Producers never perform I/O.
+mod runtime;
+mod store;
+pub use runtime::set_path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicU64, Ordering},
+    mpsc::{self, Receiver, SyncSender},
+};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::oneshot;
+
+// The templates are also the complete allowlist for runtime log previews.
+fn definition(code: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    Some(match code {
+        "app.start" => ("应用", "info", "应用启动"),
+        "app.quit" => ("应用", "info", "正常退出"),
+        "app.gap" => ("应用", "warn", "队列拥塞，部分事件未记录"),
+        "app.unfinished" => ("应用", "warn", "上次运行缺少退出记录"),
+        "auth.connect" => ("连接", "info", "正在连接服务器"),
+        "auth.ready" => ("连接", "info", "已连接服务器"),
+        "auth.failed" => ("连接", "error", "连接或认证失败"),
+        "cache.memory" => ("缓存", "debug", "命中内存缓存"),
+        "cache.disk" => ("缓存", "debug", "已读取本机快照"),
+        "library.refresh" => ("媒体库", "info", "媒体库刷新完成"),
+        "library.failed" => ("媒体库", "warn", "媒体库刷新失败"),
+        "playback.prepare" => ("播放", "info", "正在准备播放"),
+        "playback.info" => ("播放", "info", "已获取播放信息"),
+        "playback.fallback" => ("播放", "warn", "获取播放信息失败，尝试直连"),
+        "playback.failed" => ("播放", "error", "准备播放失败"),
+        "mpv.load" => ("播放器", "info", "请求加载媒体"),
+        "mpv.loaded" => ("播放器", "info", "媒体已加载"),
+        "mpv.started" => ("播放器", "info", "开始播放"),
+        "mpv.buffer" => ("播放器", "info", "缓冲开始"),
+        "mpv.resume" => ("播放器", "recovered", "缓冲结束"),
+        "mpv.error" => ("播放器", "error", "播放器出错"),
+        "mpv.end" => ("播放器", "info", "结束播放"),
+        "progress.start" => ("进度", "info", "开始上报成功"),
+        "progress.start_failed" => ("进度", "warn", "开始上报失败"),
+        "progress.saved" => ("进度", "info", "播放进度上报成功"),
+        "progress.failed" => ("进度", "warn", "播放进度上报失败"),
+        "progress.recovered" => ("进度", "recovered", "进度上报恢复"),
+        "progress.stopped" => ("进度", "info", "退出上报成功"),
+        "progress.stop_failed" => ("进度", "error", "退出时未能保存进度"),
+        _ => return None,
+    })
+}
+
+#[derive(Debug, Default, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct Event {
+    pub code: String,
+    pub sid: u32,
+    pub http: Option<u16>,
+    pub ms: Option<u32>,
+    pub request: Option<u32>,
+    pub since_ack_ms: Option<u32>,
+    pub position: Option<u32>,
+    pub confirmed: Option<u32>,
+    pub count: u32,
+}
+
+impl Event {
+    pub fn new(code: &str, sid: u32) -> Self {
+        Self {
+            code: code.into(),
+            sid,
+            ..Self::default()
+        }
+    }
+    fn label(&self) -> String {
+        let mut result = String::from(definition(&self.code).map(|d| d.2).unwrap_or("未知事件"));
+        if let Some(status) = self.http {
+            result.push_str(&format!(" · HTTP {status}"));
+        }
+        if let Some(ms) = self.ms {
+            result.push_str(&format!(" · {ms} ms"));
+        }
+        if self.count > 1 {
+            if self.code == "progress.recovered" {
+                result.push_str(&format!(" · 此前连续失败 {} 次", self.count));
+            } else {
+                result.push_str(&format!(" × {}", self.count));
+            }
+        }
+        result
+    }
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+#[derive(Clone)]
+struct Record {
+    event: Event,
+    at: i64,
+    elapsed: u64,
+    seq: u64,
+    run: String,
+}
+
+struct Request {
+    filter: Filter,
+    reply: oneshot::Sender<String>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct Filter {
+    sid: String,
+    module: String,
+    level: String,
+    search: String,
+    revision: String,
+    before: i64,
+    since: i64,
+    sessions: bool,
+    export: bool,
+    runtime: bool,
+    quit: bool,
+}
+
+struct Service {
+    normal: SyncSender<Record>,
+    urgent: SyncSender<Record>,
+    commands: SyncSender<Request>,
+    run: String,
+    start: Instant,
+    seq: AtomicU64,
+    dropped: AtomicU64,
+    verbose_until: AtomicU64,
+}
+
+static SERVICE: OnceLock<Service> = OnceLock::new();
+
+fn service() -> &'static Service {
+    SERVICE.get_or_init(|| {
+        let (normal, events) = mpsc::sync_channel(1024);
+        let (urgent, important) = mpsc::sync_channel(128);
+        let (commands, requests) = mpsc::sync_channel(16);
+        let run = format!("{:X}-{:X}", now(), std::process::id());
+        let _ = std::thread::Builder::new()
+            .name("nexus-diagnostics".into())
+            .spawn(move || worker(events, important, requests));
+        Service {
+            normal,
+            urgent,
+            commands,
+            run,
+            start: Instant::now(),
+            seq: AtomicU64::new(1),
+            dropped: AtomicU64::new(0),
+            verbose_until: AtomicU64::new(0),
+        }
+    })
+}
+
+pub fn record_json(input: &str) -> bool {
+    input.len() <= 2048
+        && serde_json::from_str::<Event>(input).is_ok_and(|event| {
+            // Lifecycle markers and player events belong to the native host.
+            if event.code.starts_with("mpv.")
+                || (event.code.starts_with("app.") && event.code != "app.start")
+            {
+                return false;
+            }
+            record(event)
+        })
+}
+
+impl Service {
+    fn capture(&self, event: Event) -> Record {
+        Record {
+            event,
+            at: now(),
+            elapsed: self.start.elapsed().as_millis() as u64,
+            seq: self.seq.fetch_add(1, Ordering::Relaxed),
+            run: self.run.clone(),
+        }
+    }
+    fn remaining(&self) -> u64 {
+        self.verbose_until
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.start.elapsed().as_secs())
+    }
+}
+
+pub fn verbose(enabled: bool) {
+    let svc = service();
+    svc.verbose_until.store(
+        if enabled {
+            svc.start.elapsed().as_secs() + 900
+        } else {
+            0
+        },
+        Ordering::Relaxed,
+    );
+}
+
+pub fn record(event: Event) -> bool {
+    let Some((_, level, _)) = definition(&event.code) else {
+        return false;
+    };
+    if event
+        .http
+        .is_some_and(|status| !(100..=599).contains(&status))
+    {
+        return false;
+    }
+    let svc = service();
+    if level == "debug" && svc.remaining() == 0 {
+        return true;
+    }
+    let tx = if matches!(level, "warn" | "error" | "recovered")
+        || matches!(
+            event.code.as_str(),
+            "app.quit" | "progress.stopped" | "mpv.end"
+        ) {
+        &svc.urgent
+    } else {
+        &svc.normal
+    };
+    let ok = tx.try_send(svc.capture(event)).is_ok();
+    if !ok {
+        svc.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+    ok
+}
+
+pub async fn query(input: String) -> String {
+    if input.len() > 2048 {
+        return error("筛选条件过长");
+    }
+    let Ok(filter) = serde_json::from_str(&input) else {
+        return error("查询参数无效");
+    };
+    let (reply, rx) = oneshot::channel();
+    if service()
+        .commands
+        .try_send(Request { filter, reply })
+        .is_err()
+    {
+        return error("诊断服务繁忙，请稍后重试");
+    }
+    rx.await.unwrap_or_else(|_| error("诊断服务不可用"))
+}
+
+fn error(message: &str) -> String {
+    json!({"error":message}).to_string()
+}
+
+fn worker(events: Receiver<Record>, important: Receiver<Record>, requests: Receiver<Request>) {
+    let svc = service();
+    let mut db = store::Storage::open();
+    let mut batch = Vec::with_capacity(64);
+    loop {
+        let request = requests.try_recv().ok();
+        batch.extend(important.try_iter().take(48));
+        batch.extend(events.try_iter().take(64 - batch.len()));
+        let lost = svc.dropped.swap(0, Ordering::Relaxed);
+        if lost > 0 {
+            let mut gap = Event::new("app.gap", 0);
+            gap.count = lost.min(u32::MAX as u64) as u32;
+            batch.push(svc.capture(gap));
+        }
+        if batch.is_empty() && request.is_none() {
+            match events.recv_timeout(Duration::from_millis(40)) {
+                Ok(event) => batch.push(event),
+                Err(_) => continue,
+            }
+        }
+        if !batch.is_empty() {
+            batch.sort_by_key(|row| row.seq);
+            db.write(&batch);
+            for r in batch.drain(..) {
+                runtime::emit(&r);
+            }
+        }
+        if let Some(Request { filter, reply }) = request {
+            let response = if filter.quit {
+                // Bound the drain even if a producer keeps submitting on shutdown.
+                batch.extend(important.try_iter().take(128));
+                batch.extend(events.try_iter().take(1024));
+                batch.push(svc.capture(Event::new("app.quit", 0)));
+                batch.sort_by_key(|row| row.seq);
+                db.write(&batch);
+                batch.clear();
+                String::new()
+            } else if filter.runtime {
+                runtime::tail()
+            } else {
+                db.query(&filter)
+                    .unwrap_or_else(|_| error("读取诊断记录失败"))
+            };
+            let _ = reply.send(response);
+        }
+    }
+}
