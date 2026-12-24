@@ -7,6 +7,9 @@
     "nexus-native": {
       "path": "ext/nexus-native"
     },
+    "nexus-mpv": {
+      "path": "ext/nexus-mpv"
+    },
     "nsh-shadcn": {
       "github": "caoxing9/nsh-shadcn",
       "version": "^0.1.5"
