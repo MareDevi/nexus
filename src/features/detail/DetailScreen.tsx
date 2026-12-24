@@ -317,22 +317,14 @@ export function DetailScreen(props: DetailScreenProps) {
                 {/* Two-column body: main media shelves on left, clean borderless specs/credits/trackers on right */}
                 <View class="px-8" style={{ width: "100%", flexDirection: "row", gap: 40, alignItems: "flex-start" }}>
                   <View style={{ flex: 1, minWidth: 0, gap: 36 }}>
-                    {/* Episodes section (for Series, with multi-season switcher & 16:9 thumbnails) */}
+                    {/* Episodes shelf (Tsukimi-style horizontal 16:9 cards + season selector) */}
                     {allEps.length > 0 ? (
-                      <View style={{ width: "100%", gap: 16 }}>
-                        <View
-                          style={{
-                            flexDirection: "row",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 16,
-                          }}
-                        >
-                          <Text class="text-foreground font-semibold" style={{ fontSize: 17 }}>
-                            分集列表
-                          </Text>
-                          {seasonNumbers.length > 1 ? (
-                            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                      <HorizontalShelf
+                        title={`分集 (${seasonEps.length})`}
+                        stepPx={580}
+                        action={
+                          seasonNumbers.length > 1 ? (
+                            <View style={{ flexDirection: "row", gap: 4, marginRight: 6 }}>
                               {seasonNumbers.map((num) => (
                                 <Button
                                   label={num === 0 ? "特别篇" : `第 ${num} 季`}
@@ -342,115 +334,112 @@ export function DetailScreen(props: DetailScreenProps) {
                                 />
                               ))}
                             </View>
-                          ) : null}
-                        </View>
+                          ) : undefined
+                        }
+                      >
+                        {seasonEps.map((ep) => {
+                          const epThumbTag = ep.ImageTags?.Primary;
+                          const epThumbUrl =
+                            serverUrl && epThumbTag
+                              ? buildEmbyImageUrl(serverUrl, ep.Id, "Primary", epThumbTag, 520)
+                              : null;
+                          const epProgress = Math.min(
+                            100,
+                            Math.max(0, Math.round(ep.UserData?.PlayedPercentage ?? 0)),
+                          );
+                          const epPlayed = Boolean(ep.UserData?.Played);
+                          const epLabel = ep.IndexNumber
+                            ? `E${String(ep.IndexNumber).padStart(2, "0")}`
+                            : "";
 
-                        <View style={{ gap: 14 }}>
-                          {seasonEps.map((ep) => {
-                            const epThumbTag = ep.ImageTags?.Primary;
-                            const epThumbUrl =
-                              serverUrl && epThumbTag
-                                ? buildEmbyImageUrl(serverUrl, ep.Id, "Primary", epThumbTag, 480)
-                                : null;
-                            const epProgress = Math.min(
-                              100,
-                              Math.max(0, Math.round(ep.UserData?.PlayedPercentage ?? 0)),
-                            );
-                            const epPlayed = Boolean(ep.UserData?.Played);
-                            const epLabel = ep.IndexNumber
-                              ? `E${String(ep.IndexNumber).padStart(2, "0")}`
-                              : "";
-
-                            return (
+                          return (
+                            <View
+                              onPress={() => props.onPlayItem(ep)}
+                              style={{ width: 268, gap: 8 }}
+                            >
                               <View
-                                onPress={() => props.onPlayItem(ep)}
-                                class="pb-4 border-b border-border"
-                                style={{ flexDirection: "row", alignItems: "center", gap: 18 }}
+                                class="rounded-md bg-card overflow-hidden"
+                                style={{ width: 268, height: 150, position: "relative" }}
                               >
-                                <View
-                                  class="rounded-md bg-card overflow-hidden"
-                                  style={{ width: 212, height: 120, position: "relative" }}
-                                >
-                                  {epThumbUrl ? (
-                                    <Image
-                                      src={epThumbUrl}
-                                      class="object-cover"
-                                      style={{ width: 212, height: 120 }}
-                                    />
-                                  ) : (
-                                    <View
-                                      style={{
-                                        flex: 1,
-                                        alignItems: "center",
-                                        justifyContent: "center",
-                                      }}
-                                    >
-                                      <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
-                                        {epLabel || ep.Name}
-                                      </Text>
-                                    </View>
-                                  )}
-
-                                  {epProgress > 0 && epProgress < 95 ? (
-                                    <View
-                                      style={{
-                                        position: "absolute",
-                                        left: 8,
-                                        right: 8,
-                                        bottom: 8,
-                                        height: 3,
-                                        backgroundColor: "rgba(255,255,255,0.25)",
-                                        borderRadius: 99,
-                                      }}
-                                    >
-                                      <View
-                                        style={{
-                                          width: `${epProgress}%`,
-                                          height: 3,
-                                          backgroundColor: "#f4f4f5",
-                                          borderRadius: 99,
-                                        }}
-                                      />
-                                    </View>
-                                  ) : null}
-                                </View>
-
-                                <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
+                                {epThumbUrl ? (
+                                  <Image
+                                    src={epThumbUrl}
+                                    class="object-cover"
+                                    style={{ width: 268, height: 150 }}
+                                  />
+                                ) : (
                                   <View
                                     style={{
-                                      flexDirection: "row",
+                                      flex: 1,
                                       alignItems: "center",
-                                      justifyContent: "space-between",
-                                      gap: 12,
+                                      justifyContent: "center",
                                     }}
                                   >
-                                    <Text
-                                      class="text-foreground font-medium line-clamp-1"
-                                      style={{ fontSize: 14, flex: 1 }}
-                                    >
-                                      {epLabel ? `${epLabel} · ` : ""}
-                                      {ep.Name}
-                                    </Text>
-                                    <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                                      {[epPlayed ? "已看" : "", formatRuntimeTicks(ep.RunTimeTicks)]
-                                        .filter(Boolean)
-                                        .join(" · ")}
+                                    <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
+                                      {epLabel || ep.Name}
                                     </Text>
                                   </View>
-                                  {ep.Overview ? (
-                                    <Text
-                                      class="text-muted-foreground line-clamp-2"
-                                      style={{ fontSize: 12.5, lineHeight: 20 }}
-                                    >
-                                      {ep.Overview}
-                                    </Text>
-                                  ) : null}
-                                </View>
+                                )}
+
+                                {epProgress > 0 && epProgress < 95 ? (
+                                  <View
+                                    style={{
+                                      position: "absolute",
+                                      left: 10,
+                                      right: 10,
+                                      bottom: 10,
+                                      height: 3,
+                                      backgroundColor: "rgba(255,255,255,0.25)",
+                                      borderRadius: 99,
+                                    }}
+                                  >
+                                    <View
+                                      style={{
+                                        width: `${epProgress}%`,
+                                        height: 3,
+                                        backgroundColor: "#f4f4f5",
+                                        borderRadius: 99,
+                                      }}
+                                    />
+                                  </View>
+                                ) : null}
                               </View>
-                            );
-                          })}
-                        </View>
-                      </View>
+
+                              <View style={{ gap: 3 }}>
+                                <View
+                                  style={{
+                                    flexDirection: "row",
+                                    alignItems: "center",
+                                    justifyContent: "space-between",
+                                    gap: 8,
+                                  }}
+                                >
+                                  <Text
+                                    class="text-foreground font-medium line-clamp-1"
+                                    style={{ fontSize: 13, flex: 1 }}
+                                  >
+                                    {epLabel ? `${epLabel} · ` : ""}
+                                    {ep.Name}
+                                  </Text>
+                                  <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+                                    {[epPlayed ? "已看" : "", formatRuntimeTicks(ep.RunTimeTicks)]
+                                      .filter(Boolean)
+                                      .join(" · ")}
+                                  </Text>
+                                </View>
+                                {ep.Overview ? (
+                                  <Text
+                                    class="text-muted-foreground line-clamp-2"
+                                    style={{ fontSize: 11.5, lineHeight: 17 }}
+                                  >
+                                    {ep.Overview}
+                                  </Text>
+                                ) : null}
+                              </View>
+                            </View>
+                          );
+                        })}
+                      </HorizontalShelf>
                     ) : null}
 
                     {/* Actors & Voice Cast with real Emby portraits */}
