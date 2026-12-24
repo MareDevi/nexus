@@ -48,6 +48,22 @@ export const showLibrarySkeleton = signal<boolean>(false);
 export const showDetailSkeleton = signal<boolean>(false);
 export const searchResults = signal<EmbyMediaItem[]>([]);
 
+const homeLoadedServerId = signal<string | null>(null);
+const libraryLoadedKey = signal<string | null>(null);
+const favoritesLoadedServerId = signal<string | null>(null);
+
+export function resetMediaCaches(): void {
+  homeLoadedServerId.set(null);
+  libraryLoadedKey.set(null);
+  favoritesLoadedServerId.set(null);
+  resumeItems.set([]);
+  nextUpItems.set([]);
+  latestItems.set([]);
+  homeShelves.set([]);
+  libraryItems.set([]);
+  favoriteItems.set([]);
+}
+
 export function currentSessionAuth(): EmbySessionAuth | null {
   const srv = activeServer();
   if (!srv) return null;
@@ -86,9 +102,13 @@ async function withDelayedSkeleton<T>(
   }
 }
 
-export async function loadHomeFeed(): Promise<void> {
+export async function loadHomeFeed(force = false): Promise<void> {
+  const srv = activeServer();
   const session = currentSessionAuth();
-  if (!session) return;
+  if (!srv || !session) return;
+  if (!force && homeLoadedServerId() === srv.id && (latestItems().length > 0 || homeShelves().length > 0)) {
+    return;
+  }
   try {
     await withDelayedSkeleton(showHomeSkeleton, async () => {
       let views = activeLibraryViews();
@@ -122,20 +142,27 @@ export async function loadHomeFeed(): Promise<void> {
       nextUpItems.set(nextUp);
       latestItems.set(latest);
       homeShelves.set(shelves.filter((s) => s.items.length > 0));
+      homeLoadedServerId.set(srv.id);
     });
   } catch (err) {
     toast(err instanceof Error ? err.message : "加载首页内容失败");
   }
 }
 
-export async function loadLibraryFeed(parentId?: string): Promise<void> {
+export async function loadLibraryFeed(parentId?: string, force = false): Promise<void> {
+  const srv = activeServer();
   const session = currentSessionAuth();
-  if (!session) return;
+  if (!srv || !session) return;
 
   const views = activeLibraryViews();
   const resolvedParent = parentId ?? (selectedLibraryId() || views[0]?.Id || "");
   if (resolvedParent !== selectedLibraryId()) {
     selectedLibraryId.set(resolvedParent);
+  }
+
+  const cacheKey = `${srv.id}:${resolvedParent}:${librarySortBy()}:${libraryUnwatchedOnly()}`;
+  if (!force && libraryLoadedKey() === cacheKey && libraryItems().length > 0) {
+    return;
   }
 
   try {
@@ -148,18 +175,24 @@ export async function loadLibraryFeed(parentId?: string): Promise<void> {
       });
       libraryItems.set(res.items);
       libraryTotalCount.set(res.totalCount);
+      libraryLoadedKey.set(cacheKey);
     });
   } catch (err) {
     toast(err instanceof Error ? err.message : "加载媒体库失败");
   }
 }
 
-export async function loadFavoritesFeed(): Promise<void> {
+export async function loadFavoritesFeed(force = false): Promise<void> {
+  const srv = activeServer();
   const session = currentSessionAuth();
-  if (!session) return;
+  if (!srv || !session) return;
+  if (!force && favoritesLoadedServerId() === srv.id) {
+    return;
+  }
   try {
     const res = await fetchLibraryItems(session, { favoritesOnly: true, limit: 60 });
     favoriteItems.set(res.items);
+    favoritesLoadedServerId.set(srv.id);
   } catch (err) {
     toast(err instanceof Error ? err.message : "加载收藏失败");
   }

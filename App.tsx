@@ -11,6 +11,7 @@ import {
   loadHomeFeed,
   loadLibraryFeed,
   loadMediaDetail,
+  resetMediaCaches,
 } from "./src/features/media/store";
 import { ConnectScreen } from "./src/features/servers/ConnectScreen";
 import { SettingsScreen } from "./src/features/settings/SettingsScreen";
@@ -66,9 +67,10 @@ function App() {
       {screen() === "connect" ? (
         <ConnectScreen
           onConnected={() => {
+            resetMediaCaches();
             route.set("home");
             screen.set("shell");
-            void loadHomeFeed();
+            void loadHomeFeed(true);
           }}
           onOpenSettings={() => screen.set("settings")}
         />

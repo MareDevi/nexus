@@ -29,6 +29,7 @@ export interface EmbyLibraryView {
   Name: string;
   CollectionType?: string;
   ChildCount?: number;
+  ImageTags?: Record<string, string>;
 }
 
 export interface DiscoveredEmbyServer {
