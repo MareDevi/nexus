@@ -1,0 +1,6 @@
+.nsh/
+docs/
+.artideck
+target/
+ext/*/target/
+node_modules/

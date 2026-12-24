@@ -1,0 +1,5 @@
+[tools]
+node = "latest"
+nsh = "latest"
+pnpm = "latest"
+rust = { version = "latest", mr_boxington = true }

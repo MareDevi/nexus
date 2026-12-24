@@ -1,0 +1,370 @@
+import type { Theme } from "nsh";
+
+export type AppearanceMode = "system" | "dark" | "light";
+export type RadiusPresetPx = 0 | 4 | 8 | 12 | 16;
+
+export interface RadiusPreset {
+  readonly px: RadiusPresetPx;
+  readonly label: string;
+}
+
+export interface RadiusScale {
+  readonly base: number;
+  readonly xs: number;
+  readonly sm: number;
+  readonly md: number;
+  readonly lg: number;
+}
+
+export interface ThemePreset {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly swatches: readonly [string, string, string];
+  readonly cssVars: {
+    readonly theme?: Record<string, string | number>;
+    readonly light: Record<string, string>;
+    readonly dark: Record<string, string>;
+  };
+}
+
+export const RADIUS_PRESETS: readonly RadiusPreset[] = [
+  { px: 0, label: "直角 0" },
+  { px: 4, label: "克制 4" },
+  { px: 8, label: "标准 8" },
+  { px: 12, label: "柔和 12" },
+  { px: 16, label: "大圆角 16" },
+];
+
+export const DEFAULT_RADIUS_PX: RadiusPresetPx = 8;
+
+export function computeRadiusScale(basePx: number): RadiusScale {
+  const clamped = Math.max(0, Math.round(basePx));
+  return {
+    base: clamped,
+    xs: Math.round(clamped * 0.5),
+    sm: Math.round(clamped * 0.75),
+    md: clamped,
+    lg: Math.round(clamped * 1.5),
+  };
+}
+
+export const REQUIRED_SEMANTIC_TOKENS = [
+  "background",
+  "foreground",
+  "card",
+  "card-foreground",
+  "popover",
+  "popover-foreground",
+  "primary",
+  "primary-foreground",
+  "secondary",
+  "secondary-foreground",
+  "muted",
+  "muted-foreground",
+  "accent",
+  "accent-foreground",
+  "destructive",
+  "border",
+  "input",
+  "ring",
+] as const;
+
+/**
+ * Built-in Theme Preset Registry:
+ * 1. Nexus Neutral (default pure monochrome graphite dark / paper light, zero purple tint)
+ * 2. Catppuccin (Latte light / Mocha dark, plus Frappé & Macchiato dark variants)
+ * 3. Nord (Snow Storm light / Polar Night dark)
+ */
+export const BUILTIN_THEME_PRESETS: readonly ThemePreset[] = [
+  {
+    id: "nexus-neutral",
+    name: "默认中性",
+    description: "纯中性石墨深色 / 纸白浅色",
+    swatches: ["#09090b", "#151517", "#f4f4f5"],
+    cssVars: {
+      light: {
+        background: "#fafafa",
+        foreground: "#09090b",
+        card: "#ffffff",
+        "card-foreground": "#09090b",
+        popover: "#ffffff",
+        "popover-foreground": "#09090b",
+        primary: "#18181b",
+        "primary-foreground": "#fafafa",
+        secondary: "#f4f4f5",
+        "secondary-foreground": "#18181b",
+        muted: "#f4f4f5",
+        "muted-foreground": "#71717a",
+        accent: "#f4f4f5",
+        "accent-foreground": "#18181b",
+        destructive: "#dc2626",
+        "destructive-foreground": "#fafafa",
+        border: "#e4e4e7",
+        input: "#e4e4e7",
+        ring: "#a1a1aa",
+      },
+      dark: {
+        background: "#09090b",
+        foreground: "#f4f4f5",
+        card: "#151517",
+        "card-foreground": "#f4f4f5",
+        popover: "#151517",
+        "popover-foreground": "#f4f4f5",
+        primary: "#f4f4f5",
+        "primary-foreground": "#09090b",
+        secondary: "#1c1c1f",
+        "secondary-foreground": "#f4f4f5",
+        muted: "#1c1c1f",
+        "muted-foreground": "#a1a1aa",
+        accent: "#242428",
+        "accent-foreground": "#f4f4f5",
+        destructive: "#ef4444",
+        "destructive-foreground": "#fafafa",
+        border: "#27272a",
+        input: "#27272a",
+        ring: "#71717a",
+      },
+    },
+  },
+  {
+    id: "catppuccin",
+    name: "Catppuccin",
+    description: "Latte 浅色 / Mocha 深色",
+    swatches: ["#1e1e2e", "#313244", "#89b4fa"],
+    cssVars: {
+      light: {
+        background: "#eff1f5",
+        foreground: "#4c4f69",
+        card: "#e6e9ef",
+        "card-foreground": "#4c4f69",
+        popover: "#e6e9ef",
+        "popover-foreground": "#4c4f69",
+        primary: "#1e66f5",
+        "primary-foreground": "#eff1f5",
+        secondary: "#dce0e8",
+        "secondary-foreground": "#4c4f69",
+        muted: "#dce0e8",
+        "muted-foreground": "#6c6f85",
+        accent: "#ccd0da",
+        "accent-foreground": "#4c4f69",
+        destructive: "#d20f39",
+        "destructive-foreground": "#eff1f5",
+        border: "#bcc0cc",
+        input: "#bcc0cc",
+        ring: "#1e66f5",
+      },
+      dark: {
+        background: "#1e1e2e",
+        foreground: "#cdd6f4",
+        card: "#181825",
+        "card-foreground": "#cdd6f4",
+        popover: "#181825",
+        "popover-foreground": "#cdd6f4",
+        primary: "#89b4fa",
+        "primary-foreground": "#11111b",
+        secondary: "#313244",
+        "secondary-foreground": "#cdd6f4",
+        muted: "#313244",
+        "muted-foreground": "#a6adc8",
+        accent: "#45475a",
+        "accent-foreground": "#cdd6f4",
+        destructive: "#f38ba8",
+        "destructive-foreground": "#11111b",
+        border: "#313244",
+        input: "#45475a",
+        ring: "#89b4fa",
+      },
+    },
+  },
+  {
+    id: "catppuccin-macchiato",
+    name: "Catppuccin Macchiato",
+    description: "Latte 浅色 / Macchiato 柔暗",
+    swatches: ["#24273a", "#363a4f", "#8aadf4"],
+    cssVars: {
+      light: {
+        background: "#eff1f5",
+        foreground: "#4c4f69",
+        card: "#e6e9ef",
+        "card-foreground": "#4c4f69",
+        popover: "#e6e9ef",
+        "popover-foreground": "#4c4f69",
+        primary: "#1e66f5",
+        "primary-foreground": "#eff1f5",
+        secondary: "#dce0e8",
+        "secondary-foreground": "#4c4f69",
+        muted: "#dce0e8",
+        "muted-foreground": "#6c6f85",
+        accent: "#ccd0da",
+        "accent-foreground": "#4c4f69",
+        destructive: "#d20f39",
+        "destructive-foreground": "#eff1f5",
+        border: "#bcc0cc",
+        input: "#bcc0cc",
+        ring: "#1e66f5",
+      },
+      dark: {
+        background: "#24273a",
+        foreground: "#cad3f5",
+        card: "#1e2030",
+        "card-foreground": "#cad3f5",
+        popover: "#1e2030",
+        "popover-foreground": "#cad3f5",
+        primary: "#8aadf4",
+        "primary-foreground": "#181926",
+        secondary: "#363a4f",
+        "secondary-foreground": "#cad3f5",
+        muted: "#363a4f",
+        "muted-foreground": "#a5adcb",
+        accent: "#494d64",
+        "accent-foreground": "#cad3f5",
+        destructive: "#ed8796",
+        "destructive-foreground": "#181926",
+        border: "#363a4f",
+        input: "#494d64",
+        ring: "#8aadf4",
+      },
+    },
+  },
+  {
+    id: "nord",
+    name: "Nord",
+    description: "极地暗 / 雪暴亮",
+    swatches: ["#2e3440", "#3b4252", "#88c0d0"],
+    cssVars: {
+      light: {
+        background: "#eceff4",
+        foreground: "#2e3440",
+        card: "#f8f9fb",
+        "card-foreground": "#2e3440",
+        popover: "#f8f9fb",
+        "popover-foreground": "#2e3440",
+        primary: "#5e81ac",
+        "primary-foreground": "#eceff4",
+        secondary: "#e5e9f0",
+        "secondary-foreground": "#2e3440",
+        muted: "#e5e9f0",
+        "muted-foreground": "#4c566a",
+        accent: "#d8dee9",
+        "accent-foreground": "#2e3440",
+        destructive: "#bf616a",
+        "destructive-foreground": "#eceff4",
+        border: "#d8dee9",
+        input: "#d8dee9",
+        ring: "#5e81ac",
+      },
+      dark: {
+        background: "#2e3440",
+        foreground: "#eceff4",
+        card: "#3b4252",
+        "card-foreground": "#eceff4",
+        popover: "#3b4252",
+        "popover-foreground": "#eceff4",
+        primary: "#88c0d0",
+        "primary-foreground": "#2e3440",
+        secondary: "#434c5e",
+        "secondary-foreground": "#eceff4",
+        muted: "#434c5e",
+        "muted-foreground": "#d8dee9",
+        accent: "#4c566a",
+        "accent-foreground": "#eceff4",
+        destructive: "#bf616a",
+        "destructive-foreground": "#eceff4",
+        border: "#434c5e",
+        input: "#4c566a",
+        ring: "#88c0d0",
+      },
+    },
+  },
+];
+
+export function findThemePreset(
+  id: string,
+  customPresets: readonly ThemePreset[] = [],
+): ThemePreset {
+  const all = [...BUILTIN_THEME_PRESETS, ...customPresets];
+  return all.find((p) => p.id === id) ?? BUILTIN_THEME_PRESETS[0];
+}
+
+export function buildNshTheme(preset: ThemePreset, radiusPx: number): Theme {
+  const scale = computeRadiusScale(radiusPx);
+  return {
+    cssVars: {
+      theme: {
+        ...(preset.cssVars.theme ?? {}),
+        radius: `${scale.base}px`,
+      },
+      light: { ...preset.cssVars.light },
+      dark: { ...preset.cssVars.dark },
+    },
+  };
+}
+
+export function parseCustomThemeJson(raw: string): ThemePreset {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("自定义主题 JSON 格式无效");
+  }
+
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("自定义主题必须是 JSON 对象");
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const name = typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : null;
+  if (!name) {
+    throw new Error("自定义主题缺少有效的 name 字段");
+  }
+
+  const id =
+    typeof obj.id === "string" && obj.id.trim()
+      ? obj.id.trim().toLowerCase().replace(/[^a-z0-9-_]/g, "-")
+      : `custom-${name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "theme"}`;
+
+  const cssVars = obj.cssVars as Record<string, unknown> | undefined;
+  if (!cssVars || typeof cssVars !== "object") {
+    throw new Error("自定义主题缺少 cssVars 对象");
+  }
+
+  const light = cssVars.light as Record<string, unknown> | undefined;
+  const dark = cssVars.dark as Record<string, unknown> | undefined;
+  if (!light || typeof light !== "object" || !dark || typeof dark !== "object") {
+    throw new Error("自定义主题必须同时包含 cssVars.light 与 cssVars.dark");
+  }
+
+  const cleanLight: Record<string, string> = {};
+  const cleanDark: Record<string, string> = {};
+
+  for (const [k, v] of Object.entries(light)) {
+    if (typeof v === "string") cleanLight[k] = v;
+  }
+  for (const [k, v] of Object.entries(dark)) {
+    if (typeof v === "string") cleanDark[k] = v;
+  }
+
+  for (const token of REQUIRED_SEMANTIC_TOKENS) {
+    if (!cleanLight[token]) {
+      throw new Error(`自定义主题 light 缺少必需语义色: ${token}`);
+    }
+    if (!cleanDark[token]) {
+      throw new Error(`自定义主题 dark 缺少必需语义色: ${token}`);
+    }
+  }
+
+  return {
+    id,
+    name,
+    description:
+      typeof obj.description === "string" && obj.description.trim()
+        ? obj.description.trim()
+        : "导入的自定义主题",
+    swatches: [cleanDark.background, cleanDark.card, cleanDark.primary],
+    cssVars: {
+      light: cleanLight,
+      dark: cleanDark,
+    },
+  };
+}

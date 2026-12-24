@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "nexus-native",
+      "version": "0.1.0",
+      "path": "ext/nexus-native",
+      "module": "nexus-native"
+    },
+    {
+      "name": "nsh-shadcn",
+      "version": "0.1.5",
+      "source": "git+https://github.com/caoxing9/nsh-shadcn",
+      "commit": "87a2b0618aef491c064172a6bb24d1a6496e9589",
+      "dir": "github.com/caoxing9/nsh-shadcn/0.1.5",
+      "module": "nsh-shadcn"
+    }
+  ]
+}

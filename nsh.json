@@ -1,0 +1,15 @@
+{
+  "name": "Nexus",
+  "id": "com.example.nexus",
+  "version": "1.0.0",
+  "build": 1,
+  "dependencies": {
+    "nexus-native": {
+      "path": "ext/nexus-native"
+    },
+    "nsh-shadcn": {
+      "github": "caoxing9/nsh-shadcn",
+      "version": "^0.1.5"
+    }
+  }
+}

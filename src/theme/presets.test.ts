@@ -1,0 +1,62 @@
+import { expect, test } from "nsh/test";
+import {
+  BUILTIN_THEME_PRESETS,
+  REQUIRED_SEMANTIC_TOKENS,
+  buildNshTheme,
+  computeRadiusScale,
+  findThemePreset,
+  parseCustomThemeJson,
+} from "./presets";
+
+test("computeRadiusScale derives unified xs/sm/md/lg values from base px", () => {
+  expect(computeRadiusScale(0)).toEqual({ base: 0, xs: 0, sm: 0, md: 0, lg: 0 });
+  expect(computeRadiusScale(8)).toEqual({ base: 8, xs: 4, sm: 6, md: 8, lg: 12 });
+  expect(computeRadiusScale(16)).toEqual({ base: 16, xs: 8, sm: 12, md: 16, lg: 24 });
+  expect(computeRadiusScale(-4)).toEqual({ base: 0, xs: 0, sm: 0, md: 0, lg: 0 });
+});
+
+test("all builtin theme presets satisfy required light and dark semantic tokens", () => {
+  const ids = BUILTIN_THEME_PRESETS.map((p) => p.id);
+  expect(ids).toContain("nexus-neutral");
+  expect(ids).toContain("catppuccin");
+  expect(ids).toContain("nord");
+
+  for (const preset of BUILTIN_THEME_PRESETS) {
+    for (const token of REQUIRED_SEMANTIC_TOKENS) {
+      expect(typeof preset.cssVars.light[token]).toBe("string");
+      expect(typeof preset.cssVars.dark[token]).toBe("string");
+    }
+  }
+});
+
+test("buildNshTheme applies selected radius preset without mutating preset", () => {
+  const nord = findThemePreset("nord");
+  const built = buildNshTheme(nord, 12);
+  expect(built.cssVars.theme?.radius).toBe("12px");
+  expect(built.cssVars.dark?.background).toBe("#2e3440");
+  expect(built.cssVars.light?.background).toBe("#eceff4");
+});
+
+test("parseCustomThemeJson accepts valid theme and rejects incomplete tokens", () => {
+  const valid = JSON.stringify({
+    name: "Gruvbox Minimal",
+    cssVars: {
+      light: BUILTIN_THEME_PRESETS[0].cssVars.light,
+      dark: BUILTIN_THEME_PRESETS[0].cssVars.dark,
+    },
+  });
+
+  const parsed = parseCustomThemeJson(valid);
+  expect(parsed.id).toBe("custom-gruvbox-minimal");
+  expect(parsed.name).toBe("Gruvbox Minimal");
+
+  expect(() => parseCustomThemeJson("{bad json")).toThrow("JSON 格式无效");
+  expect(() =>
+    parseCustomThemeJson(
+      JSON.stringify({
+        name: "Broken",
+        cssVars: { light: { background: "#fff" }, dark: { background: "#000" } },
+      }),
+    ),
+  ).toThrow("缺少必需语义色");
+});

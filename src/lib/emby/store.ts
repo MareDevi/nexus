@@ -1,0 +1,164 @@
+import { signal } from "nsh";
+import { ConfigStore, DeviceInfo, LanDiscovery, SecretStore } from "nexus-native";
+import {
+  hydrateThemePreferences,
+  loadCustomThemesFromJsonList,
+  snapshotThemePreferences,
+  type ThemePreferences,
+} from "../../theme/store";
+import {
+  authenticateByName,
+  fetchUserViews,
+  normalizeServerUrl,
+  parseDiscoveredServers,
+  pingEmbyServer,
+} from "./client";
+import type { DiscoveredEmbyServer, EmbyLibraryView, EmbyServerConfig } from "./types";
+
+interface PersistedNexusConfig {
+  deviceId: string;
+  activeServerId: string | null;
+  servers: EmbyServerConfig[];
+  theme: ThemePreferences;
+}
+
+export const savedServers = signal<EmbyServerConfig[]>([]);
+export const activeServerId = signal<string | null>(null);
+export const activeLibraryViews = signal<EmbyLibraryView[]>([]);
+export const discoveredServers = signal<DiscoveredEmbyServer[]>([]);
+export const deviceIdSignal = signal<string>(DeviceInfo.generateDeviceId());
+export const deviceNameSignal = signal<string>(DeviceInfo.deviceName());
+
+function secretKeyForServer(serverId: string): string {
+  return `emby:${serverId}`;
+}
+
+export function activeServer(): EmbyServerConfig | null {
+  const id = activeServerId();
+  if (!id) return null;
+  return savedServers().find((s) => s.id === id) ?? null;
+}
+
+export function persistAppConfig(): void {
+  const payload: PersistedNexusConfig = {
+    deviceId: deviceIdSignal(),
+    activeServerId: activeServerId(),
+    servers: savedServers(),
+    theme: snapshotThemePreferences(),
+  };
+  ConfigStore.writeConfig(JSON.stringify(payload, null, 2));
+}
+
+export function bootstrapAppState(): void {
+  loadCustomThemesFromJsonList(ConfigStore.listCustomThemes());
+
+  const raw = ConfigStore.readConfig();
+  if (!raw.trim()) {
+    hydrateThemePreferences(null);
+    return;
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as Partial<PersistedNexusConfig>;
+    if (typeof parsed.deviceId === "string" && parsed.deviceId.trim()) {
+      deviceIdSignal.set(parsed.deviceId);
+    }
+    if (Array.isArray(parsed.servers)) {
+      savedServers.set(parsed.servers);
+    }
+    if (typeof parsed.activeServerId === "string") {
+      activeServerId.set(parsed.activeServerId);
+    }
+    hydrateThemePreferences(parsed.theme);
+  } catch {
+    hydrateThemePreferences(null);
+  }
+}
+
+export function scanLanEmbyServers(timeoutMs = 800): DiscoveredEmbyServer[] {
+  const raw = LanDiscovery.discoverEmbyServers(timeoutMs);
+  const found = parseDiscoveredServers(raw);
+  discoveredServers.set(found);
+  return found;
+}
+
+export async function connectAndSaveServer(
+  rawUrl: string,
+  username: string,
+  password: string,
+): Promise<EmbyServerConfig> {
+  const normalizedUrl = normalizeServerUrl(rawUrl);
+  const { info, latencyMs } = await pingEmbyServer(normalizedUrl);
+  const auth = await authenticateByName(
+    normalizedUrl,
+    username,
+    password,
+    deviceIdSignal(),
+    deviceNameSignal(),
+  );
+
+  const serverId = auth.ServerId || info.Id;
+  const server: EmbyServerConfig = {
+    id: serverId,
+    name: info.ServerName || normalizedUrl,
+    url: normalizedUrl,
+    userId: auth.User.Id,
+    username: auth.User.Name || username.trim(),
+    version: info.Version,
+    lastLatencyMs: latencyMs,
+  };
+
+  SecretStore.setSecret(secretKeyForServer(serverId), auth.AccessToken);
+
+  const others = savedServers().filter((s) => s.id !== serverId);
+  savedServers.set([server, ...others]);
+  activeServerId.set(serverId);
+  persistAppConfig();
+
+  const views = await fetchUserViews(
+    server.url,
+    server.userId,
+    auth.AccessToken,
+    deviceIdSignal(),
+    deviceNameSignal(),
+  );
+  activeLibraryViews.set(views);
+  return server;
+}
+
+export async function activateSavedServer(serverId: string): Promise<boolean> {
+  const target = savedServers().find((s) => s.id === serverId);
+  if (!target) return false;
+  const token = SecretStore.getSecret(secretKeyForServer(serverId));
+  if (!token) {
+    throw new Error("该服务器的登录凭证已失效，请重新输入密码连接");
+  }
+  const views = await fetchUserViews(
+    target.url,
+    target.userId,
+    token,
+    deviceIdSignal(),
+    deviceNameSignal(),
+  );
+  activeServerId.set(serverId);
+  activeLibraryViews.set(views);
+  persistAppConfig();
+  return true;
+}
+
+export function removeSavedServer(serverId: string): void {
+  SecretStore.deleteSecret(secretKeyForServer(serverId));
+  const next = savedServers().filter((s) => s.id !== serverId);
+  savedServers.set(next);
+  if (activeServerId() === serverId) {
+    activeServerId.set(null);
+    activeLibraryViews.set([]);
+  }
+  persistAppConfig();
+}
+
+export function disconnectActiveServer(): void {
+  activeServerId.set(null);
+  activeLibraryViews.set([]);
+  persistAppConfig();
+}
