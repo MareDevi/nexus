@@ -24,7 +24,12 @@ export interface DetailScreenProps {
   onOpenDetail: (itemId: string) => void;
   onPlayItem: (
     item: EmbyMediaItem,
-    selection?: { sourceId?: string; audioIndex?: number; subtitleIndex?: number; fromStart?: boolean },
+    selection?: {
+      sourceId?: string;
+      audioIndex?: number;
+      subtitleIndex?: number | "off";
+      fromStart?: boolean;
+    },
   ) => void;
 }
 
@@ -143,9 +148,11 @@ export function DetailScreen(props: DetailScreenProps) {
               sourceId: activeSource?.Id,
               audioIndex: selectedAudioIdx() ? Number(selectedAudioIdx()) : undefined,
               subtitleIndex:
-                selectedSubIdx() && selectedSubIdx() !== "off"
-                  ? Number(selectedSubIdx())
-                  : undefined,
+                selectedSubIdx() === "off"
+                  ? ("off" as const)
+                  : selectedSubIdx()
+                    ? Number(selectedSubIdx())
+                    : undefined,
               fromStart,
             });
 

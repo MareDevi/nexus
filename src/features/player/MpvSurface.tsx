@@ -1,0 +1,71 @@
+import { nativeComponent } from "nsh";
+
+export interface MpvStateEvent {
+  position: number;
+  duration: number;
+  paused: boolean;
+  eof: boolean;
+  buffering: boolean;
+  bufferPercent: number;
+  cacheDuration: number;
+  volume: number;
+  muted: boolean;
+  speed: number;
+}
+
+export interface MpvTrackItem {
+  id: number;
+  type: "audio" | "sub";
+  title?: string | null;
+  lang?: string | null;
+  codec?: string | null;
+  selected: boolean;
+  external: boolean;
+}
+
+export interface MpvTracksEvent {
+  tracks: MpvTrackItem[];
+}
+
+export interface MpvStatsEvent {
+  videoCodec: string;
+  width: number;
+  height: number;
+  fps: number;
+  hwdec: string;
+  droppedFrames: number;
+  audioCodec: string;
+  cacheBytes: number;
+}
+
+export interface MpvReadyEvent {
+  apiVersion: string;
+}
+
+export interface MpvErrorEvent {
+  message: string;
+}
+
+export interface MpvSurfaceProps {
+  hwdec?: string;
+}
+
+export interface MpvSurfaceEvents {
+  ready: MpvReadyEvent;
+  state: MpvStateEvent;
+  tracks: MpvTracksEvent;
+  stats: MpvStatsEvent;
+  error: MpvErrorEvent;
+}
+
+/**
+ * Native Linux GTK 4 `GtkGLArea` + `libmpv` OpenGL render surface.
+ * Registered by `ext/nexus-mpv` under `"nexus/mpv-surface"`.
+ */
+export const MpvSurface = nativeComponent<MpvSurfaceProps, MpvSurfaceEvents>(
+  "nexus/mpv-surface",
+  {
+    props: ["hwdec"],
+    events: ["ready", "state", "tracks", "stats", "error"],
+  },
+);

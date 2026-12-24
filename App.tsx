@@ -1,29 +1,34 @@
 import { mount, signal, View } from "nsh";
 import { Window } from "nsh/desktop";
-import { Toaster, toast } from "nsh-shadcn";
+import { Toaster } from "nsh-shadcn";
 import { CommandSearch } from "./src/components/CommandSearch";
 import { FloatingNav, type TopRoute } from "./src/components/FloatingNav";
 import { DetailScreen } from "./src/features/detail/DetailScreen";
 import { HomeScreen } from "./src/features/home/HomeScreen";
 import { LibraryScreen } from "./src/features/library/LibraryScreen";
 import {
+  detailItem,
   loadFavoritesFeed,
   loadHomeFeed,
   loadLibraryFeed,
   loadMediaDetail,
   resetMediaCaches,
 } from "./src/features/media/store";
+import { PlayerScreen } from "./src/features/player/PlayerScreen";
+import { startPlaybackSession, stopPlaybackSession } from "./src/features/player/store";
 import { ConnectScreen } from "./src/features/servers/ConnectScreen";
 import { SettingsScreen } from "./src/features/settings/SettingsScreen";
 import type { EmbyMediaItem } from "./src/lib/emby/media";
+import type { PlaybackSelection } from "./src/lib/emby/playback";
 import { activeServer, bootstrapAppState } from "./src/lib/emby/store";
 
 bootstrapAppState();
 
-type AppScreen = "connect" | "shell" | "detail" | "settings";
+type AppScreen = "connect" | "shell" | "detail" | "settings" | "player";
 
 function App() {
   const screen = signal<AppScreen>(activeServer() ? "shell" : "connect");
+  const returnScreen = signal<Exclude<AppScreen, "player">>("shell");
   const route = signal<TopRoute>("home");
   const searchOpen = signal<boolean>(false);
 
@@ -48,8 +53,33 @@ function App() {
     if (next === "favorites") void loadFavoritesFeed();
   }
 
-  function handlePlayRequest(item: EmbyMediaItem) {
-    toast(`准备播放「${item.Name}」（MPV 渲染引擎将在阶段 3 接入）`);
+  function handlePlayRequest(
+    item: EmbyMediaItem,
+    selection?: {
+      sourceId?: string;
+      audioIndex?: number;
+      subtitleIndex?: number | "off";
+      fromStart?: boolean;
+    },
+  ) {
+    const current = screen();
+    if (current !== "player") {
+      returnScreen.set(current);
+    }
+    screen.set("player");
+    void startPlaybackSession(item, selection as PlaybackSelection | undefined);
+  }
+
+  function handleExitPlayer() {
+    void stopPlaybackSession();
+    const back = returnScreen();
+    screen.set(back);
+    if (back === "detail") {
+      const currentDetail = detailItem();
+      if (currentDetail) void loadMediaDetail(currentDetail.Id, true);
+    } else if (back === "shell" && route() === "home") {
+      void loadHomeFeed(true);
+    }
   }
 
   return (
@@ -97,10 +127,12 @@ function App() {
           />
           <DetailScreen
             onOpenDetail={openMediaDetail}
-            onPlayItem={(item) => handlePlayRequest(item)}
+            onPlayItem={(item, selection) => handlePlayRequest(item, selection)}
           />
         </View>
       ) : null}
+
+      {screen() === "player" ? <PlayerScreen onExit={handleExitPlayer} /> : null}
 
       {screen() === "shell" ? (
         <View class="flex-1 bg-background" style={{ flex: 1, position: "relative" }}>
