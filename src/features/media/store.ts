@@ -1,3 +1,4 @@
+import { nextSession, record } from "../../lib/diagnostics";
 import { signal } from "nsh";
 import { CacheStore, SecretStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
@@ -153,11 +154,14 @@ export async function loadHomeFeed(force = false): Promise<void> {
   const session = currentSessionAuth();
   if (!srv || !session) return;
 
+  const sid = nextSession();
+  const begin = Date.now();
   const cacheKey = `home_${srv.id}`;
   let hasCache = false;
 
   const mem = homeCache.get(cacheKey);
   if (mem) {
+    record("cache.memory", sid);
     applyHomeSnapshot(mem.data);
     hasCache = true;
     if (!force && !homeCache.isStale(cacheKey)) {
@@ -166,6 +170,7 @@ export async function loadHomeFeed(force = false): Promise<void> {
   } else {
     const disk = parseJsonSafe<HomeSnapshot>(CacheStore.readCache(cacheKey));
     if (disk) {
+      record("cache.disk", sid);
       applyHomeSnapshot(disk);
       // Mark disk snapshot as immediately stale so we revalidate silently in background
       homeCache.set(cacheKey, disk, 0);
@@ -215,9 +220,11 @@ export async function loadHomeFeed(force = false): Promise<void> {
       };
       applyHomeSnapshot(snap);
       homeCache.set(cacheKey, snap);
+      record("library.refresh", sid, { ms: Date.now() - begin });
       CacheStore.writeCache(cacheKey, JSON.stringify(snap));
     });
   } catch (err) {
+    record("library.failed", sid, { ms: Date.now() - begin });
     if (!hasCache) {
       toast(err instanceof Error ? err.message : "加载首页内容失败");
     }
@@ -237,11 +244,14 @@ export async function loadLibraryFeed(parentId?: string, force = false): Promise
     selectedLibraryId.set(resolvedParent);
   }
 
+  const sid = nextSession();
+  const begin = Date.now();
   const cacheKey = `lib_${srv.id}_${resolvedParent}_${librarySortBy()}_${libraryUnwatchedOnly()}`;
   let hasCache = false;
 
   const mem = libraryCache.get(cacheKey);
   if (mem) {
+    record("cache.memory", sid);
     libraryItems.set(mem.data.items);
     libraryTotalCount.set(mem.data.totalCount);
     hasCache = true;
@@ -251,6 +261,7 @@ export async function loadLibraryFeed(parentId?: string, force = false): Promise
   } else {
     const disk = parseJsonSafe<LibrarySnapshot>(CacheStore.readCache(cacheKey));
     if (disk) {
+      record("cache.disk", sid);
       libraryItems.set(disk.items);
       libraryTotalCount.set(disk.totalCount);
       libraryCache.set(cacheKey, disk, 0);
@@ -272,9 +283,11 @@ export async function loadLibraryFeed(parentId?: string, force = false): Promise
       libraryItems.set(res.items);
       libraryTotalCount.set(res.totalCount);
       libraryCache.set(cacheKey, res);
+      record("library.refresh", sid, { ms: Date.now() - begin });
       CacheStore.writeCache(cacheKey, JSON.stringify(res));
     });
   } catch (err) {
+    record("library.failed", sid, { ms: Date.now() - begin });
     if (!hasCache) {
       toast(err instanceof Error ? err.message : "加载媒体库失败");
     }
@@ -288,11 +301,14 @@ export async function loadFavoritesFeed(force = false): Promise<void> {
   const session = currentSessionAuth();
   if (!srv || !session) return;
 
+  const sid = nextSession();
+  const begin = Date.now();
   const cacheKey = `fav_${srv.id}`;
   let hasCache = false;
 
   const mem = favoritesCache.get(cacheKey);
   if (mem) {
+    record("cache.memory", sid);
     favoriteItems.set(mem.data);
     hasCache = true;
     if (!force && !favoritesCache.isStale(cacheKey)) {
@@ -301,6 +317,7 @@ export async function loadFavoritesFeed(force = false): Promise<void> {
   } else {
     const disk = parseJsonSafe<EmbyMediaItem[]>(CacheStore.readCache(cacheKey));
     if (disk) {
+      record("cache.disk", sid);
       favoriteItems.set(disk);
       favoritesCache.set(cacheKey, disk, 0);
       hasCache = true;
@@ -311,8 +328,10 @@ export async function loadFavoritesFeed(force = false): Promise<void> {
     const res = await fetchLibraryItems(session, { favoritesOnly: true, limit: 60 });
     favoriteItems.set(res.items);
     favoritesCache.set(cacheKey, res.items);
+    record("library.refresh", sid, { ms: Date.now() - begin });
     CacheStore.writeCache(cacheKey, JSON.stringify(res.items));
   } catch (err) {
+    record("library.failed", sid, { ms: Date.now() - begin });
     if (!hasCache) {
       toast(err instanceof Error ? err.message : "加载收藏失败");
     }

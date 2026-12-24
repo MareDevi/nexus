@@ -1,3 +1,4 @@
+import { traceConnection } from "../diagnostics";
 import { signal } from "nsh";
 import { ConfigStore, DeviceInfo, LanDiscovery, SecretStore } from "nexus-native";
 import {
@@ -88,64 +89,68 @@ export async function connectAndSaveServer(
   password: string,
   customName?: string,
 ): Promise<EmbyServerConfig> {
-  const normalizedUrl = normalizeServerUrl(rawUrl);
-  const { info, latencyMs } = await pingEmbyServer(normalizedUrl);
-  const auth = await authenticateByName(
-    normalizedUrl,
-    username,
-    password,
-    deviceIdSignal(),
-    deviceNameSignal(),
-  );
+  return traceConnection(async () => {
+    const normalizedUrl = normalizeServerUrl(rawUrl);
+    const { info, latencyMs } = await pingEmbyServer(normalizedUrl);
+    const auth = await authenticateByName(
+      normalizedUrl,
+      username,
+      password,
+      deviceIdSignal(),
+      deviceNameSignal(),
+    );
 
-  const serverId = auth.ServerId || info.Id;
-  const resolvedName = customName?.trim() || info.ServerName || normalizedUrl;
-  const server: EmbyServerConfig = {
-    id: serverId,
-    name: resolvedName,
-    url: normalizedUrl,
-    userId: auth.User.Id,
-    username: auth.User.Name || username.trim(),
-    version: info.Version,
-    lastLatencyMs: latencyMs,
-  };
+    const serverId = auth.ServerId || info.Id;
+    const resolvedName = customName?.trim() || info.ServerName || normalizedUrl;
+    const server: EmbyServerConfig = {
+      id: serverId,
+      name: resolvedName,
+      url: normalizedUrl,
+      userId: auth.User.Id,
+      username: auth.User.Name || username.trim(),
+      version: info.Version,
+      lastLatencyMs: latencyMs,
+    };
 
-  SecretStore.setSecret(secretKeyForServer(serverId), auth.AccessToken);
+    SecretStore.setSecret(secretKeyForServer(serverId), auth.AccessToken);
 
-  const others = savedServers().filter((s) => s.id !== serverId);
-  savedServers.set([server, ...others]);
-  activeServerId.set(serverId);
-  persistAppConfig();
+    const others = savedServers().filter((s) => s.id !== serverId);
+    savedServers.set([server, ...others]);
+    activeServerId.set(serverId);
+    persistAppConfig();
 
-  const views = await fetchUserViews(
-    server.url,
-    server.userId,
-    auth.AccessToken,
-    deviceIdSignal(),
-    deviceNameSignal(),
-  );
-  activeLibraryViews.set(views);
-  return server;
+    const views = await fetchUserViews(
+      server.url,
+      server.userId,
+      auth.AccessToken,
+      deviceIdSignal(),
+      deviceNameSignal(),
+    );
+    activeLibraryViews.set(views);
+    return server;
+  });
 }
 
 export async function activateSavedServer(serverId: string): Promise<boolean> {
-  const target = savedServers().find((s) => s.id === serverId);
-  if (!target) return false;
-  const token = SecretStore.getSecret(secretKeyForServer(serverId));
-  if (!token) {
-    throw new Error("该服务器的登录凭证已失效，请重新输入密码连接");
-  }
-  const views = await fetchUserViews(
-    target.url,
-    target.userId,
-    token,
-    deviceIdSignal(),
-    deviceNameSignal(),
-  );
-  activeServerId.set(serverId);
-  activeLibraryViews.set(views);
-  persistAppConfig();
-  return true;
+  return traceConnection(async () => {
+    const target = savedServers().find((s) => s.id === serverId);
+    if (!target) return false;
+    const token = SecretStore.getSecret(secretKeyForServer(serverId));
+    if (!token) {
+      throw new Error("该服务器的登录凭证已失效，请重新输入密码连接");
+    }
+    const views = await fetchUserViews(
+      target.url,
+      target.userId,
+      token,
+      deviceIdSignal(),
+      deviceNameSignal(),
+    );
+    activeServerId.set(serverId);
+    activeLibraryViews.set(views);
+    persistAppConfig();
+    return true;
+  });
 }
 
 export function removeSavedServer(serverId: string): void {

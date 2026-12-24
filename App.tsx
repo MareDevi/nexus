@@ -1,5 +1,7 @@
+import { Diagnostics } from "nexus-native";
+import { record } from "./src/lib/diagnostics";
 import { mount, signal, View } from "nsh";
-import { Window } from "nsh/desktop";
+import { Application, Window } from "nsh/desktop";
 import { Toaster } from "nsh-shadcn";
 import { CommandSearch } from "./src/components/CommandSearch";
 import { FloatingNav, type TopRoute } from "./src/components/FloatingNav";
@@ -22,6 +24,10 @@ import type { EmbyMediaItem } from "./src/lib/emby/media";
 import type { PlaybackSelection } from "./src/lib/emby/playback";
 import { activeServer, bootstrapAppState } from "./src/lib/emby/store";
 
+record("app.start", 0);
+Application.on("quit", async () => {
+  await Diagnostics.query('{"quit":true}').catch(() => undefined);
+});
 bootstrapAppState();
 
 type AppScreen = "connect" | "shell" | "detail" | "settings" | "player";
