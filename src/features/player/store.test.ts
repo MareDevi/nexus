@@ -1,18 +1,26 @@
 import { expect, test } from "nsh/test";
 import {
+  activeVisibleSkipSegment,
   applyMpvTracks,
   clearOsdHideTimer,
+  dismissSkipSegment,
   findActiveChapter,
   formatCacheSizeMb,
   formatPlaybackClock,
   formatResolutionTag,
+  playerDismissedSkipKey,
   playerOsdVisible,
   playerSelectedAudioId,
   playerSelectedSubId,
+  playerSkipSegments,
   resolvePlayerShortcut,
   setActivePlayerPopover,
   setPointerInOsd,
 } from "./store";
+import {
+  hydratePlaybackPreferences,
+  snapshotPlaybackPreferences,
+} from "./preferences";
 
 test("formatPlaybackClock, formatResolutionTag, and formatCacheSizeMb format HUD metrics", () => {
   expect(formatPlaybackClock(0)).toBe("00:00");
@@ -48,8 +56,39 @@ test("resolvePlayerShortcut maps Space, arrows, M, F, I, and Escape cleanly", ()
   expect(resolvePlayerShortcut("m")).toEqual({ type: "toggleMute" });
   expect(resolvePlayerShortcut("F")).toEqual({ type: "toggleFullscreen" });
   expect(resolvePlayerShortcut("i")).toEqual({ type: "toggleStats" });
+  expect(resolvePlayerShortcut("Enter")).toEqual({ type: "skipActiveSegment" });
   expect(resolvePlayerShortcut("Escape")).toEqual({ type: "escape" });
   expect(resolvePlayerShortcut("z")).toBeNull();
+});
+
+test("activeVisibleSkipSegment respects dismissal and playbackPreferences round-trips", () => {
+  hydratePlaybackPreferences({
+    hwdec: "vaapi",
+    subFontsDir: "/usr/share/fonts/anime",
+    autoPlayNext: true,
+    skipIntroEnabled: true,
+    autoSkipIntro: false,
+    autoPlayCountdownSeconds: 8,
+  });
+  expect(snapshotPlaybackPreferences()).toEqual({
+    hwdec: "vaapi",
+    subFontsDir: "/usr/share/fonts/anime",
+    autoPlayNext: true,
+    skipIntroEnabled: true,
+    autoSkipIntro: false,
+    autoPlayCountdownSeconds: 8,
+  });
+
+  const seg = { kind: "intro" as const, startSeconds: 50, endSeconds: 140, label: "跳过片头" };
+  playerSkipSegments.set([seg]);
+  playerDismissedSkipKey.set(null);
+  expect(activeVisibleSkipSegment(65)?.label).toBe("跳过片头");
+  dismissSkipSegment(seg);
+  expect(activeVisibleSkipSegment(65)).toBeNull();
+
+  playerSkipSegments.set([]);
+  playerDismissedSkipKey.set(null);
+  hydratePlaybackPreferences(null);
 });
 
 test("applyMpvTracks syncs selected audio/sub track ids and OSD hover/popover keeps OSD visible", () => {

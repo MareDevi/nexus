@@ -49,6 +49,138 @@ export interface ResolvedChapter {
   startSeconds: number;
 }
 
+export interface SkipSegment {
+  kind: "intro" | "outro";
+  startSeconds: number;
+  endSeconds: number;
+  label: string;
+}
+
+const INTRO_CHAPTER_RE = /(^|\b)(intro|opening|op\s*\d*)(\b|$)|片头|开场|オープニング/i;
+const OUTRO_CHAPTER_RE = /(^|\b)(outro|ending|ed\s*\d*|credits|end credits)(\b|$)|片尾|エンディング/i;
+
+export function extractSkipSegmentsFromChapters(
+  chapters: ResolvedChapter[],
+  durationSeconds: number,
+): SkipSegment[] {
+  if (chapters.length === 0) return [];
+  const sorted = [...chapters].sort((a, b) => a.startSeconds - b.startSeconds);
+  const segments: SkipSegment[] = [];
+
+  for (let i = 0; i < sorted.length; i++) {
+    const ch = sorted[i]!;
+    const nextStart = sorted[i + 1]?.startSeconds;
+    const isIntro = INTRO_CHAPTER_RE.test(ch.name);
+    const isOutro = !isIntro && OUTRO_CHAPTER_RE.test(ch.name);
+    if (!isIntro && !isOutro) continue;
+
+    const fallbackEnd = isIntro
+      ? Math.min(ch.startSeconds + 95, durationSeconds > 0 ? durationSeconds : ch.startSeconds + 95)
+      : durationSeconds > ch.startSeconds
+        ? durationSeconds
+        : ch.startSeconds + 95;
+    const endSeconds = nextStart && nextStart > ch.startSeconds ? nextStart : fallbackEnd;
+    const span = endSeconds - ch.startSeconds;
+    if (span >= 10 && span <= 360) {
+      segments.push({
+        kind: isIntro ? "intro" : "outro",
+        startSeconds: ch.startSeconds,
+        endSeconds,
+        label: isIntro ? "跳过片头" : "跳过片尾",
+      });
+    }
+  }
+  return segments;
+}
+
+export function findActiveSkipSegment(
+  segments: SkipSegment[],
+  positionSeconds: number,
+): SkipSegment | null {
+  for (const seg of segments) {
+    if (positionSeconds >= seg.startSeconds && positionSeconds < seg.endSeconds - 1) {
+      return seg;
+    }
+  }
+  return null;
+}
+
+/** Best-effort Intro Skipper plugin query; returns [] when server does not expose the endpoint. */
+export async function fetchIntroSkipperSegments(
+  session: EmbySessionAuth,
+  itemId: string,
+  fetcher: FetchLike = fetch,
+): Promise<SkipSegment[]> {
+  try {
+    const baseUrl = normalizeServerUrl(session.url);
+    const res = await fetcher(
+      `${baseUrl}/emby/Episode/${encodeURIComponent(itemId)}/IntroTimestamps`,
+      { method: "GET", headers: authHeaders(session) },
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      IntroStart?: number;
+      IntroEnd?: number;
+      Introduction?: { IntroStart?: number; IntroEnd?: number };
+      Credits?: { IntroStart?: number; IntroEnd?: number };
+    };
+
+    const segments: SkipSegment[] = [];
+    const introStart = data.Introduction?.IntroStart ?? data.IntroStart;
+    const introEnd = data.Introduction?.IntroEnd ?? data.IntroEnd;
+    if (
+      typeof introStart === "number" &&
+      typeof introEnd === "number" &&
+      introEnd - introStart >= 10
+    ) {
+      segments.push({
+        kind: "intro",
+        startSeconds: introStart,
+        endSeconds: introEnd,
+        label: "跳过片头",
+      });
+    }
+
+    const outroStart = data.Credits?.IntroStart;
+    const outroEnd = data.Credits?.IntroEnd;
+    if (
+      typeof outroStart === "number" &&
+      typeof outroEnd === "number" &&
+      outroEnd - outroStart >= 10
+    ) {
+      segments.push({
+        kind: "outro",
+        startSeconds: outroStart,
+        endSeconds: outroEnd,
+        label: "跳过片尾",
+      });
+    }
+    return segments;
+  } catch {
+    return [];
+  }
+}
+
+export function findNextEpisode(
+  episodes: EmbyMediaItem[],
+  currentItem: Pick<EmbyMediaItem, "Id">,
+): EmbyMediaItem | null {
+  if (episodes.length === 0) return null;
+  const sorted = [...episodes].sort((a, b) => {
+    const sa = a.ParentIndexNumber ?? 1;
+    const sb = b.ParentIndexNumber ?? 1;
+    if (sa !== sb) {
+      if (sa === 0) return 1;
+      if (sb === 0) return -1;
+      return sa - sb;
+    }
+    return (a.IndexNumber ?? 0) - (b.IndexNumber ?? 0);
+  });
+  const idx = sorted.findIndex((ep) => ep.Id === currentItem.Id);
+  if (idx < 0 || idx + 1 >= sorted.length) return null;
+  return sorted[idx + 1] ?? null;
+}
+
 export interface ResolvedPlaybackPlan {
   itemId: string;
   title: string;

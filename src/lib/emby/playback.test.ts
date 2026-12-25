@@ -5,7 +5,11 @@ import {
   buildDirectPlayUrl,
   buildExternalSubtitleUrl,
   createPlaybackReporter,
+  extractSkipSegmentsFromChapters,
+  fetchIntroSkipperSegments,
   fetchPlaybackInfo,
+  findActiveSkipSegment,
+  findNextEpisode,
   resolvePlaybackPlan,
   secondsToTicks,
   ticksToSeconds,
@@ -216,4 +220,65 @@ test("a late heartbeat cannot move the confirmed snapshot after a seek", async (
   position = 8;
   await reporter.stop();
   expect(confirmed).toBe(5);
+});
+
+test("extractSkipSegmentsFromChapters and findActiveSkipSegment detect OP/ED intervals", () => {
+  const chapters = [
+    { index: 0, name: "序幕", startSeconds: 0 },
+    { index: 1, name: "Opening", startSeconds: 60 },
+    { index: 2, name: "正片 A", startSeconds: 150 },
+    { index: 3, name: "片尾曲", startSeconds: 1320 },
+  ];
+  const segments = extractSkipSegmentsFromChapters(chapters, 1410);
+  expect(segments.length).toBe(2);
+  expect(segments[0]).toEqual({
+    kind: "intro",
+    startSeconds: 60,
+    endSeconds: 150,
+    label: "跳过片头",
+  });
+  expect(segments[1]).toEqual({
+    kind: "outro",
+    startSeconds: 1320,
+    endSeconds: 1410,
+    label: "跳过片尾",
+  });
+
+  expect(findActiveSkipSegment(segments, 30)).toBeNull();
+  expect(findActiveSkipSegment(segments, 75)?.kind).toBe("intro");
+  expect(findActiveSkipSegment(segments, 149.5)).toBeNull();
+  expect(findActiveSkipSegment(segments, 1340)?.kind).toBe("outro");
+});
+
+test("fetchIntroSkipperSegments parses plugin timestamps and degrades silently on 404", async () => {
+  const okSegs = await fetchIntroSkipperSegments(SESSION, "ep-1", async () => {
+    return new Response(
+      JSON.stringify({
+        Introduction: { IntroStart: 42, IntroEnd: 132 },
+        Credits: { IntroStart: 1300, IntroEnd: 1390 },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  });
+  expect(okSegs.length).toBe(2);
+  expect(okSegs[0]?.startSeconds).toBe(42);
+  expect(okSegs[1]?.endSeconds).toBe(1390);
+
+  const missing = await fetchIntroSkipperSegments(SESSION, "ep-1", async () => {
+    return new Response("not found", { status: 404 });
+  });
+  expect(missing).toEqual([]);
+});
+
+test("findNextEpisode orders seasons with specials last and advances across seasons", () => {
+  const episodes = [
+    { Id: "sp1", Name: "OVA", Type: "Episode", ParentIndexNumber: 0, IndexNumber: 1 },
+    { Id: "s2e1", Name: "新篇章", Type: "Episode", ParentIndexNumber: 2, IndexNumber: 1 },
+    { Id: "s1e2", Name: "第二集", Type: "Episode", ParentIndexNumber: 1, IndexNumber: 2 },
+    { Id: "s1e1", Name: "第一集", Type: "Episode", ParentIndexNumber: 1, IndexNumber: 1 },
+  ];
+  expect(findNextEpisode(episodes, { Id: "s1e1" })?.Id).toBe("s1e2");
+  expect(findNextEpisode(episodes, { Id: "s1e2" })?.Id).toBe("s2e1");
+  expect(findNextEpisode(episodes, { Id: "s2e1" })?.Id).toBe("sp1");
+  expect(findNextEpisode(episodes, { Id: "sp1" })).toBeNull();
 });

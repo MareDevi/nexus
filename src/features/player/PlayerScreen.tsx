@@ -18,8 +18,16 @@ import {
 } from "nsh-shadcn";
 import { MpvSurface } from "./MpvSurface";
 import {
+  playbackAutoSkipIntro,
+  playbackHwdec,
+  playbackSubFontsDir,
+} from "./preferences";
+import {
+  activeVisibleSkipSegment,
   applyMpvState,
   applyMpvTracks,
+  dismissNextEpisodeCountdown,
+  dismissSkipSegment,
   findActiveChapter,
   formatCacheSizeMb,
   formatPlaybackClock,
@@ -32,6 +40,8 @@ import {
   playerError,
   playerLoading,
   playerMuted,
+  playerNextCountdown,
+  playerNextEpisode,
   playerOsdVisible,
   playerPaused,
   playbackDiagnosticId,
@@ -44,11 +54,13 @@ import {
   playerStatsVisible,
   playerTracks,
   playerVolume,
+  playNextEpisodeNow,
   pokePlayerOsd,
   reportDiscretePlayerEvent,
   resolvePlayerShortcut,
   setActivePlayerPopover,
   setPointerInOsd,
+  skipSegmentKey,
   SPEED_PRESETS,
 } from "./store";
 
@@ -59,6 +71,7 @@ export interface PlayerScreenProps {
 export function PlayerScreen(props: PlayerScreenProps) {
   let surfaceRef: NativeComponentRef | null = null;
   let lastLoadedUrl: string | null = null;
+  let lastAutoSkippedKey: string | null = null;
 
   const isFullscreen = signal<boolean>(false);
   const scrubbingValue = signal<number | null>(null);
@@ -209,6 +222,14 @@ export function PlayerScreen(props: PlayerScreenProps) {
         playerStatsVisible.set(!playerStatsVisible());
         pokePlayerOsd();
         break;
+      case "skipActiveSegment": {
+        const seg = activeVisibleSkipSegment(playerPosition());
+        if (seg) {
+          handleSeekAbsolute(seg.endSeconds);
+          dismissSkipSegment(seg);
+        }
+        break;
+      }
       case "escape":
         if (playerActivePopover() !== null) {
           setActivePlayerPopover(null);
@@ -222,6 +243,17 @@ export function PlayerScreen(props: PlayerScreenProps) {
   }
 
   const displayPos = computed(() => scrubbingValue() ?? playerPosition());
+  const activeSkipSeg = computed(() => activeVisibleSkipSegment(displayPos()));
+
+  effect(() => {
+    const seg = activeSkipSeg();
+    if (!seg || seg.kind !== "intro" || !playbackAutoSkipIntro()) return;
+    const key = `${playerPlan()?.itemId ?? ""}:${skipSegmentKey(seg)}`;
+    if (lastAutoSkippedKey === key) return;
+    lastAutoSkippedKey = key;
+    handleSeekAbsolute(seg.endSeconds);
+  });
+
   const activeChapter = computed(() => {
     const plan = playerPlan();
     return plan ? findActiveChapter(plan.chapters, displayPos()) : null;
@@ -292,7 +324,8 @@ export function PlayerScreen(props: PlayerScreenProps) {
           surfaceRef = node;
           dispatchLoad();
         }}
-        hwdec="auto-safe"
+        hwdec={playbackHwdec()}
+        subFontsDir={playbackSubFontsDir()}
         style={{
           position: "absolute",
           top: 0,
@@ -474,6 +507,103 @@ export function PlayerScreen(props: PlayerScreenProps) {
               </Text>
             </View>
           ) : null}
+        </View>
+      ) : null}
+
+      {/* Non-blocking Skip Intro / Outro pill (bottom-right above OSD) */}
+      {activeSkipSeg() && playerNextCountdown() === null ? (
+        <View
+          onMouseEnter={() => setPointerInOsd(true)}
+          onMouseLeave={() => setPointerInOsd(false)}
+          style={{
+            position: "absolute",
+            right: 28,
+            bottom: playerOsdVisible() ? 128 : 32,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            paddingLeft: 12,
+            paddingRight: 8,
+            paddingTop: 6,
+            paddingBottom: 6,
+            borderRadius: 99,
+            backgroundColor: "rgba(18, 18, 20, 0.84)",
+            borderWidth: 1,
+            borderColor: "rgba(255, 255, 255, 0.16)",
+          }}
+        >
+          <Button
+            label={`${activeSkipSeg()!.label}（Enter）`}
+            size="sm"
+            variant="default"
+            onPress={() => {
+              const seg = activeSkipSeg();
+              if (!seg) return;
+              handleSeekAbsolute(seg.endSeconds);
+              dismissSkipSegment(seg);
+            }}
+          />
+          <Button
+            label="忽略"
+            size="sm"
+            variant="ghost"
+            onPress={() => {
+              const seg = activeSkipSeg();
+              if (seg) dismissSkipSegment(seg);
+            }}
+          />
+        </View>
+      ) : null}
+
+      {/* Non-blocking Next Episode Auto-Play Countdown Card */}
+      {playerNextCountdown() !== null && playerNextEpisode() !== null ? (
+        <View
+          onMouseEnter={() => setPointerInOsd(true)}
+          onMouseLeave={() => setPointerInOsd(false)}
+          style={{
+            position: "absolute",
+            right: 28,
+            bottom: playerOsdVisible() ? 128 : 32,
+            width: 312,
+            padding: 14,
+            borderRadius: 10,
+            backgroundColor: "rgba(18, 18, 20, 0.90)",
+            borderWidth: 1,
+            borderColor: "rgba(255, 255, 255, 0.16)",
+            gap: 10,
+          }}
+        >
+          <View style={{ gap: 3 }}>
+            <Text style={{ color: "rgba(244,244,245,0.68)", fontSize: 11.5 }}>
+              即将播放下一集 · {playerNextCountdown()} 秒
+            </Text>
+            <Text
+              class="line-clamp-1"
+              style={{ color: "#fafafa", fontSize: 14, fontWeight: "600" }}
+            >
+              {(() => {
+                const ep = playerNextEpisode()!;
+                const epTag = ep.IndexNumber
+                  ? `${ep.ParentIndexNumber ? `S${String(ep.ParentIndexNumber).padStart(2, "0")}` : ""}E${String(ep.IndexNumber).padStart(2, "0")}`
+                  : "";
+                return epTag ? `${epTag} · ${ep.Name}` : ep.Name;
+              })()}
+            </Text>
+          </View>
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Button
+              label="立即播放"
+              size="sm"
+              variant="default"
+              onPress={() => void playNextEpisodeNow()}
+            />
+            <Button
+              label="取消"
+              size="sm"
+              variant="ghost"
+              onPress={() => dismissNextEpisodeCountdown()}
+            />
+          </View>
         </View>
       ) : null}
 

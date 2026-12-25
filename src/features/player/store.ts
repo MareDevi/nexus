@@ -1,26 +1,51 @@
 import { nextSession, record } from "../../lib/diagnostics";
 import { signal } from "nsh";
 import { SecretStore } from "nexus-native";
-import type { EmbyMediaItem, EmbySessionAuth } from "../../lib/emby/media";
+import {
+  fetchSeriesEpisodes,
+  type EmbyMediaItem,
+  type EmbySessionAuth,
+} from "../../lib/emby/media";
 import {
   createPlaybackReporter,
+  extractSkipSegmentsFromChapters,
+  fetchIntroSkipperSegments,
   fetchPlaybackInfo,
+  findActiveSkipSegment,
+  findNextEpisode,
   PlaybackHttpError,
   resolvePlaybackPlan,
   type PlaybackReporter,
   type PlaybackSelection,
   type ResolvedChapter,
   type ResolvedPlaybackPlan,
+  type SkipSegment,
 } from "../../lib/emby/playback";
 import { activeServer, deviceIdSignal, deviceNameSignal } from "../../lib/emby/store";
+import {
+  syncPlaybackProgressToTrackers,
+  trackerAutoSyncThreshold,
+} from "../../lib/trackers/store";
+import { detailEpisodes } from "../media/store";
 import type { MpvStateEvent, MpvStatsEvent, MpvTrackItem } from "./MpvSurface";
+import {
+  playbackAutoPlayNext,
+  playbackCountdownSeconds,
+  playbackSkipIntroEnabled,
+} from "./preferences";
 
 export const SPEED_PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as const;
 
 export const playbackDiagnosticId = signal(0);
+export const playerCurrentItem = signal<EmbyMediaItem | null>(null);
 export const playerPlan = signal<ResolvedPlaybackPlan | null>(null);
 export const playerLoading = signal<boolean>(false);
 export const playerError = signal<string | null>(null);
+export const playerSkipSegments = signal<SkipSegment[]>([]);
+export const playerDismissedSkipKey = signal<string | null>(null);
+export const playerNextEpisode = signal<EmbyMediaItem | null>(null);
+export const playerNextCountdown = signal<number | null>(null);
+export const playerNextDismissed = signal<boolean>(false);
 
 export const playerPosition = signal<number>(0);
 export const playerDuration = signal<number>(0);
@@ -46,6 +71,67 @@ export const playerActivePopover = signal<"tracks" | "speed" | null>(null);
 
 let activeReporter: PlaybackReporter | null = null;
 let osdHideTimer: ReturnType<typeof setTimeout> | null = null;
+let nextEpisodeTimer: ReturnType<typeof setInterval> | null = null;
+let trackerSyncedForSession = false;
+
+export function skipSegmentKey(seg: SkipSegment): string {
+  return `${seg.kind}:${Math.round(seg.startSeconds)}-${Math.round(seg.endSeconds)}`;
+}
+
+export function activeVisibleSkipSegment(positionSeconds: number): SkipSegment | null {
+  if (!playbackSkipIntroEnabled()) return null;
+  const seg = findActiveSkipSegment(playerSkipSegments(), positionSeconds);
+  if (!seg) return null;
+  if (playerDismissedSkipKey() === skipSegmentKey(seg)) return null;
+  return seg;
+}
+
+export function dismissSkipSegment(seg: SkipSegment): void {
+  playerDismissedSkipKey.set(skipSegmentKey(seg));
+}
+
+export function clearNextEpisodeTimer(): void {
+  if (nextEpisodeTimer !== null) {
+    clearInterval(nextEpisodeTimer);
+    nextEpisodeTimer = null;
+  }
+}
+
+export function dismissNextEpisodeCountdown(): void {
+  clearNextEpisodeTimer();
+  playerNextCountdown.set(null);
+  playerNextDismissed.set(true);
+}
+
+export async function playNextEpisodeNow(): Promise<void> {
+  const next = playerNextEpisode();
+  clearNextEpisodeTimer();
+  playerNextCountdown.set(null);
+  if (!next) return;
+  await startPlaybackSession(next, { fromStart: true });
+}
+
+function startNextEpisodeCountdownIfNeeded(): void {
+  if (nextEpisodeTimer !== null || playerNextDismissed() || !playbackAutoPlayNext()) return;
+  if (!playerNextEpisode()) return;
+
+  const initial = playbackCountdownSeconds();
+  playerNextCountdown.set(initial);
+  nextEpisodeTimer = setInterval(() => {
+    const remaining = playerNextCountdown();
+    if (remaining === null) {
+      clearNextEpisodeTimer();
+      return;
+    }
+    if (remaining <= 1) {
+      clearNextEpisodeTimer();
+      playerNextCountdown.set(null);
+      void playNextEpisodeNow();
+    } else {
+      playerNextCountdown.set(remaining - 1);
+    }
+  }, 1000);
+}
 
 export function formatPlaybackClock(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return "00:00";
@@ -169,6 +255,27 @@ export function applyMpvState(ev: MpvStateEvent): void {
       pokePlayerOsd();
     }
   }
+
+  // Trigger third-party tracker auto-sync once playback crosses configured threshold (default >=85%)
+  const item = playerCurrentItem();
+  if (item && !trackerSyncedForSession && ev.duration > 0) {
+    const ratio = ev.position / ev.duration;
+    if (ratio >= trackerAutoSyncThreshold() / 100) {
+      trackerSyncedForSession = true;
+      void syncPlaybackProgressToTrackers(item, ratio);
+    }
+  }
+
+  // Auto-play next episode countdown when <= 15s remaining or eof-reached
+  const nearEnd = ev.eof || (ev.duration > 30 && ev.duration - ev.position <= 15);
+  if (nearEnd && !ev.paused) {
+    startNextEpisodeCountdownIfNeeded();
+  } else if (ev.duration > 30 && ev.duration - ev.position > 20 && !ev.eof) {
+    if (nextEpisodeTimer !== null) {
+      clearNextEpisodeTimer();
+      playerNextCountdown.set(null);
+    }
+  }
 }
 
 export function applyMpvTracks(tracks: MpvTrackItem[]): void {
@@ -207,12 +314,19 @@ export async function startPlaybackSession(
   }
 
   playerLoading.set(true);
+  playerCurrentItem.set(item);
   playerError.set(null);
   playerStats.set(null);
   playerStatsVisible.set(false);
   playerTracks.set([]);
   playerActivePopover.set(null);
   playerOsdVisible.set(true);
+  playerSkipSegments.set([]);
+  playerDismissedSkipKey.set(null);
+  playerNextEpisode.set(null);
+  playerNextCountdown.set(null);
+  playerNextDismissed.set(false);
+  trackerSyncedForSession = false;
 
   try {
     const startTicks = selection?.fromStart
@@ -231,6 +345,7 @@ export async function startPlaybackSession(
 
     const plan = resolvePlaybackPlan(session, item, playbackInfo, selection);
     playerPlan.set(plan);
+    playerSkipSegments.set(extractSkipSegmentsFromChapters(plan.chapters, plan.durationSeconds));
     playerPosition.set(plan.startSeconds);
     playerDuration.set(plan.durationSeconds);
     playerPaused.set(false);
@@ -238,6 +353,33 @@ export async function startPlaybackSession(
     playerBuffering.set(true);
     playerSelectedAudioId.set(plan.initialAudioMpvId);
     playerSelectedSubId.set(plan.initialSubtitleMpvId);
+
+    // Best-effort Intro Skipper plugin segments (merges with chapter heuristics)
+    if (item.Type === "Episode") {
+      void fetchIntroSkipperSegments(session, item.Id).then((remoteSegs) => {
+        if (generation !== playbackGeneration || remoteSegs.length === 0) return;
+        playerSkipSegments.set(remoteSegs);
+      });
+
+      // Resolve next episode for auto-play countdown
+      if (item.SeriesId) {
+        const cachedEps = detailEpisodes();
+        const immediateNext =
+          cachedEps.length > 0 && cachedEps[0]?.SeriesId === item.SeriesId
+            ? findNextEpisode(cachedEps, item)
+            : null;
+        if (immediateNext) {
+          playerNextEpisode.set(immediateNext);
+        } else {
+          void fetchSeriesEpisodes(session, item.SeriesId)
+            .then((eps) => {
+              if (generation !== playbackGeneration) return;
+              playerNextEpisode.set(findNextEpisode(eps, item));
+            })
+            .catch(() => undefined);
+        }
+      }
+    }
 
     const reporter = createPlaybackReporter(
       session,
@@ -282,6 +424,7 @@ export function stopPlaybackSession(): Promise<void> {
 
 async function clearPlaybackSession(generation: number): Promise<void> {
   clearOsdHideTimer();
+  clearNextEpisodeTimer();
   const reporter = activeReporter;
   activeReporter = null;
   if (reporter) {
@@ -289,11 +432,18 @@ async function clearPlaybackSession(generation: number): Promise<void> {
   }
   if (generation !== playbackGeneration) return;
   playerLoading.set(false);
+  playerCurrentItem.set(null);
   playerPlan.set(null);
   playerError.set(null);
   playerBuffering.set(false);
   playerActivePopover.set(null);
   playerPointerInOsd.set(false);
+  playerSkipSegments.set([]);
+  playerDismissedSkipKey.set(null);
+  playerNextEpisode.set(null);
+  playerNextCountdown.set(null);
+  playerNextDismissed.set(false);
+  trackerSyncedForSession = false;
 }
 
 export type PlayerShortcutAction =
@@ -303,6 +453,7 @@ export type PlayerShortcutAction =
   | { type: "toggleMute" }
   | { type: "toggleFullscreen" }
   | { type: "toggleStats" }
+  | { type: "skipActiveSegment" }
   | { type: "escape" };
 
 export function resolvePlayerShortcut(key: string): PlayerShortcutAction | null {
@@ -329,6 +480,8 @@ export function resolvePlayerShortcut(key: string): PlayerShortcutAction | null 
     case "i":
     case "I":
       return { type: "toggleStats" };
+    case "Enter":
+      return { type: "skipActiveSegment" };
     case "Escape":
       return { type: "escape" };
     default:

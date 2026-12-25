@@ -43,3 +43,19 @@ test("diagnostics opens session, previews a local report and switches streams", 
   await app.press("返回");
   expect(app.texts()).toContain("外观与配色主题");
 });
+
+test("settings exposes playback/subtitle config and third-party tracker sync sections", async () => {
+  const app = await open("./App.tsx", { width: 1280, height: 800 });
+  await app.press(app.texts().includes("选择服务器") ? "设置" : "应用设置");
+
+  await app.press("播放与字幕");
+  expect(app.texts()).toContain("硬件视频解码");
+  expect(app.texts()).toContain("剧集自动连播");
+  expect(app.texts()).toContain("自定义高级配置（mpv.conf）");
+
+  await app.press("追踪平台同步");
+  expect(app.texts()).toContain("播放达标时自动同步进度");
+  expect(app.texts()).toContain("Bangumi");
+  expect(app.texts()).toContain("AniList");
+  expect(app.texts()).toContain("MyAnimeList");
+});
