@@ -17,6 +17,7 @@ pub const MPV_FORMAT_DOUBLE: c_int = 5;
 
 pub const MPV_EVENT_NONE: c_int = 0;
 pub const MPV_EVENT_SHUTDOWN: c_int = 1;
+pub const MPV_EVENT_LOG_MESSAGE: c_int = 2;
 pub const MPV_EVENT_START_FILE: c_int = 6;
 pub const MPV_EVENT_END_FILE: c_int = 7;
 pub const MPV_EVENT_FILE_LOADED: c_int = 8;
@@ -48,6 +49,14 @@ pub struct mpv_event_property {
     pub name: *const c_char,
     pub format: c_int,
     pub data: *mut c_void,
+}
+
+#[repr(C)]
+pub struct mpv_event_log_message {
+    pub prefix: *const c_char,
+    pub level: *const c_char,
+    pub text: *const c_char,
+    pub log_level: c_int,
 }
 
 #[repr(C)]
@@ -118,6 +127,7 @@ unsafe extern "C" {
     ) -> c_int;
     pub fn mpv_wait_event(ctx: *mut mpv_handle, timeout: c_double) -> *mut mpv_event;
     pub fn mpv_wakeup(ctx: *mut mpv_handle);
+    pub fn mpv_request_log_messages(ctx: *mut mpv_handle, min_level: *const c_char) -> c_int;
 
     pub fn mpv_render_context_create(
         res: *mut *mut mpv_render_context,
@@ -290,6 +300,16 @@ pub unsafe fn run_command(handle: *mut mpv_handle, args: &[&str]) -> Result<(), 
         ))
     } else {
         Ok(())
+    }
+}
+
+/// Safe helper for `mpv_request_log_messages`.
+#[cfg(target_os = "linux")]
+pub unsafe fn request_log_messages(handle: *mut mpv_handle, min_level: &str) {
+    if let Ok(c_lvl) = CString::new(min_level) {
+        unsafe {
+            mpv_request_log_messages(handle, c_lvl.as_ptr());
+        }
     }
 }
 

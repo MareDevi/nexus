@@ -18,13 +18,13 @@ use nsh_platform_linux::{ComponentContext, NativeComponent};
 use serde_json::{Value as JsonValue, json};
 
 use crate::mpv_ffi::{
-    self, GlProcResolver, MPV_EVENT_END_FILE, MPV_EVENT_FILE_LOADED, MPV_EVENT_NONE,
-    MPV_EVENT_PROPERTY_CHANGE, MPV_EVENT_SHUTDOWN, MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG,
-    MPV_FORMAT_INT64, MPV_FORMAT_NONE, MPV_FORMAT_STRING, MPV_RENDER_PARAM_API_TYPE,
-    MPV_RENDER_PARAM_FLIP_Y, MPV_RENDER_PARAM_INVALID, MPV_RENDER_PARAM_OPENGL_FBO,
-    MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, MPV_RENDER_UPDATE_FRAME, mpv_event_end_file,
-    mpv_event_property, mpv_handle, mpv_opengl_fbo, mpv_opengl_init_params, mpv_render_context,
-    mpv_render_param,
+    self, GlProcResolver, MPV_EVENT_END_FILE, MPV_EVENT_FILE_LOADED, MPV_EVENT_LOG_MESSAGE,
+    MPV_EVENT_NONE, MPV_EVENT_PROPERTY_CHANGE, MPV_EVENT_SHUTDOWN, MPV_FORMAT_DOUBLE,
+    MPV_FORMAT_FLAG, MPV_FORMAT_INT64, MPV_FORMAT_NONE, MPV_FORMAT_STRING,
+    MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_PARAM_FLIP_Y, MPV_RENDER_PARAM_INVALID,
+    MPV_RENDER_PARAM_OPENGL_FBO, MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, MPV_RENDER_UPDATE_FRAME,
+    mpv_event_end_file, mpv_event_log_message, mpv_event_property, mpv_handle, mpv_opengl_fbo,
+    mpv_opengl_init_params, mpv_render_context, mpv_render_param,
 };
 
 #[derive(Clone, Debug)]
@@ -118,6 +118,9 @@ impl MpvGlSurface {
         gl_area.set_auto_render(false);
         gl_area.set_has_depth_buffer(false);
         gl_area.set_has_stencil_buffer(false);
+        // Prefer full Desktop OpenGL (4.3+ core for compute shaders like ArtCNN)
+        // over GTK4's default GLES on Wayland.
+        gl_area.set_allowed_apis(gtk::gdk::GLAPI::GL);
 
         let inner = Rc::new(RefCell::new(SurfaceInner {
             ctx,
@@ -568,6 +571,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
 
     // Observe core playback and diagnostic properties
     unsafe {
+        mpv_ffi::request_log_messages(handle, "warn");
         mpv_ffi::observe_property(handle, 1, "time-pos", MPV_FORMAT_DOUBLE);
         mpv_ffi::observe_property(handle, 2, "duration", MPV_FORMAT_DOUBLE);
         mpv_ffi::observe_property(handle, 3, "pause", MPV_FORMAT_FLAG);
@@ -793,6 +797,38 @@ fn run_mpv_event_loop(
         match ev.event_id {
             MPV_EVENT_SHUTDOWN => break,
             MPV_EVENT_NONE => {}
+            MPV_EVENT_LOG_MESSAGE if !ev.data.is_null() => {
+                let msg = unsafe { &*(ev.data as *const mpv_event_log_message) };
+                let prefix = if msg.prefix.is_null() {
+                    "".to_owned()
+                } else {
+                    unsafe { CStr::from_ptr(msg.prefix) }.to_string_lossy().into_owned()
+                };
+                let level = if msg.level.is_null() {
+                    "".to_owned()
+                } else {
+                    unsafe { CStr::from_ptr(msg.level) }.to_string_lossy().into_owned()
+                };
+                let text = if msg.text.is_null() {
+                    "".to_owned()
+                } else {
+                    unsafe { CStr::from_ptr(msg.text) }
+                        .to_string_lossy()
+                        .trim()
+                        .to_owned()
+                };
+                if !text.is_empty() && (prefix.contains("vo") || prefix.contains("gl") || level == "error") {
+                    ctx.emit(
+                        "debug",
+                        json!({
+                            "kind": "mpv-log",
+                            "prefix": prefix,
+                            "level": level,
+                            "text": text,
+                        }),
+                    );
+                }
+            }
             mpv_ffi::MPV_EVENT_START_FILE if !ev.data.is_null() => {
                 // mpv_event_start_file contains a single int64 playlist_entry_id.
                 let id = unsafe { *ev.data.cast::<i64>() };
