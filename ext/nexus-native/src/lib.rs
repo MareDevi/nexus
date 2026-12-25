@@ -6,9 +6,15 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::net::UdpSocket;
+use std::future::Future;
+use std::io::{Read, Write};
+use std::net::{TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use nsh_core::prelude::*;
@@ -21,7 +27,8 @@ fn native(registry: &mut Registry) {
         .module::<ConfigStore>()
         .module::<CacheStore>()
         .module::<SecretStore>()
-        .module::<LanDiscovery>();
+        .module::<LanDiscovery>()
+        .module::<OAuthCallback>();
 }
 
 /// Local diagnostics. All file operations run on the diagnostics thread.
@@ -211,6 +218,37 @@ impl ConfigStore {
     pub fn list_custom_themes() -> Vec<String> {
         read_theme_files_in_dir(&resolve_config_dir().join("themes"))
     }
+
+    /// Returns the path to the custom MPV configuration file (`~/.config/nexus/mpv.conf`).
+    pub fn mpv_conf_path() -> String {
+        resolve_config_dir().join("mpv.conf").to_string_lossy().into_owned()
+    }
+
+    /// Reads `~/.config/nexus/mpv.conf`, or returns `""` when not present.
+    pub fn read_mpv_conf() -> String {
+        read_mpv_conf_in_dir(&resolve_config_dir()).unwrap_or_default()
+    }
+
+    /// Atomically writes `~/.config/nexus/mpv.conf`.
+    pub fn write_mpv_conf(content: String) -> bool {
+        write_mpv_conf_in_dir(&resolve_config_dir(), &content)
+    }
+}
+
+fn read_mpv_conf_in_dir(dir: &Path) -> Option<String> {
+    fs::read_to_string(dir.join("mpv.conf")).ok()
+}
+
+fn write_mpv_conf_in_dir(dir: &Path, content: &str) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let target = dir.join("mpv.conf");
+    let tmp = dir.join("mpv.conf.tmp");
+    if fs::write(&tmp, content.as_bytes()).is_err() {
+        return false;
+    }
+    fs::rename(&tmp, &target).is_ok()
 }
 
 fn read_theme_files_in_dir(dir: &Path) -> Vec<String> {
@@ -402,6 +440,242 @@ fn dedup_discovery_packets(packets: &[String]) -> String {
     format!("[{}]", valid_objects.join(","))
 }
 
+/// Localhost OAuth2 callback listener and system browser launcher for third-party trackers.
+#[module]
+pub struct OAuthCallback;
+
+#[module]
+impl OAuthCallback {
+    /// Opens an `http://` or `https://` URL in the user's default Linux browser via `xdg-open`.
+    pub fn open_browser(url: String) -> bool {
+        let trimmed = url.trim();
+        if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+            return false;
+        }
+        Command::new("xdg-open")
+            .arg(trimmed)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+
+    /// Listens on `127.0.0.1:<port>` for a single OAuth2 redirect callback and returns a JSON result.
+    pub async fn await_callback(port: u16, expected_state: String, timeout_secs: u32) -> String {
+        let clamped_timeout = u64::from(timeout_secs.clamp(5, 300));
+        run_on_thread(move || {
+            accept_oauth_callback_sync(port, &expected_state, Duration::from_secs(clamped_timeout))
+        })
+        .await
+    }
+}
+
+struct ThreadFutureState<T> {
+    result: Option<T>,
+    waker: Option<Waker>,
+}
+
+struct ThreadFuture<T> {
+    state: Arc<Mutex<ThreadFutureState<T>>>,
+}
+
+impl<T> Future for ThreadFuture<T> {
+    type Output = T;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(val) = guard.result.take() {
+            Poll::Ready(val)
+        } else {
+            guard.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+fn run_on_thread<T, F>(f: F) -> ThreadFuture<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let state = Arc::new(Mutex::new(ThreadFutureState {
+        result: None,
+        waker: None,
+    }));
+    let worker_state = Arc::clone(&state);
+    thread::spawn(move || {
+        let value = f();
+        let mut guard = worker_state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.result = Some(value);
+        if let Some(waker) = guard.waker.take() {
+            waker.wake();
+        }
+    });
+    ThreadFuture { state }
+}
+
+fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn oauth_error_json(msg: &str) -> String {
+    format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(msg))
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn parse_oauth_query_from_request(request: &str, expected_state: &str) -> Result<(String, String), String> {
+    let first_line = request.lines().next().unwrap_or("");
+    let target = first_line.split_whitespace().nth(1).unwrap_or("");
+    let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
+
+    let mut code = None;
+    let mut state = String::new();
+    let mut error = None;
+    let mut error_desc = None;
+
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let val = percent_decode(v);
+        match k {
+            "code" => code = Some(val),
+            "state" => state = val,
+            "error" => error = Some(val),
+            "error_description" => error_desc = Some(val),
+            _ => {}
+        }
+    }
+
+    if let Some(err) = error {
+        let detail = error_desc.unwrap_or(err);
+        return Err(format!("授权被拒绝：{detail}"));
+    }
+
+    if !expected_state.is_empty() && state != expected_state {
+        return Err("授权状态校验失败，请重试".to_owned());
+    }
+
+    match code.filter(|c| !c.trim().is_empty()) {
+        Some(c) => Ok((c, state)),
+        None => Err("回调缺少授权码".to_owned()),
+    }
+}
+
+fn accept_oauth_callback_sync(port: u16, expected_state: &str, timeout: Duration) -> String {
+    let listener = match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(l) => l,
+        Err(err) => return oauth_error_json(&format!("无法监听本地回调端口 {port}: {err}")),
+    };
+    accept_oauth_on_listener(&listener, expected_state, timeout)
+}
+
+fn accept_oauth_on_listener(
+    listener: &TcpListener,
+    expected_state: &str,
+    timeout: Duration,
+) -> String {
+    let _ = listener.set_nonblocking(true);
+    let deadline = Instant::now() + timeout;
+
+    while Instant::now() < deadline {
+        match listener.accept() {
+            Ok((mut stream, _addr)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let parsed = parse_oauth_query_from_request(&req, expected_state);
+
+                let (status_line, body) = match &parsed {
+                    Ok(_) => (
+                        "HTTP/1.1 200 OK",
+                        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Nexus 授权成功</title></head><body style=\"font-family:system-ui,sans-serif;background:#09090b;color:#f4f4f5;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h2>授权已完成</h2><p style=\"color:#a1a1aa\">你可以关闭此标签页并返回 Nexus。</p></div></body></html>",
+                    ),
+                    Err(msg) => (
+                        "HTTP/1.1 400 Bad Request",
+                        if msg.is_empty() {
+                            "<!doctype html><html><head><meta charset=\"utf-8\"><title>Nexus 授权失败</title></head><body><h2>授权失败</h2></body></html>"
+                        } else {
+                            "<!doctype html><html><head><meta charset=\"utf-8\"><title>Nexus 授权失败</title></head><body style=\"font-family:system-ui,sans-serif;background:#09090b;color:#f4f4f5;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h2>授权未完成</h2><p style=\"color:#a1a1aa\">请返回 Nexus 重试。</p></div></body></html>"
+                        },
+                    ),
+                };
+
+                let response = format!(
+                    "{status_line}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+
+                return match parsed {
+                    Ok((code, state)) => format!(
+                        r#"{{"ok":true,"code":"{}","state":"{}"}}"#,
+                        json_escape(&code),
+                        json_escape(&state)
+                    ),
+                    Err(msg) => oauth_error_json(&msg),
+                };
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(40));
+            }
+            Err(err) => return oauth_error_json(&format!("监听回调失败: {err}")),
+        }
+    }
+
+    oauth_error_json("等待浏览器授权超时，请重试")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,5 +724,63 @@ mod tests {
         assert_eq!(read_cache_in_dir(&temp_dir, "missing"), None);
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn mpv_conf_round_trips_atomically() {
+        let temp_dir = std::env::temp_dir().join(format!("nexus-mpv-conf-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+
+        assert_eq!(read_mpv_conf_in_dir(&temp_dir), None);
+        assert!(write_mpv_conf_in_dir(&temp_dir, "profile=high-quality\nsub-scale=1.1\n"));
+        assert_eq!(
+            read_mpv_conf_in_dir(&temp_dir).as_deref(),
+            Some("profile=high-quality\nsub-scale=1.1\n")
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn oauth_query_parser_validates_state_and_errors() {
+        let ok = parse_oauth_query_from_request(
+            "GET /callback?code=abc%2B123&state=st-9 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "st-9",
+        );
+        assert_eq!(ok, Ok(("abc+123".to_owned(), "st-9".to_owned())));
+
+        let mismatch = parse_oauth_query_from_request(
+            "GET /callback?code=abc&state=wrong HTTP/1.1\r\n\r\n",
+            "st-9",
+        );
+        assert!(mismatch.is_err());
+
+        let denied = parse_oauth_query_from_request(
+            "GET /callback?error=access_denied&error_description=user+cancelled HTTP/1.1\r\n\r\n",
+            "st-9",
+        );
+        assert!(denied.unwrap_err().contains("user cancelled"));
+    }
+
+    #[test]
+    fn oauth_callback_listener_accepts_loopback_redirect() {
+        use std::net::TcpStream;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        let client = thread::spawn(move || {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+            let req = "GET /callback?code=tok_xyz&state=state_42 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            let _ = stream.read_to_string(&mut resp);
+            resp
+        });
+
+        let result = accept_oauth_on_listener(&listener, "state_42", Duration::from_secs(3));
+        let http_resp = client.join().unwrap();
+
+        assert!(http_resp.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(result, r#"{"ok":true,"code":"tok_xyz","state":"state_42"}"#);
     }
 }
