@@ -10,10 +10,11 @@ mod xdg;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::os::fd::{IntoRawFd, OwnedFd};
-use std::os::unix::net::UnixStream;
+use std::os::fd::OwnedFd;
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
 use wl_proxy::baseline::Baseline;
@@ -33,7 +34,7 @@ use wl_proxy::protocols::wayland::wl_registry::{WlRegistry, WlRegistryHandler};
 use wl_proxy::protocols::wayland::wl_subcompositor::WlSubcompositor;
 use wl_proxy::protocols::wayland::wl_surface::WlSurface;
 use wl_proxy::protocols::xdg_shell::xdg_wm_base::XdgWmBase;
-use wl_proxy::state::{Destructor, State};
+use wl_proxy::state::State;
 
 use self::dmabuf::{BufferInfo, DmabufHandler};
 use self::drm::DrmHandler;
@@ -98,34 +99,64 @@ pub struct SurfaceUpdate {
     pub frame_callbacks: Option<FrameCallbacks>,
 }
 
-/// Handle to a live per-player `wl-proxy` session.
+static REAL_WAYLAND_DISPLAY: OnceLock<String> = OnceLock::new();
+static PROXY_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn real_wayland_display() -> Option<String> {
+    if let Some(cached) = REAL_WAYLAND_DISPLAY.get() {
+        return Some(cached.clone());
+    }
+    let val = std::env::var("WAYLAND_DISPLAY").ok()?;
+    let trimmed = val.trim();
+    if trimmed.is_empty() || trimmed.starts_with("nexus-mpv-") {
+        return None;
+    }
+    let owned = trimmed.to_owned();
+    let _ = REAL_WAYLAND_DISPLAY.set(owned.clone());
+    Some(owned)
+}
+
+/// Handle to a live per-player `wl-proxy` Unix socket server.
 pub struct WlProxySession {
     pub frame_rx: flume::Receiver<SurfaceUpdate>,
     pub viewport_tx: flume::Sender<(i32, i32, f64)>,
     event_tx: flume::Sender<ProxyEvent>,
-    client_fd: Option<OwnedFd>,
+    socket_name: String,
+    socket_path: PathBuf,
+    upstream: String,
+    armed: bool,
 }
 
 impl WlProxySession {
-    /// Spawns a new `wl-proxy` thread connected to the current `WAYLAND_DISPLAY`.
+    /// Spawns a new `wl-proxy` listener bound at `$XDG_RUNTIME_DIR/nexus-mpv-<pid>-<seq>.sock`,
+    /// forwarding to the real `WAYLAND_DISPLAY`. Supports multiple Wayland connections from mpv/EGL.
     pub fn spawn(allowed_formats: HashSet<(u32, u64)>) -> Option<Self> {
-        let upstream = std::env::var("WAYLAND_DISPLAY").ok()?;
-        if upstream.trim().is_empty() {
+        let upstream = real_wayland_display()?;
+        let runtime_dir = std::env::var("XDG_RUNTIME_DIR").ok()?;
+        if runtime_dir.trim().is_empty() {
             return None;
         }
-        let (client, server) = UnixStream::pair().ok()?;
+        let seq = PROXY_SEQ.fetch_add(1, Ordering::Relaxed);
+        let socket_name = format!("nexus-mpv-{}-{seq}.sock", std::process::id());
+        let socket_path = PathBuf::from(&runtime_dir).join(&socket_name);
+        let _ = std::fs::remove_file(&socket_path);
+
+        let std_listener = std::os::unix::net::UnixListener::bind(&socket_path).ok()?;
+        let _ = std_listener.set_nonblocking(true);
+
         let (frame_tx, frame_rx) = flume::unbounded::<SurfaceUpdate>();
         let (viewport_tx, viewport_rx) = flume::unbounded::<(i32, i32, f64)>();
         let (event_tx, event_rx) = flume::unbounded::<ProxyEvent>();
         let worker_event_tx = event_tx.clone();
         let allowed = Arc::new(allowed_formats);
+        let upstream_clone = upstream.clone();
 
         thread::Builder::new()
             .name("nexus-wl-proxy".to_owned())
             .spawn(move || {
-                serve_client(
-                    server.into(),
-                    upstream,
+                serve_listener(
+                    std_listener,
+                    upstream_clone,
                     allowed,
                     frame_tx,
                     viewport_rx,
@@ -139,27 +170,34 @@ impl WlProxySession {
             frame_rx,
             viewport_tx,
             event_tx,
-            client_fd: Some(client.into()),
+            socket_name,
+            socket_path,
+            upstream,
+            armed: false,
         })
     }
 
-    /// Arms `WAYLAND_SOCKET` for the upcoming `mpv` Wayland connection.
-    /// `libwayland-client` consumes and closes the fd when `mpv` connects.
-    pub fn arm_wayland_socket(&mut self) -> bool {
-        let Some(fd) = self.client_fd.take() else {
-            return false;
-        };
-        let raw_fd = fd.into_raw_fd();
-        // SAFETY: `WAYLAND_SOCKET` is set on the GTK main thread right before mpv initializes
-        // its Wayland connection, matching libwayland-client's documented contract.
+    /// Points `WAYLAND_DISPLAY` at this proxy socket so all `mpv` / `EGL` Wayland connections
+    /// route through `wl-proxy` instead of opening an external compositor window.
+    pub fn arm_wayland_display(&mut self) -> bool {
+        // SAFETY: Called on the GTK main thread; GTK already connected to the real display at startup.
         unsafe {
-            std::env::set_var("WAYLAND_SOCKET", raw_fd.to_string());
+            std::env::remove_var("WAYLAND_SOCKET");
+            std::env::set_var("WAYLAND_DISPLAY", &self.socket_name);
         }
+        self.armed = true;
         true
     }
 
-    pub fn shutdown(&self) {
+    pub fn shutdown(&mut self) {
+        if self.armed {
+            self.armed = false;
+            unsafe {
+                std::env::set_var("WAYLAND_DISPLAY", &self.upstream);
+            }
+        }
         let _ = self.event_tx.send(ProxyEvent::Shutdown);
+        let _ = std::fs::remove_file(&self.socket_path);
     }
 }
 
@@ -308,9 +346,7 @@ impl WlRegistryHandler for RegistryHandler {
     }
 }
 
-struct ClientHandlerImpl {
-    _destructor: Destructor,
-}
+struct ClientHandlerImpl;
 
 impl ClientHandler for ClientHandlerImpl {
     fn disconnected(self: Box<Self>) {}
@@ -355,25 +391,52 @@ fn handle_viewport_update(shared: &Rc<RefCell<SharedState>>, width: i32, height:
     state.update_fractional_scales(scale_120);
 }
 
-async fn run_client(
+async fn run_listener(
+    listener: tokio::net::UnixListener,
     state: Rc<State>,
     shared: Rc<RefCell<SharedState>>,
     event_rx: flume::Receiver<ProxyEvent>,
     viewport_rx: flume::Receiver<(i32, i32, f64)>,
 ) {
-    let Ok(poll_fd) = tokio::io::unix::AsyncFd::new(Rc::clone(state.poll_fd())) else {
-        return;
+    let poll_fd = match tokio::io::unix::AsyncFd::new(Rc::clone(state.poll_fd())) {
+        Ok(fd) => fd,
+        Err(e) => {
+            eprintln!("[nexus-wl-proxy] AsyncFd failed: {e}");
+            return;
+        }
     };
 
     while state.is_not_destroyed() {
-        if state.dispatch_available().is_err() || state.before_poll().is_err() {
+        if let Err(e) = state.dispatch_available() {
+            eprintln!("[nexus-wl-proxy] dispatch_available failed: {e}");
+            return;
+        }
+        if let Err(e) = state.before_poll() {
+            eprintln!("[nexus-wl-proxy] before_poll failed: {e}");
             return;
         }
 
         tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _addr)) => {
+                    if let Ok(std_stream) = stream.into_std() {
+                        let fd: OwnedFd = std_stream.into();
+                        if let Ok(client) = state.add_client(&Rc::new(fd)) {
+                            client.set_handler(ClientHandlerImpl);
+                            client.display().set_handler(DisplayHandler {
+                                state: Rc::clone(&shared),
+                            });
+                        }
+                    }
+                }
+                Err(_) => return,
+            },
             result = poll_fd.readable() => match result {
                 Ok(mut guard) => guard.clear_ready(),
-                Err(_) => return,
+                Err(e) => {
+                    eprintln!("[nexus-wl-proxy] poll_fd readable failed: {e}");
+                    return;
+                }
             },
             event = event_rx.recv_async() => match event {
                 Ok(event) => {
@@ -396,8 +459,8 @@ async fn run_client(
     }
 }
 
-fn serve_client(
-    socket: OwnedFd,
+fn serve_listener(
+    std_listener: std::os::unix::net::UnixListener,
     upstream: String,
     allowed_formats: Arc<HashSet<(u32, u64)>>,
     frame_tx: flume::Sender<SurfaceUpdate>,
@@ -405,18 +468,16 @@ fn serve_client(
     event_tx: flume::Sender<ProxyEvent>,
     event_rx: flume::Receiver<ProxyEvent>,
 ) {
-    let Ok(state) = State::builder(Baseline::ALL_OF_THEM)
+    let state = match State::builder(Baseline::ALL_OF_THEM)
         .with_server_display_name(&upstream)
         .build()
-    else {
-        return;
+    {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[nexus-wl-proxy] State::builder failed: {e}");
+            return;
+        }
     };
-    let Ok(client) = state.add_client(&Rc::new(socket)) else {
-        return;
-    };
-    client.set_handler(ClientHandlerImpl {
-        _destructor: state.create_destructor(),
-    });
 
     let shared = Rc::new(RefCell::new(SharedState {
         buffer_info: HashMap::new(),
@@ -431,9 +492,6 @@ fn serve_client(
         surfaces: Vec::new(),
         current_scale: Mutex::new(1.0),
     }));
-    client.display().set_handler(DisplayHandler {
-        state: Rc::clone(&shared),
-    });
 
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
         .enable_io()
@@ -441,5 +499,51 @@ fn serve_client(
     else {
         return;
     };
-    runtime.block_on(run_client(state, shared, event_rx, viewport_rx));
+    runtime.block_on(async move {
+        let Ok(listener) = tokio::net::UnixListener::from_std(std_listener) else {
+            return;
+        };
+        run_listener(listener, state, shared, event_rx, viewport_rx).await;
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mpv_ffi;
+    use std::time::Duration;
+
+    #[test]
+    fn wl_proxy_accepts_mpv_gpu_next_without_opening_external_window() {
+        if std::env::var("WAYLAND_DISPLAY").is_err() {
+            return;
+        }
+        let mut allowed = HashSet::new();
+        allowed.insert((0x34325241, 0)); // AR24 linear
+        allowed.insert((0x34325258, 0)); // XR24 linear
+        let mut proxy = WlProxySession::spawn(allowed).expect("spawn wl-proxy");
+        assert!(proxy.arm_wayland_display());
+        let _ = proxy.viewport_tx.send((640, 360, 1.0));
+
+        mpv_ffi::ensure_c_numeric_locale();
+        let handle = unsafe { mpv_ffi::mpv_create() };
+        assert!(!handle.is_null());
+        unsafe {
+            let _ = mpv_ffi::set_option_str(handle, "vo", "gpu-next");
+            let _ = mpv_ffi::set_option_str(handle, "gpu-context", "wayland");
+            let _ = mpv_ffi::set_option_str(handle, "gpu-api", "opengl");
+            let _ = mpv_ffi::set_option_str(handle, "ao", "null");
+            let _ = mpv_ffi::set_option_str(handle, "force-window", "immediate");
+            let _ = mpv_ffi::set_option_str(handle, "idle", "yes");
+            let rc = mpv_ffi::mpv_initialize(handle);
+            assert!(rc >= 0, "mpv_initialize failed: {}", mpv_ffi::error_message(rc));
+        }
+
+        let got_update = proxy.frame_rx.recv_timeout(Duration::from_secs(3));
+        eprintln!("[test] got_update from wl-proxy: {}", got_update.is_ok());
+
+        unsafe { mpv_ffi::mpv_terminate_destroy(handle) };
+        proxy.shutdown();
+        assert!(got_update.is_ok(), "expected at least one Wayland surface update from mpv via wl-proxy");
+    }
 }

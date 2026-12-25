@@ -550,7 +550,7 @@ fn init_wayland_mpv_on_realize(
     };
 
     container.set_viewport_sender(Some(proxy.viewport_tx.clone()));
-    proxy.arm_wayland_socket();
+    proxy.arm_wayland_display();
 
     mpv_ffi::ensure_c_numeric_locale();
     let handle = unsafe { mpv_ffi::mpv_create() };
@@ -598,6 +598,7 @@ fn init_wayland_mpv_on_realize(
             }
         }
         let _ = mpv_ffi::set_option_str(handle, "osc", "no");
+        let _ = mpv_ffi::set_option_str(handle, "load-scripts", "no");
         let _ = mpv_ffi::set_option_str(
             handle,
             "osd-level",
