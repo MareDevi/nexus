@@ -416,6 +416,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     }
 
     let custom_conf = mpv_ffi::resolve_mpv_conf_in_dir(&mpv_config_dir);
+    let mut has_input_conf = false;
 
     unsafe {
         let _ = mpv_ffi::set_option_str(handle, "hwdec", &hwdec);
@@ -430,18 +431,14 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         let _ = mpv_ffi::set_option_str(handle, "demuxer-max-back-bytes", "50MiB");
 
         // When user selected a custom MPV config directory (e.g. ~/.config/mpv),
-        // set `config-dir` so `~~/` paths (shaders/scripts/fonts) resolve there,
-        // load `<dir>/mpv.conf` and `<dir>/input.conf` if present, then re-enforce
-        // embedded GtkGLArea invariants.
-        let mut has_input_conf = false;
+        // enable `config=yes` and set `config-dir` so libmpv loads `mpv.conf`,
+        // `input.conf`, `script-opts/`, and resolves `~~/` shader/font paths there.
         if let Some(paths) = custom_conf
             && paths.dir.is_dir()
         {
             let dir_str = paths.dir.to_string_lossy();
+            let _ = mpv_ffi::set_option_str(handle, "config", "yes");
             let _ = mpv_ffi::set_option_str(handle, "config-dir", &dir_str);
-            if paths.mpv_conf.is_file() {
-                let _ = mpv_ffi::load_config_file(handle, &paths.mpv_conf);
-            }
             if paths.input_conf.is_file() {
                 let input_str = paths.input_conf.to_string_lossy();
                 let _ = mpv_ffi::set_option_str(handle, "input-conf", &input_str);
@@ -464,6 +461,18 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         record(Event::new("mpv.error", pending_load.as_ref().map_or(0, |req| req.diagnostic_id)));
         ctx.emit("error", json!({ "message": format!("播放器初始化失败: {msg}") }));
         return;
+    }
+
+    // Re-enforce embedded GtkGLArea invariants after `mpv_initialize()` in case
+    // `config=yes` loaded a user `mpv.conf` containing `vo=gpu-next` or `osc=yes`.
+    unsafe {
+        let _ = mpv_ffi::set_property_str(handle, "vo", "libmpv");
+        let _ = mpv_ffi::set_property_str(handle, "osc", "no");
+        let _ = mpv_ffi::set_property_str(
+            handle,
+            "osd-level",
+            if has_input_conf { "1" } else { "0" },
+        );
     }
 
     let resolver = Box::new(GlProcResolver::new());

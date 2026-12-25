@@ -71,9 +71,14 @@ export interface PlayerScreenProps {
 }
 
 export function PlayerScreen(props: PlayerScreenProps) {
+  let rootRef: { focus: () => void } | null = null;
   let surfaceRef: NativeComponentRef | null = null;
   let lastLoadedUrl: string | null = null;
   let lastAutoSkippedKey: string | null = null;
+
+  function focusPlayerRoot() {
+    rootRef?.focus();
+  }
 
   const isFullscreen = signal<boolean>(false);
   const scrubbingValue = signal<number | null>(null);
@@ -321,7 +326,14 @@ export function PlayerScreen(props: PlayerScreenProps) {
 
   return (
     <View
+      ref={(node) => {
+        rootRef = node as { focus: () => void } | null;
+        if (rootRef) {
+          setTimeout(() => rootRef?.focus(), 0);
+        }
+      }}
       focusable
+      captureKeys="all"
       onKeyDown={handleKeyDown}
       onMouseMove={() => pokePlayerOsd()}
       style={{
@@ -358,7 +370,10 @@ export function PlayerScreen(props: PlayerScreenProps) {
 
       {/* Clickable center stage for play/pause toggle */}
       <View
-        onPress={() => handleTogglePause()}
+        onPress={() => {
+          focusPlayerRoot();
+          handleTogglePause();
+        }}
         style={{
           position: "absolute",
           top: 76,

@@ -447,4 +447,61 @@ mod tests {
         let ver = client_api_version_string();
         assert!(ver.starts_with("2."), "unexpected libmpv version: {ver}");
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn libmpv_loads_input_conf_and_executes_keypress_while_keeping_vo_libmpv() {
+        use std::fs;
+
+        let temp_dir = std::env::temp_dir().join(format!("nexus-mpv-input-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+        // mpv.conf intentionally sets vo=gpu-next to ensure our vo=libmpv wins
+        fs::write(temp_dir.join("mpv.conf"), "vo=gpu-next\nvolume=77\n").unwrap();
+        fs::write(
+            temp_dir.join("input.conf"),
+            "CTRL+1 no-osd set volume 63\n",
+        )
+        .unwrap();
+
+        ensure_c_numeric_locale();
+        let handle = unsafe { mpv_create() };
+        assert!(!handle.is_null());
+
+        let dir_str = temp_dir.to_string_lossy().into_owned();
+        let input_str = temp_dir.join("input.conf").to_string_lossy().into_owned();
+        unsafe {
+            let _ = set_option_str(handle, "config", "yes");
+            let _ = set_option_str(handle, "config-dir", &dir_str);
+            let _ = set_option_str(handle, "input-conf", &input_str);
+            let _ = set_option_str(handle, "vo", "libmpv");
+            let _ = set_option_str(handle, "ao", "null");
+            let _ = set_option_str(handle, "osc", "no");
+            let _ = set_option_str(handle, "input-default-bindings", "no");
+            let _ = set_option_str(handle, "input-vo-keyboard", "no");
+            let rc = mpv_initialize(handle);
+            assert!(rc >= 0, "mpv_initialize failed: {}", error_message(rc));
+            let _ = set_property_str(handle, "vo", "libmpv");
+            let _ = set_property_str(handle, "osc", "no");
+            let _ = set_property_str(handle, "osd-level", "1");
+
+            assert_eq!(get_property_str(handle, "vo").as_deref(), Some("libmpv"));
+            // volume=77 from mpv.conf should be applied
+            let vol_before = get_property_str(handle, "volume").unwrap_or_default();
+            assert!(vol_before.starts_with("77"), "expected volume 77 from mpv.conf, got {vol_before}");
+
+            // keypress Ctrl+1 should execute CTRL+1 binding from input.conf
+            run_command(handle, &["keypress", "Ctrl+1"]).expect("keypress failed");
+            // Pump event queue briefly so mpv processes the queued input command
+            for _ in 0..5 {
+                let _ = mpv_wait_event(handle, 0.02);
+            }
+            let vol_after = get_property_str(handle, "volume").unwrap_or_default();
+            assert!(vol_after.starts_with("63"), "expected volume 63 after Ctrl+1, got {vol_after}");
+
+            mpv_terminate_destroy(handle);
+        }
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
 }
