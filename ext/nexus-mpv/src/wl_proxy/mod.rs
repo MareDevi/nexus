@@ -488,6 +488,9 @@ fn serve_listener(
         }
     };
 
+    // Break client-handler cycles and close sockets on every listener exit.
+    // Otherwise mpv's VO can stay blocked in a Wayland roundtrip on teardown.
+    let _destroy = state.create_destructor();
     let shared = Rc::new(RefCell::new(SharedState {
         buffer_info: HashMap::new(),
         allowed_formats,
@@ -551,8 +554,8 @@ mod tests {
         let got_update = proxy.frame_rx.recv_timeout(Duration::from_secs(3));
         eprintln!("[test] got_update from wl-proxy: {}", got_update.is_ok());
 
-        unsafe { mpv_ffi::mpv_terminate_destroy(handle) };
         proxy.shutdown();
+        unsafe { mpv_ffi::mpv_terminate_destroy(handle) };
         assert!(got_update.is_ok(), "expected at least one Wayland surface update from mpv via wl-proxy");
     }
 }
