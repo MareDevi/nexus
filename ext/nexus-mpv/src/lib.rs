@@ -6,6 +6,10 @@
 
 mod gl_surface;
 mod mpv_ffi;
+#[cfg(target_os = "linux")]
+mod wl_proxy;
+#[cfg(target_os = "linux")]
+mod wl_surface;
 
 use nsh_core::prelude::*;
 
@@ -25,7 +29,7 @@ impl MpvInfo {
         mpv_ffi::client_api_version_string()
     }
 
-    /// Returns whether the native Linux `GtkGLArea` surface is compiled in.
+    /// Returns whether the native Linux video surface is compiled in.
     pub fn is_supported() -> bool {
         cfg!(target_os = "linux")
     }
@@ -37,6 +41,12 @@ fn register_linux_components(components: &nsh_platform_linux::Components) {
 
     components.register(
         "nexus/mpv-surface",
-        Rc::new(|ctx| Box::new(gl_surface::MpvGlSurface::new(ctx))),
+        Rc::new(|ctx| {
+            if wl_surface::is_wayland_dmabuf_supported() {
+                Box::new(wl_surface::MpvWaylandSurface::new(ctx))
+            } else {
+                Box::new(gl_surface::MpvGlSurface::new(ctx))
+            }
+        }),
     );
 }

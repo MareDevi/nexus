@@ -40,6 +40,7 @@ export interface MpvStatsEvent {
 
 export interface MpvReadyEvent {
   apiVersion: string;
+  backend?: string;
   configDir?: string;
   hasInputConf?: boolean;
   vo?: string;

@@ -28,26 +28,26 @@ use crate::mpv_ffi::{
 };
 
 #[derive(Clone, Debug)]
-struct LoadRequest {
-    diagnostic_id: u32,
-    url: String,
-    headers: Vec<(String, String)>,
-    start_seconds: Option<f64>,
-    audio_track: Option<i64>,
-    subtitle_track: Option<String>,
-    external_subtitles: Vec<ExternalSubtitle>,
-    paused: bool,
+pub(crate) struct LoadRequest {
+    pub diagnostic_id: u32,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub start_seconds: Option<f64>,
+    pub audio_track: Option<i64>,
+    pub subtitle_track: Option<String>,
+    pub external_subtitles: Vec<ExternalSubtitle>,
+    pub paused: bool,
 }
 
 #[derive(Clone, Debug)]
-struct ExternalSubtitle {
-    url: String,
-    title: Option<String>,
-    lang: Option<String>,
-    select: bool,
+pub(crate) struct ExternalSubtitle {
+    pub url: String,
+    pub title: Option<String>,
+    pub lang: Option<String>,
+    pub select: bool,
 }
 
-struct HandlePtr(*mut mpv_handle);
+pub(crate) struct HandlePtr(pub *mut mpv_handle);
 unsafe impl Send for HandlePtr {}
 unsafe impl Sync for HandlePtr {}
 
@@ -90,10 +90,10 @@ struct MpvLiveState {
 }
 
 #[derive(Clone, Debug)]
-struct PostLoadSelection {
-    audio_track: Option<i64>,
-    subtitle_track: Option<String>,
-    external_subtitles: Vec<ExternalSubtitle>,
+pub(crate) struct PostLoadSelection {
+    pub audio_track: Option<i64>,
+    pub subtitle_track: Option<String>,
+    pub external_subtitles: Vec<ExternalSubtitle>,
 }
 
 struct SurfaceInner {
@@ -341,7 +341,7 @@ fn with_live_handle<F: FnOnce(*mut mpv_handle)>(inner: &Rc<RefCell<SurfaceInner>
     }
 }
 
-fn parse_load_request(args: &JsonValue) -> Option<LoadRequest> {
+pub(crate) fn parse_load_request(args: &JsonValue) -> Option<LoadRequest> {
     let url = args.get("url")?.as_str()?.trim().to_owned();
     if url.is_empty() {
         return None;
@@ -394,7 +394,7 @@ fn parse_load_request(args: &JsonValue) -> Option<LoadRequest> {
     })
 }
 
-fn fallback_mpv_config_dir_from_nexus_config() -> String {
+pub(crate) fn fallback_mpv_config_dir_from_nexus_config() -> String {
     let base = std::env::var("XDG_CONFIG_HOME")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -635,8 +635,13 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     );
 }
 
-fn apply_load_request(live: &MpvLiveState, req: &LoadRequest, ctx: &ComponentContext) {
-    let handle = live.handle.0;
+pub(crate) fn apply_load_request_raw(
+    handle: *mut mpv_handle,
+    pending_after_load: &Arc<Mutex<Option<PostLoadSelection>>>,
+    sessions: &Arc<Mutex<HashMap<i64, u32>>>,
+    req: &LoadRequest,
+    ctx: &ComponentContext,
+) {
     let header_str = mpv_ffi::format_mpv_http_headers(&req.headers);
     if !header_str.is_empty() {
         let _ = unsafe { mpv_ffi::set_property_str(handle, "http-header-fields", &header_str) };
@@ -655,7 +660,7 @@ fn apply_load_request(live: &MpvLiveState, req: &LoadRequest, ctx: &ComponentCon
         mpv_ffi::set_property_str(handle, "pause", if req.paused { "yes" } else { "no" })
     };
 
-    if let Ok(mut slot) = live.pending_after_load.lock() {
+    if let Ok(mut slot) = pending_after_load.lock() {
         *slot = Some(PostLoadSelection {
             audio_track: req.audio_track,
             subtitle_track: req.subtitle_track.clone(),
@@ -665,16 +670,27 @@ fn apply_load_request(live: &MpvLiveState, req: &LoadRequest, ctx: &ComponentCon
 
     // START_FILE can arrive before the command returns. Associate the playlist
     // entry while the consumer waits, so a late END_FILE keeps the old id.
-    let mut sessions = live.sessions.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sessions_guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
     record(Event::new("mpv.load", req.diagnostic_id));
     if let Err(err) = unsafe { mpv_ffi::run_command(handle, &["loadfile", &req.url, "replace"]) } {
         record(Event::new("mpv.error", req.diagnostic_id));
-        drop(sessions);
+        drop(sessions_guard);
         ctx.emit("error", json!({ "message": err }));
     } else if let Some(id) = unsafe { mpv_ffi::get_property_str(handle, "playlist/0/id") }
-        .and_then(|id| id.parse::<i64>().ok()) {
-        sessions.insert(id, req.diagnostic_id);
+        .and_then(|id| id.parse::<i64>().ok())
+    {
+        sessions_guard.insert(id, req.diagnostic_id);
     }
+}
+
+fn apply_load_request(live: &MpvLiveState, req: &LoadRequest, ctx: &ComponentContext) {
+    apply_load_request_raw(
+        live.handle.0,
+        &live.pending_after_load,
+        &live.sessions,
+        req,
+        ctx,
+    );
 }
 
 fn render_mpv_frame(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
@@ -762,7 +778,7 @@ struct PlaybackSnapshot {
     speed: f64,
 }
 
-fn run_mpv_event_loop(
+pub(crate) fn run_mpv_event_loop(
     handle: Arc<HandlePtr>,
     alive: Arc<AtomicBool>,
     ctx: ComponentContext,
