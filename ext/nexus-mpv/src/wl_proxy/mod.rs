@@ -189,13 +189,17 @@ impl WlProxySession {
         true
     }
 
-    pub fn shutdown(&mut self) {
+    pub fn restore_wayland_display(&mut self) {
         if self.armed {
             self.armed = false;
             unsafe {
                 std::env::set_var("WAYLAND_DISPLAY", &self.upstream);
             }
         }
+    }
+
+    pub fn shutdown(&mut self) {
+        self.restore_wayland_display();
         let _ = self.event_tx.send(ProxyEvent::Shutdown);
         let _ = std::fs::remove_file(&self.socket_path);
     }

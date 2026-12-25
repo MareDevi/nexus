@@ -163,7 +163,10 @@ impl DmabufPaintable {
 
     pub fn clear(&self) {
         self.imp().texture.take();
-        self.imp().frame_callbacks.take();
+        let time_ms = (glib::monotonic_time() / 1_000) as u32;
+        for cb in self.imp().frame_callbacks.take() {
+            cb.done(time_ms);
+        }
         self.invalidate_contents();
     }
 }
@@ -732,6 +735,8 @@ fn teardown_wayland_mpv(
         let mut guard = inner.borrow_mut();
         (guard.live.take(), guard.paintable.clone())
     };
+    // Complete pending Wayland frame callbacks and drop DMABUF texture immediately
+    // so mpv's VO cannot stall waiting on GTK's main thread.
     paintable.clear();
 
     let Some(mut live) = live else {
@@ -739,14 +744,23 @@ fn teardown_wayland_mpv(
     };
 
     live.alive.store(false, Ordering::SeqCst);
-    unsafe {
-        mpv_ffi::mpv_wakeup(live.handle.0);
-    }
-    if let Some(join) = live.event_thread.take() {
-        let _ = join.join();
-    }
-    unsafe {
-        mpv_ffi::mpv_terminate_destroy(live.handle.0);
-    }
-    live.proxy.shutdown();
+    // Restore original WAYLAND_DISPLAY on the main thread before spawning background cleanup.
+    live.proxy.restore_wayland_display();
+
+    let _ = thread::Builder::new()
+        .name("nexus-mpv-teardown".to_owned())
+        .spawn(move || {
+            unsafe {
+                mpv_ffi::mpv_wakeup(live.handle.0);
+            }
+            if let Some(join) = live.event_thread.take() {
+                let _ = join.join();
+            }
+            // Shut down the Wayland proxy right before terminating mpv so any blocked
+            // Wayland roundtrip in vo=gpu-next unblocks immediately.
+            live.proxy.shutdown();
+            unsafe {
+                mpv_ffi::mpv_terminate_destroy(live.handle.0);
+            }
+        });
 }
