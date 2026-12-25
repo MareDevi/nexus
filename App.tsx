@@ -90,7 +90,10 @@ function App() {
   }
 
   return (
-    <View class="flex-1 bg-background text-foreground" style={{ flex: 1 }}>
+    <View
+      class={screen() === "player" ? "flex-1 text-foreground" : "flex-1 bg-background text-foreground"}
+      style={{ flex: 1 }}
+    >
       <Toaster />
 
       <CommandSearch

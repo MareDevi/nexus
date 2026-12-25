@@ -348,7 +348,6 @@ export function PlayerScreen(props: PlayerScreenProps) {
       style={{
         flex: 1,
         position: "relative",
-        backgroundColor: "#080809",
         overflow: "hidden",
       }}
     >

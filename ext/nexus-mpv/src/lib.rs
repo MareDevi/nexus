@@ -5,6 +5,8 @@
 //! - Linux GTK 4 native component `"nexus/mpv-surface"` (`gtk4::GLArea` + `libmpv` OpenGL Render API)
 
 mod gl_surface;
+#[cfg(target_os = "linux")]
+mod hdr_plane;
 mod mpv_ffi;
 #[cfg(target_os = "linux")]
 mod wl_proxy;

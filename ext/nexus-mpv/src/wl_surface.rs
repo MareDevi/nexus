@@ -3,7 +3,8 @@
 //!
 //! Inspired by Tsukimi / Mutsumi: mpv renders natively with `vo=gpu-next` into
 //! DMABUF frames intercepted by `wl-proxy`, which are presented zero-copy inside
-//! a GTK 4 `Picture` wrapped in `GraphicsOffload`.
+//! a GTK 4 `Picture` wrapped in `GraphicsOffload`. PQ frames can instead go
+//! directly to a color-managed Wayland subsurface underneath the controls.
 
 #![cfg(target_os = "linux")]
 
@@ -26,6 +27,7 @@ use crate::gl_surface::{
     HandlePtr, LoadRequest, PostLoadSelection, apply_load_request_raw,
     fallback_mpv_config_dir_from_nexus_config, parse_load_request, run_mpv_event_loop,
 };
+use crate::hdr_plane::HdrPlane;
 use crate::mpv_ffi::{
     self, MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64, MPV_FORMAT_NONE, MPV_FORMAT_STRING,
     mpv_handle,
@@ -68,6 +70,9 @@ mod paintable_imp {
     #[derive(Default)]
     pub struct DmabufPaintable {
         pub texture: RefCell<Option<gdk::Texture>>,
+        pub(super) hdr: RefCell<Option<HdrPlane>>,
+        pub hdr_unavailable: Cell<bool>,
+        pub video_size: Cell<(i32, i32)>,
         pub frame_callbacks: RefCell<Vec<FrameCallbacks>>,
     }
 
@@ -80,6 +85,7 @@ mod paintable_imp {
 
     impl ObjectImpl for DmabufPaintable {
         fn dispose(&self) {
+            self.hdr.take();
             self.texture.take();
             self.frame_callbacks.take();
         }
@@ -87,11 +93,11 @@ mod paintable_imp {
 
     impl PaintableImpl for DmabufPaintable {
         fn intrinsic_width(&self) -> i32 {
-            self.texture.borrow().as_ref().map_or(0, |t| t.width())
+            self.video_size.get().0
         }
 
         fn intrinsic_height(&self) -> i32 {
-            self.texture.borrow().as_ref().map_or(0, |t| t.height())
+            self.video_size.get().1
         }
 
         fn snapshot(&self, snapshot: &gdk::Snapshot, width: f64, height: f64) {
@@ -119,7 +125,7 @@ impl DmabufPaintable {
         glib::Object::builder().build()
     }
 
-    pub fn apply_update(&self, update: SurfaceUpdate) {
+    pub fn apply_update(&self, widget: &NexusVideoContainer, update: SurfaceUpdate) {
         let SurfaceUpdate {
             content,
             frame_callbacks,
@@ -127,7 +133,34 @@ impl DmabufPaintable {
 
         match content {
             SurfaceContentUpdate::Frame(frame) => {
-                if let Some(display) = gdk::Display::default() {
+                let size = (frame.width as i32, frame.height as i32);
+                if self.imp().video_size.replace(size) != size {
+                    self.invalidate_size();
+                }
+                if !frame.rec2100_pq {
+                    self.imp().hdr.take();
+                } else if self
+                    .imp()
+                    .hdr
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|plane| !plane.supports(&frame))
+                {
+                    self.imp().hdr_unavailable.set(true);
+                    self.imp().hdr.take();
+                } else if !self.imp().hdr_unavailable.get()
+                    && self.imp().hdr.borrow().is_none()
+                    && widget.is_realized()
+                {
+                    let plane = HdrPlane::new(widget.upcast_ref(), &frame);
+                    self.imp().hdr_unavailable.set(plane.is_none());
+                    self.imp().hdr.replace(plane);
+                }
+                if let Some(plane) = self.imp().hdr.borrow_mut().as_mut() {
+                    self.imp().texture.take();
+                    plane.resize(widget.upcast_ref());
+                    plane.present(frame);
+                } else if let Some(display) = gdk::Display::default() {
                     let mut builder = gdk::DmabufTextureBuilder::new()
                         .set_display(&display)
                         .set_width(frame.width)
@@ -153,9 +186,7 @@ impl DmabufPaintable {
                     }
                 }
             }
-            SurfaceContentUpdate::Clear => {
-                self.imp().texture.take();
-            }
+            SurfaceContentUpdate::Clear => self.clear(),
             SurfaceContentUpdate::Unchanged => {}
         }
 
@@ -166,6 +197,9 @@ impl DmabufPaintable {
     }
 
     pub fn clear(&self) {
+        self.imp().hdr.take();
+        self.imp().hdr_unavailable.set(false);
+        self.imp().video_size.set((0, 0));
         self.imp().texture.take();
         let time_ms = (glib::monotonic_time() / 1_000) as u32;
         for cb in self.imp().frame_callbacks.take() {
@@ -182,6 +216,7 @@ mod container_imp {
     pub struct NexusVideoContainer {
         pub child: RefCell<Option<gtk::Widget>>,
         pub viewport_tx: RefCell<Option<flume::Sender<(i32, i32, f64)>>>,
+        pub paintable: glib::WeakRef<DmabufPaintable>,
         pub last_viewport: Cell<(i32, i32, f64)>,
     }
 
@@ -216,6 +251,11 @@ mod container_imp {
             // BinLayout allocates the child directly, bypassing size_allocate.
             let obj = self.obj();
             self.emit_viewport(obj.width(), obj.height());
+            if let Some(paintable) = self.paintable.upgrade()
+                && let Some(plane) = paintable.imp().hdr.borrow_mut().as_mut()
+            {
+                plane.resize(obj.upcast_ref());
+            }
             self.parent_snapshot(snapshot);
         }
 
@@ -308,6 +348,7 @@ impl MpvWaylandSurface {
         offload.set_vexpand(true);
 
         let container = NexusVideoContainer::new(&offload);
+        container.imp().paintable.set(Some(&paintable));
         let inner = Rc::new(RefCell::new(WaylandSurfaceInner {
             ctx,
             paintable,
@@ -537,7 +578,7 @@ fn init_wayland_mpv_on_realize(
     container: &NexusVideoContainer,
     inner: &Rc<RefCell<WaylandSurfaceInner>>,
 ) {
-    let (hwdec, sub_fonts_dir, mpv_config_dir, ctx, pending_load, paintable) = {
+    let (hwdec, sub_fonts_dir, mpv_config_dir, ctx, pending_load) = {
         let mut guard = inner.borrow_mut();
         if guard.live.is_some() {
             return;
@@ -548,7 +589,6 @@ fn init_wayland_mpv_on_realize(
             guard.mpv_config_dir.clone(),
             guard.ctx.clone(),
             guard.pending_load.take(),
-            guard.paintable.clone(),
         )
     };
 
@@ -660,19 +700,16 @@ fn init_wayland_mpv_on_realize(
     let alive = Arc::new(AtomicBool::new(true));
     let frame_rx = proxy.frame_rx.clone();
     let frame_alive = Arc::clone(&alive);
-    let paintable_weak = paintable.downgrade();
+    let widget_weak = container.downgrade();
     glib::spawn_future_local(async move {
-        while frame_alive.load(Ordering::Relaxed) {
-            match frame_rx.recv_async().await {
-                Ok(update) => {
-                    if let Some(p) = paintable_weak.upgrade() {
-                        p.apply_update(update);
-                    } else {
-                        break;
-                    }
-                }
-                Err(_) => break,
+        while let Ok(update) = frame_rx.recv_async().await {
+            // A queued frame must not recreate a subsurface after unrealize.
+            if !frame_alive.load(Ordering::Relaxed) {
+                break;
             }
+            let Some(widget) = widget_weak.upgrade() else { break };
+            let Some(paintable) = widget.imp().paintable.upgrade() else { break };
+            paintable.apply_update(&widget, update);
         }
     });
 
