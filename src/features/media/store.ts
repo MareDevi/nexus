@@ -25,6 +25,10 @@ import {
   type LibrarySortKey,
 } from "../../lib/emby/media";
 import type { EmbyLibraryView } from "../../lib/emby/types";
+import {
+  loadDetailTrackerStatuses,
+  syncPlaybackProgressToTrackers,
+} from "../../lib/trackers/store";
 import { LruSwrCache, parseJsonSafe } from "./cache";
 
 export interface LibraryShelf {
@@ -390,6 +394,7 @@ export async function loadMediaDetail(itemId: string, force = false): Promise<vo
       detailEpisodes.set(episodes);
       detailSimilar.set(similar);
       detailCache.set(cacheKey, { item, episodes, similar });
+      void loadDetailTrackerStatuses(item);
     });
   } catch (err) {
     if (!hasFullCache) {
@@ -470,6 +475,9 @@ export async function toggleDetailPlayed(): Promise<void> {
       detailCache.set(cacheKey, { ...existing.data, item: updated });
     }
     toast(nextPlayed ? "已标记为看过" : "已标记为未看");
+    if (nextPlayed) {
+      void syncPlaybackProgressToTrackers(current, 1, { force: true });
+    }
   } catch (err) {
     detailItem.set({
       ...current,

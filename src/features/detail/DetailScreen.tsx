@@ -1,5 +1,14 @@
 import { Image, Scroll, Text, View, signal } from "nsh";
-import { Button, Select, Separator, Skeleton } from "nsh-shadcn";
+import {
+  Button,
+  Input,
+  Popover,
+  PopoverContent,
+  Select,
+  Separator,
+  Skeleton,
+  toast,
+} from "nsh-shadcn";
 import { HorizontalShelf } from "../../components/media/HorizontalShelf";
 import { PosterTile } from "../../components/media/PosterTile";
 import {
@@ -11,6 +20,27 @@ import {
   type EmbyMediaItem,
 } from "../../lib/emby/media";
 import { activeServer } from "../../lib/emby/store";
+import {
+  getTrackerAdapter,
+  pickProviderId,
+  TRACKER_ORDER,
+  TRACKER_STATUS_LABELS,
+  TRACKER_STATUS_OPTIONS,
+  type TrackerId,
+  type TrackerSearchCandidate,
+  type TrackerWatchStatus,
+} from "../../lib/trackers/index";
+import {
+  bindTrackerRemoteId,
+  detailTrackerEntries,
+  detailTrackerLoading,
+  loadDetailTrackerStatuses,
+  searchTrackerForItem,
+  trackerAuthStatus,
+  trackerBindings,
+  trackerBindingKey,
+  updateDetailTrackerStatus,
+} from "../../lib/trackers/store";
 import {
   detailEpisodes,
   detailItem,
@@ -39,6 +69,28 @@ export function DetailScreen(props: DetailScreenProps) {
   const selectedSubIdx = signal<string | null>(null);
   const selectedSeason = signal<number | null>(null);
   const selectedEpisodeId = signal<string | null>(null);
+  const editingTrackerId = signal<TrackerId | null>(null);
+  const bindingTrackerId = signal<TrackerId | null>(null);
+  const bindSearchQuery = signal<string>("");
+  const bindSearchResults = signal<TrackerSearchCandidate[]>([]);
+  const bindSearching = signal<boolean>(false);
+
+  async function handleTrackerSearch(trackerId: TrackerId) {
+    const q = bindSearchQuery().trim();
+    if (!q) return;
+    bindSearching.set(true);
+    try {
+      const results = await searchTrackerForItem(trackerId, q);
+      bindSearchResults.set(results);
+      if (results.length === 0) {
+        toast("未找到匹配条目，可尝试更换原名或译名");
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "检索条目失败");
+    } finally {
+      bindSearching.set(false);
+    }
+  }
 
   const srv = activeServer();
   const serverUrl = srv?.url ?? "";
@@ -705,28 +757,203 @@ export function DetailScreen(props: DetailScreenProps) {
 
                     <Separator />
 
-                    <View style={{ gap: 10 }}>
-                      <Text class="text-muted-foreground font-semibold" style={{ fontSize: 12 }}>
-                        追踪平台同步
-                      </Text>
-                      <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-                        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                          Bangumi
+                    <View style={{ gap: 12 }}>
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                        }}
+                      >
+                        <Text class="text-muted-foreground font-semibold" style={{ fontSize: 12 }}>
+                          追踪平台同步
                         </Text>
-                        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                          {item.ProviderIds?.Bangumi ? `#${item.ProviderIds.Bangumi}` : "待绑定"}
-                        </Text>
+                        {detailTrackerLoading() ? (
+                          <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+                            同步中…
+                          </Text>
+                        ) : null}
                       </View>
-                      <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-                        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                          AniList / MAL
-                        </Text>
-                        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                          {item.ProviderIds?.AniList || item.ProviderIds?.MyAnimeList
-                            ? "已关联"
-                            : "待绑定"}
-                        </Text>
-                      </View>
+
+                      {TRACKER_ORDER.map((id) => {
+                        const adapter = getTrackerAdapter(id);
+                        const connected = trackerAuthStatus()[id];
+                        const entry = detailTrackerEntries()[id];
+                        const bKey = trackerBindingKey(item);
+                        const boundId =
+                          entry?.remoteId ??
+                          trackerBindings()[bKey]?.[id] ??
+                          (id === "bangumi"
+                            ? pickProviderId(item, ["Bangumi", "BangumiId"])
+                            : id === "anilist"
+                              ? pickProviderId(item, ["AniList", "AniListId"])
+                              : pickProviderId(item, ["MyAnimeList", "Mal"]));
+
+                        const summaryText = entry
+                          ? [
+                              TRACKER_STATUS_LABELS[entry.status],
+                              entry.totalEpisodes
+                                ? `${entry.progress}/${entry.totalEpisodes} 集`
+                                : entry.progress > 0
+                                  ? `第 ${entry.progress} 集`
+                                  : "",
+                              entry.score > 0 ? `★ ${entry.score}` : "",
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")
+                          : boundId
+                            ? `#${boundId}`
+                            : connected
+                              ? "待匹配"
+                              : "未授权";
+
+                        return (
+                          <View style={{ gap: 6 }}>
+                            <View
+                              style={{
+                                flexDirection: "row",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 8,
+                              }}
+                            >
+                              <Text class="text-foreground font-medium" style={{ fontSize: 12.5 }}>
+                                {adapter.displayName}
+                              </Text>
+                              <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                                {summaryText}
+                              </Text>
+                            </View>
+
+                            {connected ? (
+                              <View style={{ flexDirection: "row", gap: 6 }}>
+                                <Popover
+                                  open={editingTrackerId() === id}
+                                  onOpenChange={(e) => editingTrackerId.set(e.open ? id : null)}
+                                  side="left"
+                                  align="start"
+                                  sideOffset={8}
+                                  trigger={
+                                    <Button
+                                      label="状态与评分"
+                                      size="sm"
+                                      variant="ghost"
+                                    />
+                                  }
+                                >
+                                  <PopoverContent style={{ width: 248, padding: 12, gap: 10 }}>
+                                    <Text class="text-foreground font-semibold" style={{ fontSize: 12.5 }}>
+                                      {adapter.displayName} · 观看状态
+                                    </Text>
+                                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                                      {TRACKER_STATUS_OPTIONS.map((opt) => (
+                                        <Button
+                                          label={opt.label}
+                                          size="sm"
+                                          variant={entry?.status === opt.value ? "default" : "outline"}
+                                          onPress={() => {
+                                            editingTrackerId.set(null);
+                                            void updateDetailTrackerStatus(item, id, {
+                                              status: opt.value as TrackerWatchStatus,
+                                            });
+                                          }}
+                                        />
+                                      ))}
+                                    </View>
+                                    <Separator />
+                                    <Text class="text-muted-foreground font-medium" style={{ fontSize: 11.5 }}>
+                                      评分（1–10）
+                                    </Text>
+                                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+                                      {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((score) => (
+                                        <Button
+                                          label={String(score)}
+                                          size="sm"
+                                          variant={
+                                            entry && Math.round(entry.score) === score
+                                              ? "default"
+                                              : "ghost"
+                                          }
+                                          onPress={() => {
+                                            editingTrackerId.set(null);
+                                            void updateDetailTrackerStatus(item, id, { score });
+                                          }}
+                                        />
+                                      ))}
+                                    </View>
+                                  </PopoverContent>
+                                </Popover>
+
+                                <Popover
+                                  open={bindingTrackerId() === id}
+                                  onOpenChange={(e) => {
+                                    bindingTrackerId.set(e.open ? id : null);
+                                    if (e.open) {
+                                      bindSearchQuery.set(item.OriginalTitle || item.Name);
+                                      bindSearchResults.set([]);
+                                    }
+                                  }}
+                                  side="left"
+                                  align="start"
+                                  sideOffset={8}
+                                  trigger={
+                                    <Button
+                                      label={boundId ? "重绑" : "绑定"}
+                                      size="sm"
+                                      variant="ghost"
+                                    />
+                                  }
+                                >
+                                  <PopoverContent style={{ width: 296, padding: 12, gap: 10 }}>
+                                    <Text class="text-foreground font-semibold" style={{ fontSize: 12.5 }}>
+                                      绑定 {adapter.displayName} 条目
+                                    </Text>
+                                    <View style={{ flexDirection: "row", gap: 6 }}>
+                                      <View style={{ flex: 1 }}>
+                                        <Input
+                                          value={bindSearchQuery()}
+                                          placeholder="输入片名或原名"
+                                          onChange={(e) => bindSearchQuery.set(e.value)}
+                                        />
+                                      </View>
+                                      <Button
+                                        label={bindSearching() ? "搜索中" : "搜索"}
+                                        size="sm"
+                                        variant="secondary"
+                                        disabled={bindSearching()}
+                                        onPress={() => void handleTrackerSearch(id)}
+                                      />
+                                    </View>
+                                    {bindSearchResults().length > 0 ? (
+                                      <View style={{ gap: 6 }}>
+                                        {bindSearchResults().slice(0, 5).map((cand) => (
+                                          <Button
+                                            label={[
+                                              cand.title,
+                                              cand.year ? `(${cand.year})` : "",
+                                              cand.totalEpisodes ? `${cand.totalEpisodes}集` : "",
+                                            ]
+                                              .filter(Boolean)
+                                              .join(" ")}
+                                            size="sm"
+                                            variant="ghost"
+                                            onPress={() => {
+                                              bindTrackerRemoteId(bKey, id, cand.remoteId);
+                                              bindingTrackerId.set(null);
+                                              toast(`已绑定 ${adapter.displayName} · ${cand.title}`);
+                                              void loadDetailTrackerStatuses(item);
+                                            }}
+                                          />
+                                        ))}
+                                      </View>
+                                    ) : null}
+                                  </PopoverContent>
+                                </Popover>
+                              </View>
+                            ) : null}
+                          </View>
+                        );
+                      })}
                     </View>
                   </View>
                 </View>

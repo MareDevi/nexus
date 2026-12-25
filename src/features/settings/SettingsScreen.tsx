@@ -7,11 +7,29 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  Input,
   Separator,
   Switch,
   toast,
 } from "nsh-shadcn";
 import { ConfigStore } from "nexus-native";
+import {
+  DEFAULT_SYNC_THRESHOLD_OPTIONS,
+  authorizeTrackerWithBrowser,
+  disconnectTracker,
+  flushTrackerRetryQueue,
+  saveTrackerManualToken,
+  setTrackerAutoSync,
+  setTrackerSyncThreshold,
+  trackerAccounts,
+  trackerAuthStatus,
+  trackerAuthorizingId,
+  trackerAutoSyncEnabled,
+  trackerAutoSyncThreshold,
+  trackerRetryQueue,
+  updateTrackerAccountConfig,
+} from "../../lib/trackers/store";
+import { getTrackerAdapter, TRACKER_ORDER, type TrackerId } from "../../lib/trackers/index";
 import {
   RADIUS_PRESETS,
   findThemePreset,
@@ -46,6 +64,32 @@ export interface SettingsScreenProps {
 
 export function SettingsScreen(props: SettingsScreenProps) {
   const section = signal<SettingsSection>("appearance");
+  const manualTokens = signal<Record<TrackerId, string>>({
+    bangumi: "",
+    anilist: "",
+    mal: "",
+  });
+  const retryingTrackers = signal<boolean>(false);
+
+  function setManualTokenDraft(id: TrackerId, value: string) {
+    manualTokens.set({ ...manualTokens(), [id]: value });
+  }
+
+  async function handleFlushRetryQueue() {
+    retryingTrackers.set(true);
+    try {
+      const res = await flushTrackerRetryQueue();
+      if (res.succeeded > 0 && res.remaining === 0) {
+        toast(`已补发 ${res.succeeded} 条追踪同步记录`);
+      } else if (res.succeeded > 0) {
+        toast(`已补发 ${res.succeeded} 条，仍有 ${res.remaining} 条待重试`);
+      } else {
+        toast("重试仍未成功，请检查网络连接");
+      }
+    } finally {
+      retryingTrackers.set(false);
+    }
+  }
 
   function handleAppearance(mode: AppearanceMode) {
     setAppearancePreference(mode);
@@ -294,13 +338,173 @@ export function SettingsScreen(props: SettingsScreenProps) {
               <Card>
                 <CardHeader>
                   <CardTitle title="追踪平台同步" />
-                  <CardDescription description="将在阶段 4 接入 AniList、Bangumi 与 MyAnimeList 双向同步" />
+                  <CardDescription description="绑定 Bangumi、AniList 或 MyAnimeList 账号，自动同步观影进度与评分" />
                 </CardHeader>
                 <CardContent>
-                  <View style={{ flexDirection: "row", gap: 10 }}>
-                    <Badge label="Bangumi · 待接入" variant="secondary" />
-                    <Badge label="AniList · 待接入" variant="secondary" />
-                    <Badge label="MyAnimeList · 待接入" variant="secondary" />
+                  <View style={{ gap: 18 }}>
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 16,
+                      }}
+                    >
+                      <View style={{ gap: 2, flex: 1 }}>
+                        <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
+                          播放达标时自动同步进度
+                        </Text>
+                        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                          当前阈值：观看超过 {trackerAutoSyncThreshold()}% 时自动上报至已启用平台
+                        </Text>
+                      </View>
+                      <Switch
+                        checked={trackerAutoSyncEnabled()}
+                        accessibilityLabel="播放达标时自动同步进度"
+                        onCheckedChange={(e) => setTrackerAutoSync(e.checked)}
+                      />
+                    </View>
+
+                    <View style={{ gap: 8 }}>
+                      <Text class="text-foreground font-medium" style={{ fontSize: 12.5 }}>
+                        自动同步进度阈值
+                      </Text>
+                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                        {DEFAULT_SYNC_THRESHOLD_OPTIONS.map((pct) => (
+                          <Button
+                            label={`${pct}%`}
+                            size="sm"
+                            variant={trackerAutoSyncThreshold() === pct ? "default" : "outline"}
+                            onPress={() => setTrackerSyncThreshold(pct)}
+                          />
+                        ))}
+                      </View>
+                    </View>
+
+                    {trackerRetryQueue().length > 0 ? (
+                      <View
+                        class="border-t border-border pt-4"
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 12,
+                        }}
+                      >
+                        <View style={{ gap: 2, flex: 1 }}>
+                          <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
+                            待重试同步任务（{trackerRetryQueue().length}）
+                          </Text>
+                          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                            最近失败：{trackerRetryQueue()[0]?.title} · {trackerRetryQueue()[0]?.lastError ?? "网络异常"}
+                          </Text>
+                        </View>
+                        <Button
+                          label={retryingTrackers() ? "重试中…" : "立即重试"}
+                          size="sm"
+                          variant="outline"
+                          disabled={retryingTrackers()}
+                          onPress={() => void handleFlushRetryQueue()}
+                        />
+                      </View>
+                    ) : null}
+
+                    {TRACKER_ORDER.map((id) => {
+                      const adapter = getTrackerAdapter(id);
+                      const cfg = trackerAccounts()[id];
+                      const connected = trackerAuthStatus()[id];
+                      const busy = trackerAuthorizingId() === id;
+                      const tokenDraft = manualTokens()[id];
+
+                      return (
+                        <View class="border-t border-border pt-4" style={{ gap: 12 }}>
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 12,
+                            }}
+                          >
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                              <Text class="text-foreground font-semibold" style={{ fontSize: 14 }}>
+                                {adapter.displayName}
+                              </Text>
+                              <Badge
+                                label={connected ? "已连接" : "未授权"}
+                                variant={connected ? "default" : "secondary"}
+                              />
+                            </View>
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                              <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                                自动同步
+                              </Text>
+                              <Switch
+                                checked={cfg.enabled}
+                                accessibilityLabel={`启用 ${adapter.displayName} 自动同步`}
+                                onCheckedChange={(e) =>
+                                  updateTrackerAccountConfig(id, { enabled: e.checked })
+                                }
+                              />
+                            </View>
+                          </View>
+
+                          <View style={{ flexDirection: "row", gap: 10 }}>
+                            <View style={{ flex: 1, gap: 4 }}>
+                              <Text class="text-muted-foreground" style={{ fontSize: 11.5 }}>
+                                应用 Client ID（回调端口 {cfg.redirectPort}）
+                              </Text>
+                              <Input
+                                value={cfg.clientId}
+                                placeholder={`填写 ${adapter.displayName} Client ID`}
+                                onChange={(e) =>
+                                  updateTrackerAccountConfig(id, { clientId: e.value })
+                                }
+                              />
+                            </View>
+                            <View style={{ flex: 1, gap: 4 }}>
+                              <Text class="text-muted-foreground" style={{ fontSize: 11.5 }}>
+                                或直接粘贴个人访问令牌
+                              </Text>
+                              <Input
+                                value={tokenDraft}
+                                placeholder="粘贴访问令牌后点击保存"
+                                onChange={(e) => setManualTokenDraft(id, e.value)}
+                              />
+                            </View>
+                          </View>
+
+                          <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+                            <Button
+                              label={busy ? "等待浏览器授权…" : "浏览器授权"}
+                              size="sm"
+                              variant="default"
+                              disabled={busy}
+                              onPress={() => void authorizeTrackerWithBrowser(id)}
+                            />
+                            <Button
+                              label="保存令牌"
+                              size="sm"
+                              variant="outline"
+                              disabled={!tokenDraft.trim()}
+                              onPress={() => {
+                                if (saveTrackerManualToken(id, tokenDraft)) {
+                                  setManualTokenDraft(id, "");
+                                }
+                              }}
+                            />
+                            {connected ? (
+                              <Button
+                                label="断开连接"
+                                size="sm"
+                                variant="ghost"
+                                onPress={() => disconnectTracker(id)}
+                              />
+                            ) : null}
+                          </View>
+                        </View>
+                      );
+                    })}
                   </View>
                 </CardContent>
               </Card>
