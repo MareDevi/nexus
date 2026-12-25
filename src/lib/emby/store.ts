@@ -8,6 +8,12 @@ import {
   type ThemePreferences,
 } from "../../theme/store";
 import {
+  hydrateTrackerPreferences,
+  registerTrackerPersistHook,
+  snapshotTrackerPreferences,
+} from "../trackers/store";
+import type { TrackerPreferences } from "../trackers/types";
+import {
   authenticateByName,
   fetchUserViews,
   normalizeServerUrl,
@@ -21,6 +27,7 @@ interface PersistedNexusConfig {
   activeServerId: string | null;
   servers: EmbyServerConfig[];
   theme: ThemePreferences;
+  trackers?: TrackerPreferences;
 }
 
 export const savedServers = signal<EmbyServerConfig[]>([]);
@@ -46,9 +53,12 @@ export function persistAppConfig(): void {
     activeServerId: activeServerId(),
     servers: savedServers(),
     theme: snapshotThemePreferences(),
+    trackers: snapshotTrackerPreferences(),
   };
   ConfigStore.writeConfig(JSON.stringify(payload, null, 2));
 }
+
+registerTrackerPersistHook(persistAppConfig);
 
 export function bootstrapAppState(): void {
   loadCustomThemesFromJsonList(ConfigStore.listCustomThemes());
@@ -56,6 +66,7 @@ export function bootstrapAppState(): void {
   const raw = ConfigStore.readConfig();
   if (!raw.trim()) {
     hydrateThemePreferences(null);
+    hydrateTrackerPreferences(null);
     return;
   }
 
@@ -71,8 +82,10 @@ export function bootstrapAppState(): void {
       activeServerId.set(parsed.activeServerId);
     }
     hydrateThemePreferences(parsed.theme);
+    hydrateTrackerPreferences(parsed.trackers);
   } catch {
     hydrateThemePreferences(null);
+    hydrateTrackerPreferences(null);
   }
 }
 

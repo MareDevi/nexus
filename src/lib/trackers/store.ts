@@ -1,0 +1,487 @@
+import { signal } from "nsh";
+import { OAuthCallback, SecretStore } from "nexus-native";
+import { toast } from "nsh-shadcn";
+import type { FetchLike } from "../emby/client";
+import type { EmbyMediaItem } from "../emby/media";
+import {
+  getTrackerAdapter,
+  TRACKER_ORDER,
+  createOAuthState,
+  createPkceVerifier,
+  type TrackerAccountConfig,
+  type TrackerEntryStatus,
+  type TrackerId,
+  type TrackerPreferences,
+  type TrackerProgressUpdate,
+  type TrackerRetryJob,
+  type TrackerSearchCandidate,
+  type TrackerTokenBundle,
+} from "./index";
+
+export const DEFAULT_SYNC_THRESHOLD_OPTIONS = [75, 80, 85, 90, 95] as const;
+
+function defaultAccounts(): Record<TrackerId, TrackerAccountConfig> {
+  return {
+    bangumi: { id: "bangumi", enabled: true, clientId: "", clientSecret: "", redirectPort: 43822 },
+    anilist: { id: "anilist", enabled: true, clientId: "", clientSecret: "", redirectPort: 43821 },
+    mal: { id: "mal", enabled: true, clientId: "", clientSecret: "", redirectPort: 43823 },
+  };
+}
+
+export const trackerAutoSyncEnabled = signal<boolean>(true);
+export const trackerAutoSyncThreshold = signal<number>(85);
+export const trackerAccounts = signal<Record<TrackerId, TrackerAccountConfig>>(defaultAccounts());
+export const trackerBindings = signal<Record<string, Partial<Record<TrackerId, string>>>>({});
+export const trackerRetryQueue = signal<TrackerRetryJob[]>([]);
+export const trackerAuthStatus = signal<Record<TrackerId, boolean>>({
+  bangumi: false,
+  anilist: false,
+  mal: false,
+});
+export const trackerAuthorizingId = signal<TrackerId | null>(null);
+
+/** Live tracker entries for the currently viewed DetailScreen item. */
+export const detailTrackerEntries = signal<Partial<Record<TrackerId, TrackerEntryStatus>>>({});
+export const detailTrackerLoading = signal<boolean>(false);
+
+let persistHook: (() => void) | null = null;
+
+export function registerTrackerPersistHook(hook: () => void): void {
+  persistHook = hook;
+}
+
+function notifyPersist(): void {
+  persistHook?.();
+}
+
+function accessTokenKey(id: TrackerId): string {
+  return `tracker:${id}:access`;
+}
+
+function refreshTokenKey(id: TrackerId): string {
+  return `tracker:${id}:refresh`;
+}
+
+export function getTrackerAccessToken(id: TrackerId): string {
+  try {
+    return SecretStore.getSecret(accessTokenKey(id)) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function refreshTrackerAuthFlags(): void {
+  trackerAuthStatus.set({
+    bangumi: Boolean(getTrackerAccessToken("bangumi")),
+    anilist: Boolean(getTrackerAccessToken("anilist")),
+    mal: Boolean(getTrackerAccessToken("mal")),
+  });
+}
+
+export function saveTrackerTokens(id: TrackerId, bundle: TrackerTokenBundle): void {
+  SecretStore.setSecret(accessTokenKey(id), bundle.accessToken.trim());
+  if (bundle.refreshToken?.trim()) {
+    SecretStore.setSecret(refreshTokenKey(id), bundle.refreshToken.trim());
+  }
+  refreshTrackerAuthFlags();
+}
+
+export function saveTrackerManualToken(id: TrackerId, accessToken: string): boolean {
+  const clean = accessToken.trim();
+  if (!clean) return false;
+  saveTrackerTokens(id, { accessToken: clean });
+  toast(`${getTrackerAdapter(id).displayName} 令牌已保存`);
+  return true;
+}
+
+export function disconnectTracker(id: TrackerId): void {
+  try {
+    SecretStore.deleteSecret(accessTokenKey(id));
+    SecretStore.deleteSecret(refreshTokenKey(id));
+  } catch {
+    // ignore missing secret backend
+  }
+  refreshTrackerAuthFlags();
+  toast(`已断开 ${getTrackerAdapter(id).displayName}`);
+}
+
+export function updateTrackerAccountConfig(
+  id: TrackerId,
+  patch: Partial<Omit<TrackerAccountConfig, "id">>,
+): void {
+  const current = trackerAccounts();
+  trackerAccounts.set({
+    ...current,
+    [id]: { ...current[id], ...patch, id },
+  });
+  notifyPersist();
+}
+
+export function setTrackerAutoSync(enabled: boolean): void {
+  trackerAutoSyncEnabled.set(enabled);
+  notifyPersist();
+}
+
+export function setTrackerSyncThreshold(percent: number): void {
+  trackerAutoSyncThreshold.set(Math.max(50, Math.min(100, Math.round(percent))));
+  notifyPersist();
+}
+
+export function trackerBindingKey(item: Pick<EmbyMediaItem, "Id" | "SeriesId" | "Type">): string {
+  return item.Type === "Episode" && item.SeriesId ? item.SeriesId : item.Id;
+}
+
+export function bindTrackerRemoteId(
+  embyItemId: string,
+  trackerId: TrackerId,
+  remoteId: string,
+): void {
+  const clean = remoteId.trim();
+  const current = trackerBindings();
+  const existing = current[embyItemId] ?? {};
+  const nextForItem = { ...existing };
+  if (clean) {
+    nextForItem[trackerId] = clean;
+  } else {
+    delete nextForItem[trackerId];
+  }
+  trackerBindings.set({
+    ...current,
+    [embyItemId]: nextForItem,
+  });
+  notifyPersist();
+}
+
+export function snapshotTrackerPreferences(): TrackerPreferences {
+  return {
+    autoSyncEnabled: trackerAutoSyncEnabled(),
+    autoSyncThresholdPercent: trackerAutoSyncThreshold(),
+    accounts: trackerAccounts(),
+    bindings: trackerBindings(),
+    retryQueue: trackerRetryQueue(),
+  };
+}
+
+export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | null): void {
+  const defaults = defaultAccounts();
+  if (prefs) {
+    if (typeof prefs.autoSyncEnabled === "boolean") {
+      trackerAutoSyncEnabled.set(prefs.autoSyncEnabled);
+    }
+    if (typeof prefs.autoSyncThresholdPercent === "number") {
+      trackerAutoSyncThreshold.set(
+        Math.max(50, Math.min(100, Math.round(prefs.autoSyncThresholdPercent))),
+      );
+    }
+    if (prefs.accounts && typeof prefs.accounts === "object") {
+      const merged: Record<TrackerId, TrackerAccountConfig> = { ...defaults };
+      for (const id of TRACKER_ORDER) {
+        if (prefs.accounts[id]) {
+          merged[id] = { ...defaults[id], ...prefs.accounts[id], id };
+        }
+      }
+      trackerAccounts.set(merged);
+    } else {
+      trackerAccounts.set(defaults);
+    }
+    if (prefs.bindings && typeof prefs.bindings === "object") {
+      trackerBindings.set(prefs.bindings);
+    }
+    if (Array.isArray(prefs.retryQueue)) {
+      trackerRetryQueue.set(prefs.retryQueue.slice(0, 100));
+    }
+  } else {
+    trackerAccounts.set(defaults);
+  }
+  refreshTrackerAuthFlags();
+}
+
+export async function authorizeTrackerWithBrowser(
+  id: TrackerId,
+  fetcher: FetchLike = fetch,
+): Promise<boolean> {
+  const adapter = getTrackerAdapter(id);
+  const config = trackerAccounts()[id];
+  if (!config.clientId.trim()) {
+    toast(`请先填写 ${adapter.displayName} 的 Client ID`);
+    return false;
+  }
+
+  trackerAuthorizingId.set(id);
+  try {
+    const state = createOAuthState();
+    const verifier = id === "mal" ? createPkceVerifier(64) : undefined;
+    const auth = adapter.buildAuthorizeUrl(config, state, verifier);
+    const port = config.redirectPort || adapter.defaultRedirectPort;
+
+    const callbackPromise = OAuthCallback.awaitCallback(port, state, 120);
+    const opened = OAuthCallback.openBrowser(auth.url);
+    if (!opened) {
+      toast("无法拉起系统浏览器，请检查桌面环境配置");
+      return false;
+    }
+
+    const rawResult = await callbackPromise;
+    const parsed = JSON.parse(rawResult) as { ok?: boolean; code?: string; error?: string };
+    if (!parsed.ok || !parsed.code) {
+      toast(parsed.error || `${adapter.displayName} 授权未完成`);
+      return false;
+    }
+
+    const tokens = await adapter.exchangeCode(
+      config,
+      parsed.code,
+      auth.redirectUri,
+      auth.codeVerifier,
+      fetcher,
+    );
+    saveTrackerTokens(id, tokens);
+    toast(`${adapter.displayName} 授权成功`);
+    return true;
+  } catch (err) {
+    toast(err instanceof Error ? err.message : `${adapter.displayName} 授权失败`);
+    return false;
+  } finally {
+    if (trackerAuthorizingId() === id) {
+      trackerAuthorizingId.set(null);
+    }
+  }
+}
+
+export async function resolveItemTrackerRemoteId(
+  item: EmbyMediaItem,
+  trackerId: TrackerId,
+  token: string,
+  fetcher: FetchLike = fetch,
+): Promise<string | null> {
+  const key = trackerBindingKey(item);
+  const cached = trackerBindings()[key]?.[trackerId];
+  if (cached) return cached;
+
+  const adapter = getTrackerAdapter(trackerId);
+  const matched = await adapter.matchItem(item, token, fetcher);
+  if (!matched) return null;
+
+  bindTrackerRemoteId(key, trackerId, matched.remoteId);
+  return matched.remoteId;
+}
+
+export async function loadDetailTrackerStatuses(
+  item: EmbyMediaItem,
+  fetcher: FetchLike = fetch,
+): Promise<void> {
+  detailTrackerEntries.set({});
+  const accounts = trackerAccounts();
+  const activeIds = TRACKER_ORDER.filter(
+    (id) => accounts[id].enabled && Boolean(getTrackerAccessToken(id)),
+  );
+  if (activeIds.length === 0) return;
+
+  detailTrackerLoading.set(true);
+  try {
+    const entries: Partial<Record<TrackerId, TrackerEntryStatus>> = {};
+    await Promise.all(
+      activeIds.map(async (id) => {
+        const token = getTrackerAccessToken(id);
+        if (!token) return;
+        try {
+          const remoteId = await resolveItemTrackerRemoteId(item, id, token, fetcher);
+          if (!remoteId) return;
+          const status = await getTrackerAdapter(id).pullStatus(remoteId, token, fetcher);
+          if (status) {
+            entries[id] = status;
+          }
+        } catch {
+          // Non-fatal: keep other trackers responsive
+        }
+      }),
+    );
+    detailTrackerEntries.set(entries);
+  } finally {
+    detailTrackerLoading.set(false);
+  }
+}
+
+export async function searchTrackerForItem(
+  trackerId: TrackerId,
+  query: string,
+  fetcher: FetchLike = fetch,
+): Promise<TrackerSearchCandidate[]> {
+  const token = getTrackerAccessToken(trackerId);
+  return getTrackerAdapter(trackerId).searchCandidates(query, token, fetcher);
+}
+
+/** Optimistically updates status/score/progress in Detail view; rolls back + toasts on error. */
+export async function updateDetailTrackerStatus(
+  item: EmbyMediaItem,
+  trackerId: TrackerId,
+  update: TrackerProgressUpdate,
+  fetcher: FetchLike = fetch,
+): Promise<boolean> {
+  const token = getTrackerAccessToken(trackerId);
+  const adapter = getTrackerAdapter(trackerId);
+  if (!token) {
+    toast(`请先在设置中授权 ${adapter.displayName}`);
+    return false;
+  }
+
+  const key = trackerBindingKey(item);
+  const prevEntries = detailTrackerEntries();
+  const prev = prevEntries[trackerId];
+  const remoteId = prev?.remoteId ?? trackerBindings()[key]?.[trackerId];
+  if (!remoteId) {
+    toast(`尚未绑定 ${adapter.displayName} 条目，请先手动绑定`);
+    return false;
+  }
+
+  const optimistic: TrackerEntryStatus = {
+    trackerId,
+    remoteId,
+    title: prev?.title ?? item.Name,
+    status: update.status ?? prev?.status ?? "watching",
+    progress: update.progress ?? prev?.progress ?? 0,
+    totalEpisodes: prev?.totalEpisodes,
+    score: update.score ?? prev?.score ?? 0,
+    updatedAt: Date.now(),
+  };
+  detailTrackerEntries.set({ ...prevEntries, [trackerId]: optimistic });
+
+  try {
+    const saved = await adapter.pushProgress(remoteId, update, token, fetcher);
+    detailTrackerEntries.set({
+      ...detailTrackerEntries(),
+      [trackerId]: { ...optimistic, ...saved, title: optimistic.title },
+    });
+    toast(`${adapter.displayName} 已更新`);
+    return true;
+  } catch (err) {
+    detailTrackerEntries.set(prevEntries);
+    toast(err instanceof Error ? err.message : `${adapter.displayName} 更新失败，已还原`);
+    return false;
+  }
+}
+
+function enqueueRetryJob(job: Omit<TrackerRetryJob, "id" | "attempts" | "createdAt">): void {
+  const queue = trackerRetryQueue();
+  const dedupKey = `${job.trackerId}:${job.remoteId}`;
+  const filtered = queue.filter((j) => `${j.trackerId}:${j.remoteId}` !== dedupKey);
+  const next: TrackerRetryJob = {
+    ...job,
+    id: `${job.trackerId}-${Date.now().toString(36)}`,
+    attempts: 1,
+    createdAt: Date.now(),
+  };
+  trackerRetryQueue.set([next, ...filtered].slice(0, 50));
+  notifyPersist();
+}
+
+export interface TrackerSyncSummary {
+  triggered: boolean;
+  succeeded: TrackerId[];
+  queuedForRetry: TrackerId[];
+}
+
+/**
+ * Automatically syncs playback progress when progress reaches the configured threshold (default >= 85%)
+ * or when force=true (e.g. marking an item as watched).
+ */
+export async function syncPlaybackProgressToTrackers(
+  item: EmbyMediaItem,
+  progressRatio: number,
+  options?: { force?: boolean; fetcher?: FetchLike; silent?: boolean },
+): Promise<TrackerSyncSummary> {
+  const force = Boolean(options?.force);
+  const fetcher = options?.fetcher ?? fetch;
+  const threshold = trackerAutoSyncThreshold() / 100;
+
+  if (!force && (!trackerAutoSyncEnabled() || progressRatio < threshold)) {
+    return { triggered: false, succeeded: [], queuedForRetry: [] };
+  }
+
+  const accounts = trackerAccounts();
+  const activeIds = TRACKER_ORDER.filter(
+    (id) => accounts[id].enabled && Boolean(getTrackerAccessToken(id)),
+  );
+  if (activeIds.length === 0) {
+    return { triggered: false, succeeded: [], queuedForRetry: [] };
+  }
+
+  const episodeProgress =
+    item.Type === "Episode" ? Math.max(1, item.IndexNumber ?? 1) : 1;
+  const update: TrackerProgressUpdate =
+    item.Type === "Movie"
+      ? { status: "completed", progress: 1 }
+      : { status: "watching", progress: episodeProgress };
+
+  const succeeded: TrackerId[] = [];
+  const queuedForRetry: TrackerId[] = [];
+  const key = trackerBindingKey(item);
+
+  for (const id of activeIds) {
+    const token = getTrackerAccessToken(id);
+    if (!token) continue;
+    let remoteId: string | null = null;
+    try {
+      remoteId = await resolveItemTrackerRemoteId(item, id, token, fetcher);
+      if (!remoteId) continue;
+      await getTrackerAdapter(id).pushProgress(remoteId, update, token, fetcher);
+      succeeded.push(id);
+    } catch (err) {
+      if (remoteId) {
+        enqueueRetryJob({
+          trackerId: id,
+          embyItemId: key,
+          remoteId,
+          title: item.SeriesName ?? item.Name,
+          update,
+          lastError: err instanceof Error ? err.message : "网络异常",
+        });
+        queuedForRetry.push(id);
+      }
+    }
+  }
+
+  if (!options?.silent) {
+    if (succeeded.length > 0 && queuedForRetry.length === 0) {
+      const names = succeeded.map((id) => getTrackerAdapter(id).displayName).join(" / ");
+      toast(`已同步进度至 ${names}`);
+    } else if (queuedForRetry.length > 0) {
+      const names = queuedForRetry.map((id) => getTrackerAdapter(id).displayName).join(" / ");
+      toast(`${names} 同步失败，已加入本地重试队列`);
+    }
+  }
+
+  return { triggered: true, succeeded, queuedForRetry };
+}
+
+export async function flushTrackerRetryQueue(
+  fetcher: FetchLike = fetch,
+): Promise<{ succeeded: number; remaining: number }> {
+  const queue = trackerRetryQueue();
+  if (queue.length === 0) return { succeeded: 0, remaining: 0 };
+
+  const remaining: TrackerRetryJob[] = [];
+  let succeeded = 0;
+
+  for (const job of queue) {
+    const token = getTrackerAccessToken(job.trackerId);
+    if (!token) {
+      remaining.push({ ...job, attempts: job.attempts + 1, lastError: "未授权" });
+      continue;
+    }
+    try {
+      await getTrackerAdapter(job.trackerId).pushProgress(job.remoteId, job.update, token, fetcher);
+      succeeded += 1;
+    } catch (err) {
+      remaining.push({
+        ...job,
+        attempts: job.attempts + 1,
+        lastError: err instanceof Error ? err.message : "重试失败",
+      });
+    }
+  }
+
+  trackerRetryQueue.set(remaining);
+  notifyPersist();
+  return { succeeded, remaining: remaining.length };
+}
