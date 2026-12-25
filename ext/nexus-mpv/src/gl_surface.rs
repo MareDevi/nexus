@@ -118,9 +118,6 @@ impl MpvGlSurface {
         gl_area.set_auto_render(false);
         gl_area.set_has_depth_buffer(false);
         gl_area.set_has_stencil_buffer(false);
-        // Prefer full Desktop OpenGL (4.3+ core for compute shaders like ArtCNN)
-        // over GTK4's default GLES on Wayland.
-        gl_area.set_allowed_apis(gtk::gdk::GLAPI::GL);
 
         let inner = Rc::new(RefCell::new(SurfaceInner {
             ctx,
