@@ -63,6 +63,10 @@ impl XdgSurfaceHandler for XdgSurfaceHandlerImpl {
         id.send_configure_bounds(0, 0);
 
         let mut state = self.state.borrow_mut();
+        // GTK may have allocated the player before mpv connected.
+        if let Some((width, height)) = state.viewport {
+            id.send_configure(width, height, &[]);
+        }
         let serial = state.configure_serial;
         state.configure_serial = serial.wrapping_add(1);
         slf.send_configure(serial);

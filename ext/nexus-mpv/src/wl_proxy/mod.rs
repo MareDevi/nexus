@@ -223,6 +223,7 @@ pub(crate) struct SharedState {
     pub next_callback_batch_id: u64,
     pub toplevels: Vec<ToplevelEntry>,
     pub configure_serial: u32,
+    pub viewport: Option<(i32, i32)>,
     pub fractional_scales: Vec<Rc<WpFractionalScaleV1>>,
     pub surfaces: Vec<Rc<WlSurface>>,
     pub current_scale: Mutex<f64>,
@@ -230,6 +231,7 @@ pub(crate) struct SharedState {
 
 impl SharedState {
     fn configure_toplevels(&mut self, width: i32, height: i32) {
+        self.viewport = Some((width, height));
         for entry in &self.toplevels {
             entry.toplevel.send_configure(width, height, &[]);
             entry.xdg_surface.send_configure(self.configure_serial);
@@ -500,6 +502,7 @@ fn serve_listener(
         next_callback_batch_id: 1,
         toplevels: Vec::new(),
         configure_serial: 1,
+        viewport: None,
         fractional_scales: Vec::new(),
         surfaces: Vec::new(),
         current_scale: Mutex::new(1.0),
@@ -535,7 +538,7 @@ mod tests {
         allowed.insert((0x34325258, 0)); // XR24 linear
         let mut proxy = WlProxySession::spawn(allowed).expect("spawn wl-proxy");
         assert!(proxy.arm_wayland_display());
-        let _ = proxy.viewport_tx.send((640, 360, 1.0));
+        let _ = proxy.viewport_tx.send((960, 540, 1.0));
 
         mpv_ffi::ensure_c_numeric_locale();
         let handle = unsafe { mpv_ffi::mpv_create() };
@@ -551,11 +554,19 @@ mod tests {
             assert!(rc >= 0, "mpv_initialize failed: {}", mpv_ffi::error_message(rc));
         }
 
-        let got_update = proxy.frame_rx.recv_timeout(Duration::from_secs(3));
-        eprintln!("[test] got_update from wl-proxy: {}", got_update.is_ok());
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        let mut size = None;
+        while let Ok(update) = proxy.frame_rx.recv_deadline(deadline) {
+            if let SurfaceContentUpdate::Frame(frame) = update.content {
+                size = Some((frame.width, frame.height));
+                if size == Some((960, 540)) {
+                    break;
+                }
+            }
+        }
 
         proxy.shutdown();
         unsafe { mpv_ffi::mpv_terminate_destroy(handle) };
-        assert!(got_update.is_ok(), "expected at least one Wayland surface update from mpv via wl-proxy");
+        assert_eq!(size, Some((960, 540)), "mpv must use the initial GTK viewport");
     }
 }

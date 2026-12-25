@@ -212,6 +212,13 @@ mod container_imp {
             self.emit_viewport(obj.width(), obj.height());
         }
 
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            // BinLayout allocates the child directly, bypassing size_allocate.
+            let obj = self.obj();
+            self.emit_viewport(obj.width(), obj.height());
+            self.parent_snapshot(snapshot);
+        }
+
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             self.parent_size_allocate(width, height, baseline);
             self.emit_viewport(width, height);
