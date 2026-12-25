@@ -10,7 +10,6 @@ import {
   Input,
   Separator,
   Switch,
-  Textarea,
   toast,
 } from "nsh-shadcn";
 import { ConfigStore } from "nexus-native";
@@ -19,6 +18,7 @@ import {
   playbackAutoPlayNext,
   playbackAutoSkipIntro,
   playbackHwdec,
+  playbackMpvConfigDir,
   playbackSkipIntroEnabled,
   playbackSubFontsDir,
   type HwdecMode,
@@ -78,7 +78,7 @@ export interface SettingsScreenProps {
 
 export function SettingsScreen(props: SettingsScreenProps) {
   const section = signal<SettingsSection>("appearance");
-  const mpvConfDraft = signal<string>(ConfigStore.readMpvConf());
+  const pickingDir = signal<"mpv" | "fonts" | null>(null);
   const manualTokens = signal<Record<TrackerId, string>>({
     bangumi: "",
     anilist: "",
@@ -91,11 +91,32 @@ export function SettingsScreen(props: SettingsScreenProps) {
     persistAppConfig();
   }
 
-  function handleSaveMpvConf() {
-    if (ConfigStore.writeMpvConf(mpvConfDraft())) {
-      toast("播放配置已保存，下次打开视频时生效");
-    } else {
-      toast("保存播放配置失败，请检查配置目录权限");
+  async function handlePickMpvConfigDir() {
+    pickingDir.set("mpv");
+    try {
+      const initial = playbackMpvConfigDir() || ConfigStore.defaultMpvConfigDir();
+      const selected = await ConfigStore.pickDirectory("选择 MPV 配置目录", initial);
+      if (selected.trim()) {
+        playbackMpvConfigDir.set(selected.trim());
+        persistAppConfig();
+        toast("已选择 MPV 配置目录，下次打开视频时生效");
+      }
+    } finally {
+      pickingDir.set(null);
+    }
+  }
+
+  async function handlePickSubFontsDir() {
+    pickingDir.set("fonts");
+    try {
+      const selected = await ConfigStore.pickDirectory("选择外挂字幕字体目录", playbackSubFontsDir());
+      if (selected.trim()) {
+        playbackSubFontsDir.set(selected.trim());
+        persistAppConfig();
+        toast("已选择字幕字体目录");
+      }
+    } finally {
+      pickingDir.set(null);
     }
   }
 
@@ -186,10 +207,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
               label="播放与字幕"
               icon="audio-waveform"
               variant={section() === "playback" ? "secondary" : "ghost"}
-              onPress={() => {
-                mpvConfDraft.set(ConfigStore.readMpvConf());
-                section.set("playback");
-              }}
+              onPress={() => section.set("playback")}
             />
             <Button
               label="服务器管理"
@@ -449,7 +467,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
                       <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
                         用于特效字幕缺字回退（例如 ~/.local/share/fonts/anime）
                       </Text>
-                      <View style={{ flexDirection: "row", gap: 8 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                         <View style={{ flex: 1 }}>
                           <Input
                             value={playbackSubFontsDir()}
@@ -460,11 +478,19 @@ export function SettingsScreen(props: SettingsScreenProps) {
                             }}
                           />
                         </View>
+                        <Button
+                          label={pickingDir() === "fonts" ? "选择中…" : "选择目录"}
+                          icon="folder"
+                          size="sm"
+                          variant="outline"
+                          disabled={pickingDir() !== null}
+                          onPress={() => void handlePickSubFontsDir()}
+                        />
                         {playbackSubFontsDir() ? (
                           <Button
                             label="清空"
                             size="sm"
-                            variant="outline"
+                            variant="ghost"
                             onPress={() => {
                               playbackSubFontsDir.set("");
                               persistAppConfig();
@@ -477,32 +503,54 @@ export function SettingsScreen(props: SettingsScreenProps) {
                     <Separator />
 
                     <View style={{ gap: 8 }}>
-                      <View
-                        style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                        }}
-                      >
-                        <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
-                          自定义高级配置（mpv.conf）
-                        </Text>
+                      <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
+                        自定义 MPV 配置目录
+                      </Text>
+                      <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                        选择本机 MPV 配置文件夹（如 {ConfigStore.defaultMpvConfigDir()}），自动加载其中的 mpv.conf、着色器与字体，下次打开视频时生效
+                      </Text>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                        <View style={{ flex: 1 }}>
+                          <Input
+                            value={playbackMpvConfigDir()}
+                            placeholder="未选择（使用 Nexus 默认播放参数）"
+                            onChange={(e) => {
+                              playbackMpvConfigDir.set(e.value);
+                              persistAppConfig();
+                            }}
+                          />
+                        </View>
                         <Button
-                          label="保存配置"
+                          label={pickingDir() === "mpv" ? "选择中…" : "选择目录"}
+                          icon="folder"
                           size="sm"
                           variant="default"
-                          onPress={handleSaveMpvConf}
+                          disabled={pickingDir() !== null}
+                          onPress={() => void handlePickMpvConfigDir()}
                         />
+                        {!playbackMpvConfigDir() ? (
+                          <Button
+                            label="使用 ~/.config/mpv"
+                            size="sm"
+                            variant="outline"
+                            onPress={() => {
+                              playbackMpvConfigDir.set(ConfigStore.defaultMpvConfigDir());
+                              persistAppConfig();
+                              toast("已选用默认 MPV 配置目录");
+                            }}
+                          />
+                        ) : (
+                          <Button
+                            label="清除"
+                            size="sm"
+                            variant="ghost"
+                            onPress={() => {
+                              playbackMpvConfigDir.set("");
+                              persistAppConfig();
+                            }}
+                          />
+                        )}
                       </View>
-                      <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                        配置文件路径：{ConfigStore.mpvConfPath()}（用于着色器、缩放算法与音频参数）
-                      </Text>
-                      <Textarea
-                        value={mpvConfDraft()}
-                        placeholder={"# 示例：\n# profile=high-quality\n# scale=ewa_lanczossharp\n# sub-scale=1.05"}
-                        style={{ minHeight: 120 }}
-                        onChange={(e) => mpvConfDraft.set(e.value)}
-                      />
                     </View>
                   </View>
                 </CardContent>

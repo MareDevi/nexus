@@ -65,6 +65,7 @@ test("activeVisibleSkipSegment respects dismissal and playbackPreferences round-
   hydratePlaybackPreferences({
     hwdec: "vaapi",
     subFontsDir: "/usr/share/fonts/anime",
+    mpvConfigDir: "/home/maredevi/.config/mpv",
     autoPlayNext: true,
     skipIntroEnabled: true,
     autoSkipIntro: false,
@@ -73,6 +74,7 @@ test("activeVisibleSkipSegment respects dismissal and playbackPreferences round-
   expect(snapshotPlaybackPreferences()).toEqual({
     hwdec: "vaapi",
     subFontsDir: "/usr/share/fonts/anime",
+    mpvConfigDir: "/home/maredevi/.config/mpv",
     autoPlayNext: true,
     skipIntroEnabled: true,
     autoSkipIntro: false,

@@ -223,21 +223,15 @@ pub unsafe fn load_config_file(handle: *mut mpv_handle, path: &std::path::Path) 
     }
 }
 
-/// Resolves `~/.config/nexus/mpv.conf` respecting `XDG_CONFIG_HOME`.
-pub fn resolve_mpv_conf_path(
-    xdg_config_home: Option<&str>,
-    home: Option<&str>,
-) -> std::path::PathBuf {
-    if let Some(xdg) = xdg_config_home
-        && !xdg.trim().is_empty()
-    {
-        return std::path::PathBuf::from(xdg.trim()).join("nexus").join("mpv.conf");
+/// Resolves `<dir>/mpv.conf` inside a user-selected MPV configuration directory.
+pub fn resolve_mpv_conf_in_dir(config_dir: &str) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let trimmed = config_dir.trim();
+    if trimmed.is_empty() {
+        return None;
     }
-    let base = home.filter(|h| !h.trim().is_empty()).unwrap_or("/tmp");
-    std::path::PathBuf::from(base)
-        .join(".config")
-        .join("nexus")
-        .join("mpv.conf")
+    let dir = std::path::PathBuf::from(trimmed);
+    let conf = dir.join("mpv.conf");
+    Some((dir, conf))
 }
 
 /// Safe helper for `mpv_set_property_string`.
@@ -427,19 +421,11 @@ mod tests {
     }
 
     #[test]
-    fn resolves_mpv_conf_path_from_xdg_or_home() {
-        assert_eq!(
-            resolve_mpv_conf_path(Some("/xdg/cfg"), Some("/home/u")),
-            std::path::PathBuf::from("/xdg/cfg/nexus/mpv.conf")
-        );
-        assert_eq!(
-            resolve_mpv_conf_path(Some("   "), Some("/home/u")),
-            std::path::PathBuf::from("/home/u/.config/nexus/mpv.conf")
-        );
-        assert_eq!(
-            resolve_mpv_conf_path(None, Some("/home/u")),
-            std::path::PathBuf::from("/home/u/.config/nexus/mpv.conf")
-        );
+    fn resolves_mpv_conf_in_selected_config_dir() {
+        assert_eq!(resolve_mpv_conf_in_dir("   "), None);
+        let (dir, conf) = resolve_mpv_conf_in_dir("/home/u/.config/mpv").unwrap();
+        assert_eq!(dir, std::path::PathBuf::from("/home/u/.config/mpv"));
+        assert_eq!(conf, std::path::PathBuf::from("/home/u/.config/mpv/mpv.conf"));
     }
 
     #[cfg(target_os = "linux")]

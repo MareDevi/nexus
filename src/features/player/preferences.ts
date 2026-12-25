@@ -12,6 +12,7 @@ export const HWDEC_OPTIONS: Array<{ value: HwdecMode; label: string }> = [
 export interface PlaybackPreferences {
   hwdec: HwdecMode;
   subFontsDir: string;
+  mpvConfigDir: string;
   autoPlayNext: boolean;
   skipIntroEnabled: boolean;
   autoSkipIntro: boolean;
@@ -20,6 +21,7 @@ export interface PlaybackPreferences {
 
 export const playbackHwdec = signal<HwdecMode>("auto-safe");
 export const playbackSubFontsDir = signal<string>("");
+export const playbackMpvConfigDir = signal<string>("");
 export const playbackAutoPlayNext = signal<boolean>(true);
 export const playbackSkipIntroEnabled = signal<boolean>(true);
 export const playbackAutoSkipIntro = signal<boolean>(false);
@@ -29,6 +31,7 @@ export function snapshotPlaybackPreferences(): PlaybackPreferences {
   return {
     hwdec: playbackHwdec(),
     subFontsDir: playbackSubFontsDir(),
+    mpvConfigDir: playbackMpvConfigDir(),
     autoPlayNext: playbackAutoPlayNext(),
     skipIntroEnabled: playbackSkipIntroEnabled(),
     autoSkipIntro: playbackAutoSkipIntro(),
@@ -40,6 +43,7 @@ export function hydratePlaybackPreferences(prefs?: Partial<PlaybackPreferences> 
   if (!prefs) {
     playbackHwdec.set("auto-safe");
     playbackSubFontsDir.set("");
+    playbackMpvConfigDir.set("");
     playbackAutoPlayNext.set(true);
     playbackSkipIntroEnabled.set(true);
     playbackAutoSkipIntro.set(false);
@@ -56,6 +60,9 @@ export function hydratePlaybackPreferences(prefs?: Partial<PlaybackPreferences> 
   }
   if (typeof prefs.subFontsDir === "string") {
     playbackSubFontsDir.set(prefs.subFontsDir);
+  }
+  if (typeof prefs.mpvConfigDir === "string") {
+    playbackMpvConfigDir.set(prefs.mpvConfigDir);
   }
   if (typeof prefs.autoPlayNext === "boolean") {
     playbackAutoPlayNext.set(prefs.autoPlayNext);

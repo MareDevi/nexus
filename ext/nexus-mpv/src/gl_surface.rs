@@ -102,6 +102,7 @@ struct SurfaceInner {
     pending_load: Option<LoadRequest>,
     hwdec: String,
     sub_fonts_dir: String,
+    mpv_config_dir: String,
 }
 
 pub struct MpvGlSurface {
@@ -124,6 +125,7 @@ impl MpvGlSurface {
             pending_load: None,
             hwdec: "auto-safe".to_owned(),
             sub_fonts_dir: String::new(),
+            mpv_config_dir: String::new(),
         }));
 
         {
@@ -192,6 +194,10 @@ impl NativeComponent for MpvGlSurface {
                         mpv_ffi::set_property_str(live.handle.0, "sub-fonts-dir", &dir)
                     };
                 }
+            }
+            "mpvConfigDir" => {
+                let dir = value.and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
+                self.inner.borrow_mut().mpv_config_dir = dir;
             }
             _ => {}
         }
@@ -370,7 +376,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         return;
     }
 
-    let (hwdec, sub_fonts_dir, ctx, pending_load) = {
+    let (hwdec, sub_fonts_dir, mpv_config_dir, ctx, pending_load) = {
         let mut guard = inner.borrow_mut();
         if guard.live.is_some() {
             return;
@@ -378,6 +384,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         (
             guard.hwdec.clone(),
             guard.sub_fonts_dir.clone(),
+            guard.mpv_config_dir.clone(),
             guard.ctx.clone(),
             guard.pending_load.take(),
         )
@@ -392,10 +399,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         return;
     }
 
-    let conf_path = mpv_ffi::resolve_mpv_conf_path(
-        std::env::var("XDG_CONFIG_HOME").ok().as_deref(),
-        std::env::var("HOME").ok().as_deref(),
-    );
+    let custom_conf = mpv_ffi::resolve_mpv_conf_in_dir(&mpv_config_dir);
 
     unsafe {
         let _ = mpv_ffi::set_option_str(handle, "hwdec", &hwdec);
@@ -409,10 +413,17 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         let _ = mpv_ffi::set_option_str(handle, "demuxer-max-bytes", "150MiB");
         let _ = mpv_ffi::set_option_str(handle, "demuxer-max-back-bytes", "50MiB");
 
-        // Load user custom ~/.config/nexus/mpv.conf when present, then enforce
-        // embedded rendering invariants so user options cannot break GtkGLArea.
-        if conf_path.is_file() {
-            let _ = mpv_ffi::load_config_file(handle, &conf_path);
+        // When user selected a custom MPV config directory (e.g. ~/.config/mpv),
+        // set `config-dir` so `~~/` paths (shaders/scripts/fonts) resolve there,
+        // load `<dir>/mpv.conf` if present, then re-enforce embedded GtkGLArea invariants.
+        if let Some((dir, conf_path)) = custom_conf
+            && dir.is_dir()
+        {
+            let dir_str = dir.to_string_lossy();
+            let _ = mpv_ffi::set_option_str(handle, "config-dir", &dir_str);
+            if conf_path.is_file() {
+                let _ = mpv_ffi::load_config_file(handle, &conf_path);
+            }
         }
         let _ = mpv_ffi::set_option_str(handle, "vo", "libmpv");
         let _ = mpv_ffi::set_option_str(handle, "osc", "no");

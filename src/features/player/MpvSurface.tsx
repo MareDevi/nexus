@@ -49,6 +49,7 @@ export interface MpvErrorEvent {
 export interface MpvSurfaceProps {
   hwdec?: string;
   subFontsDir?: string;
+  mpvConfigDir?: string;
 }
 
 export interface MpvSurfaceEvents {
@@ -66,7 +67,7 @@ export interface MpvSurfaceEvents {
 export const MpvSurface = nativeComponent<MpvSurfaceProps, MpvSurfaceEvents>(
   "nexus/mpv-surface",
   {
-    props: ["hwdec", "subFontsDir"],
+    props: ["hwdec", "subFontsDir", "mpvConfigDir"],
     events: ["ready", "state", "tracks", "stats", "error"],
   },
 );

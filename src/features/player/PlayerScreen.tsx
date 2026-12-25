@@ -20,6 +20,7 @@ import { MpvSurface } from "./MpvSurface";
 import {
   playbackAutoSkipIntro,
   playbackHwdec,
+  playbackMpvConfigDir,
   playbackSubFontsDir,
 } from "./preferences";
 import {
@@ -326,6 +327,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
         }}
         hwdec={playbackHwdec()}
         subFontsDir={playbackSubFontsDir()}
+        mpvConfigDir={playbackMpvConfigDir()}
         style={{
           position: "absolute",
           top: 0,

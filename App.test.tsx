@@ -51,7 +51,7 @@ test("settings exposes playback/subtitle config and third-party tracker sync sec
   await app.press("播放与字幕");
   expect(app.texts()).toContain("硬件视频解码");
   expect(app.texts()).toContain("剧集自动连播");
-  expect(app.texts()).toContain("自定义高级配置（mpv.conf）");
+  expect(app.texts()).toContain("自定义 MPV 配置目录");
 
   await app.press("追踪平台同步");
   expect(app.texts()).toContain("播放达标时自动同步进度");

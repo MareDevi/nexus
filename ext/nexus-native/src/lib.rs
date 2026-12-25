@@ -219,36 +219,84 @@ impl ConfigStore {
         read_theme_files_in_dir(&resolve_config_dir().join("themes"))
     }
 
-    /// Returns the path to the custom MPV configuration file (`~/.config/nexus/mpv.conf`).
-    pub fn mpv_conf_path() -> String {
-        resolve_config_dir().join("mpv.conf").to_string_lossy().into_owned()
+    /// Returns the standard Linux MPV config directory (`~/.config/mpv` or `$XDG_CONFIG_HOME/mpv`).
+    pub fn default_mpv_config_dir() -> String {
+        resolve_default_mpv_dir().to_string_lossy().into_owned()
     }
 
-    /// Reads `~/.config/nexus/mpv.conf`, or returns `""` when not present.
-    pub fn read_mpv_conf() -> String {
-        read_mpv_conf_in_dir(&resolve_config_dir()).unwrap_or_default()
-    }
-
-    /// Atomically writes `~/.config/nexus/mpv.conf`.
-    pub fn write_mpv_conf(content: String) -> bool {
-        write_mpv_conf_in_dir(&resolve_config_dir(), &content)
+    /// Opens the Linux native directory chooser dialog and returns the selected path, or `""` on cancel.
+    pub async fn pick_directory(title: String, initial_dir: String) -> String {
+        run_on_thread(move || pick_directory_sync(&title, &initial_dir)).await
     }
 }
 
-fn read_mpv_conf_in_dir(dir: &Path) -> Option<String> {
-    fs::read_to_string(dir.join("mpv.conf")).ok()
+fn resolve_default_mpv_dir() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+        && !xdg.trim().is_empty()
+    {
+        return PathBuf::from(xdg).join("mpv");
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_owned());
+    PathBuf::from(home).join(".config").join("mpv")
 }
 
-fn write_mpv_conf_in_dir(dir: &Path, content: &str) -> bool {
-    if fs::create_dir_all(dir).is_err() {
-        return false;
+fn format_zenity_initial_dir(initial_dir: &str) -> Option<String> {
+    let trimmed = initial_dir.trim();
+    if trimmed.is_empty() {
+        return None;
     }
-    let target = dir.join("mpv.conf");
-    let tmp = dir.join("mpv.conf.tmp");
-    if fs::write(&tmp, content.as_bytes()).is_err() {
-        return false;
+    let path = Path::new(trimmed);
+    let target = if path.is_dir() {
+        path
+    } else if let Some(parent) = path.parent().filter(|p| p.is_dir()) {
+        parent
+    } else {
+        return None;
+    };
+    let mut s = target.to_string_lossy().into_owned();
+    if !s.ends_with('/') {
+        s.push('/');
     }
-    fs::rename(&tmp, &target).is_ok()
+    Some(s)
+}
+
+fn pick_directory_sync(title: &str, initial_dir: &str) -> String {
+    let clean_title = if title.trim().is_empty() { "选择目录" } else { title.trim() };
+    let prefer_kde = std::env::var("XDG_CURRENT_DESKTOP")
+        .map(|v| v.to_ascii_lowercase().contains("kde"))
+        .unwrap_or(false);
+
+    let try_kdialog = || -> Option<String> {
+        let mut cmd = Command::new("kdialog");
+        cmd.arg("--title").arg(clean_title).arg("--getexistingdirectory");
+        if let Some(dir) = format_zenity_initial_dir(initial_dir) {
+            cmd.arg(dir);
+        }
+        let out = cmd.output().ok()?;
+        if !out.status.success() {
+            return Some(String::new());
+        }
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+
+    let try_zenity = || -> Option<String> {
+        let mut cmd = Command::new("zenity");
+        cmd.args(["--file-selection", "--directory", "--title", clean_title]);
+        if let Some(dir) = format_zenity_initial_dir(initial_dir) {
+            cmd.arg(format!("--filename={dir}"));
+        }
+        let out = cmd.output().ok()?;
+        if !out.status.success() {
+            return Some(String::new());
+        }
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+
+    if prefer_kde {
+        try_kdialog().or_else(try_zenity).unwrap_or_default()
+    } else {
+        try_zenity().or_else(try_kdialog).unwrap_or_default()
+    }
 }
 
 fn read_theme_files_in_dir(dir: &Path) -> Vec<String> {
@@ -727,16 +775,14 @@ mod tests {
     }
 
     #[test]
-    fn mpv_conf_round_trips_atomically() {
-        let temp_dir = std::env::temp_dir().join(format!("nexus-mpv-conf-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&temp_dir);
+    fn zenity_initial_dir_appends_trailing_slash_for_existing_dir() {
+        let temp_dir = std::env::temp_dir().join(format!("nexus-pickdir-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&temp_dir);
 
-        assert_eq!(read_mpv_conf_in_dir(&temp_dir), None);
-        assert!(write_mpv_conf_in_dir(&temp_dir, "profile=high-quality\nsub-scale=1.1\n"));
-        assert_eq!(
-            read_mpv_conf_in_dir(&temp_dir).as_deref(),
-            Some("profile=high-quality\nsub-scale=1.1\n")
-        );
+        let formatted = format_zenity_initial_dir(&temp_dir.to_string_lossy()).unwrap();
+        assert!(formatted.ends_with('/'));
+        assert!(formatted.starts_with(&temp_dir.to_string_lossy().to_string()));
+        assert_eq!(format_zenity_initial_dir(""), None);
 
         let _ = fs::remove_dir_all(&temp_dir);
     }
