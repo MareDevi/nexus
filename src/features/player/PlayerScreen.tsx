@@ -214,6 +214,14 @@ export function PlayerScreen(props: PlayerScreenProps) {
     if (!action) {
       if (playbackMpvConfigDir().trim()) {
         const mpvKey = formatMpvKeyName(e);
+        console.log(
+          "[nexus-mpv] keydown ->",
+          e.key,
+          "mods:",
+          JSON.stringify(e.modifiers),
+          "mpvKey:",
+          mpvKey,
+        );
         if (mpvKey) {
           sendCommand("keypress", { key: mpvKey });
         }
@@ -334,6 +342,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
       }}
       focusable
       captureKeys="all"
+      onLayout={() => focusPlayerRoot()}
       onKeyDown={handleKeyDown}
       onMouseMove={() => pokePlayerOsd()}
       style={{
@@ -359,8 +368,13 @@ export function PlayerScreen(props: PlayerScreenProps) {
           right: 0,
           bottom: 0,
         }}
-        onReady={() => {
+        onReady={(ev) => {
+          console.log("[nexus-mpv] ready:", JSON.stringify(ev));
+          focusPlayerRoot();
           dispatchLoad();
+        }}
+        onDebug={(ev) => {
+          console.log("[nexus-mpv] debug:", JSON.stringify(ev));
         }}
         onState={(ev) => applyMpvState(ev)}
         onTracks={(ev) => applyMpvTracks(ev.tracks)}

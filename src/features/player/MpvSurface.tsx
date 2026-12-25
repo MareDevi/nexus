@@ -40,6 +40,19 @@ export interface MpvStatsEvent {
 
 export interface MpvReadyEvent {
   apiVersion: string;
+  configDir?: string;
+  hasInputConf?: boolean;
+  vo?: string;
+  osdLevel?: string;
+  glslShaders?: string;
+}
+
+export interface MpvDebugEvent {
+  kind: string;
+  key?: string;
+  ok?: boolean;
+  error?: string | null;
+  glslShaders?: string;
 }
 
 export interface MpvErrorEvent {
@@ -58,6 +71,7 @@ export interface MpvSurfaceEvents {
   tracks: MpvTracksEvent;
   stats: MpvStatsEvent;
   error: MpvErrorEvent;
+  debug: MpvDebugEvent;
 }
 
 /**
@@ -68,6 +82,6 @@ export const MpvSurface = nativeComponent<MpvSurfaceProps, MpvSurfaceEvents>(
   "nexus/mpv-surface",
   {
     props: ["hwdec", "subFontsDir", "mpvConfigDir"],
-    events: ["ready", "state", "tracks", "stats", "error"],
+    events: ["ready", "state", "tracks", "stats", "error", "debug"],
   },
 );

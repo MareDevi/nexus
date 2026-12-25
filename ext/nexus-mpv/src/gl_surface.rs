@@ -305,9 +305,23 @@ impl NativeComponent for MpvGlSurface {
                 if let Some(key) = args.get("key").and_then(|v| v.as_str())
                     && !key.trim().is_empty()
                 {
-                    with_live_handle(&self.inner, |h| {
-                        let _ = unsafe { mpv_ffi::run_command(h, &["keypress", key.trim()]) };
-                    });
+                    let trimmed = key.trim().to_owned();
+                    let guard = self.inner.borrow();
+                    if let Some(live) = guard.live.as_ref() {
+                        let res = unsafe { mpv_ffi::run_command(live.handle.0, &["keypress", &trimmed]) };
+                        let shaders = unsafe { mpv_ffi::get_property_str(live.handle.0, "glsl-shaders") }
+                            .unwrap_or_default();
+                        guard.ctx.emit(
+                            "debug",
+                            json!({
+                                "kind": "keypress",
+                                "key": trimmed,
+                                "ok": res.is_ok(),
+                                "error": res.err(),
+                                "glslShaders": shaders,
+                            }),
+                        );
+                    }
                 }
             }
             "stop" => {
@@ -380,6 +394,29 @@ fn parse_load_request(args: &JsonValue) -> Option<LoadRequest> {
     })
 }
 
+fn fallback_mpv_config_dir_from_nexus_config() -> String {
+    let base = std::env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_owned());
+            std::path::PathBuf::from(home).join(".config")
+        });
+    let path = base.join("nexus").join("config.json");
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return String::new();
+    };
+    let Ok(val) = serde_json::from_str::<JsonValue>(&raw) else {
+        return String::new();
+    };
+    val.get("playback")
+        .and_then(|p| p.get("mpvConfigDir"))
+        .and_then(JsonValue::as_str)
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default()
+}
+
 fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     area.make_current();
     if let Some(err) = area.error() {
@@ -415,7 +452,12 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         return;
     }
 
-    let custom_conf = mpv_ffi::resolve_mpv_conf_in_dir(&mpv_config_dir);
+    let effective_mpv_config_dir = if mpv_config_dir.trim().is_empty() {
+        fallback_mpv_config_dir_from_nexus_config()
+    } else {
+        mpv_config_dir.clone()
+    };
+    let custom_conf = mpv_ffi::resolve_mpv_conf_in_dir(&effective_mpv_config_dir);
     let mut has_input_conf = false;
 
     unsafe {
@@ -573,10 +615,22 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         apply_load_request(&live, &req, &ctx);
     }
 
+    let actual_vo = unsafe { mpv_ffi::get_property_str(handle, "vo") }.unwrap_or_default();
+    let actual_shaders =
+        unsafe { mpv_ffi::get_property_str(handle, "glsl-shaders") }.unwrap_or_default();
+    let actual_osd = unsafe { mpv_ffi::get_property_str(handle, "osd-level") }.unwrap_or_default();
+
     inner.borrow_mut().live = Some(live);
     ctx.emit(
         "ready",
-        json!({ "apiVersion": mpv_ffi::client_api_version_string() }),
+        json!({
+            "apiVersion": mpv_ffi::client_api_version_string(),
+            "configDir": effective_mpv_config_dir,
+            "hasInputConf": has_input_conf,
+            "vo": actual_vo,
+            "osdLevel": actual_osd,
+            "glslShaders": actual_shaders,
+        }),
     );
 }
 
