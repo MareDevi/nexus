@@ -1,4 +1,4 @@
-import { Scroll, Text, View, signal } from "nsh";
+import { Clipboard, Scroll, Text, View, signal } from "nsh";
 import {
   Badge,
   Button,
@@ -661,9 +661,26 @@ export function SettingsScreen(props: SettingsScreenProps) {
                             </View>
                           </View>
 
-                          <Text class="text-muted-foreground" style={{ fontSize: 11.5 }}>
-                            平台应用回调地址（Redirect URL）请填写：{redirectUri}
-                          </Text>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            <Text class="text-muted-foreground" style={{ fontSize: 11.5 }}>
+                              平台应用回调地址（Redirect URL）请填写：{redirectUri}
+                            </Text>
+                            <Button
+                              icon="copy"
+                              size="icon-sm"
+                              variant="ghost"
+                              accessibilityLabel={`复制 ${adapter.displayName} 回调地址`}
+                              onPress={() => {
+                                void Clipboard.writeText(redirectUri).then((res) => {
+                                  toast(
+                                    res === "failed"
+                                      ? "复制回调地址失败"
+                                      : `已复制 ${adapter.displayName} 回调地址`,
+                                  );
+                                });
+                              }}
+                            />
+                          </View>
 
                           <View style={{ flexDirection: "row", gap: 10 }}>
                             <View style={{ flex: 1, gap: 4 }}>
