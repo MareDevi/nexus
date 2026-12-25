@@ -136,6 +136,10 @@ impl DmabufPaintable {
                         .set_modifier(frame.modifier)
                         .set_n_planes(frame.planes.len() as u32);
 
+                    if frame.rec2100_pq {
+                        builder = builder.set_color_state(Some(&gdk::ColorState::rec2100_pq()));
+                    }
+
                     for (i, plane) in frame.planes.iter().enumerate() {
                         builder = unsafe { builder.set_fd(i as u32, plane.fd.as_raw_fd()) }
                             .set_offset(i as u32, plane.offset)

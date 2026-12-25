@@ -3,6 +3,7 @@
 
 #![cfg(target_os = "linux")]
 
+mod color;
 mod dmabuf;
 mod drm;
 mod surface;
@@ -22,6 +23,7 @@ use wl_proxy::client::ClientHandler;
 use wl_proxy::global_mapper::GlobalMapper;
 use wl_proxy::object::{Object, ObjectCoreApi, ObjectRcUtils};
 use wl_proxy::protocols::ObjectInterface;
+use wl_proxy::protocols::color_management_v1::wp_color_manager_v1::WpColorManagerV1;
 use wl_proxy::protocols::drm::wl_drm::WlDrm;
 use wl_proxy::protocols::fractional_scale_v1::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wl_proxy::protocols::fractional_scale_v1::wp_fractional_scale_v1::WpFractionalScaleV1;
@@ -78,6 +80,7 @@ pub struct DmabufFrame {
     pub format: u32,
     pub modifier: u64,
     pub planes: Vec<DmabufPlane>,
+    pub rec2100_pq: bool,
     buffer_id: u64,
     event_tx: flume::Sender<ProxyEvent>,
 }
@@ -331,7 +334,9 @@ impl WlRegistryHandler for RegistryHandler {
 
             self.mapper.forward_bind(slf, name, &id);
 
-            if let Some(compositor) = compositor {
+            if let Some(manager) = id.try_downcast::<WpColorManagerV1>() {
+                manager.set_handler(color::ColorManager);
+            } else if let Some(compositor) = compositor {
                 compositor.set_handler(CompositorHandler {
                     state: Rc::clone(&self.state),
                 });

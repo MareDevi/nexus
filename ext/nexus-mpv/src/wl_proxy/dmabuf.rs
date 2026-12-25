@@ -97,6 +97,7 @@ impl BufferInfo {
     pub fn to_frame(
         &self,
         buffer_id: u64,
+        rec2100_pq: bool,
         event_tx: flume::Sender<ProxyEvent>,
     ) -> Option<DmabufFrame> {
         let planes = self
@@ -118,6 +119,7 @@ impl BufferInfo {
             format: self.format,
             modifier: self.modifier,
             planes,
+            rec2100_pq,
             buffer_id,
             event_tx,
         })

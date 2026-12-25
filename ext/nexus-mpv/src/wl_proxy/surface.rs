@@ -1,6 +1,6 @@
 #![cfg(target_os = "linux")]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use wl_proxy::object::ObjectCoreApi;
@@ -26,11 +26,15 @@ pub(crate) struct CompositorHandler {
 }
 
 impl WlCompositorHandler for CompositorHandler {
-    fn handle_create_surface(&mut self, _slf: &Rc<WlCompositor>, id: &Rc<WlSurface>) {
+    fn handle_create_surface(&mut self, slf: &Rc<WlCompositor>, id: &Rc<WlSurface>) {
+        // Color feedback needs a real surface. Keep it roleless and unmapped:
+        // GTK owns presentation, so only create and destroy reach the compositor.
+        slf.send_create_surface(id);
         id.set_forward_to_server(false);
         id.set_handler(SurfaceHandler {
             shared: Rc::clone(&self.state),
             pending_buffer: None,
+            rec2100_pq: Rc::default(),
             pending_callbacks: Vec::new(),
         });
 
@@ -141,7 +145,8 @@ impl WpFractionalScaleV1Handler for FractionalScaleHandler {
     }
 }
 
-struct SurfaceHandler {
+pub(super) struct SurfaceHandler {
+    pub rec2100_pq: Rc<Cell<bool>>,
     shared: Rc<RefCell<SharedState>>,
     pending_buffer: Option<Option<Rc<WlBuffer>>>,
     pending_callbacks: Vec<Rc<WlCallback>>,
@@ -154,7 +159,7 @@ impl WlSurfaceHandler for SurfaceHandler {
             .borrow_mut()
             .surfaces
             .retain(|surface| surface.unique_id() != surface_id);
-        slf.delete_id();
+        slf.send_destroy();
     }
 
     fn handle_attach(
@@ -192,7 +197,11 @@ impl WlSurfaceHandler for SurfaceHandler {
             Some(None) => SurfaceContentUpdate::Clear,
             Some(Some(buffer)) => {
                 if let Some(info) = state.buffer_info.get(&buffer.unique_id()) {
-                    match info.to_frame(buffer.unique_id(), state.event_tx.clone()) {
+                    match info.to_frame(
+                        buffer.unique_id(),
+                        self.rec2100_pq.get(),
+                        state.event_tx.clone(),
+                    ) {
                         Some(frame) => SurfaceContentUpdate::Frame(frame),
                         None => {
                             buffer.send_release();
