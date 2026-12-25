@@ -488,3 +488,74 @@ export function resolvePlayerShortcut(key: string): PlayerShortcutAction | null 
       return null;
   }
 }
+
+const MODIFIER_ONLY_KEYS = new Set([
+  "Control",
+  "Shift",
+  "Alt",
+  "Meta",
+  "Super",
+  "AltGraph",
+  "CapsLock",
+  "NumLock",
+  "ScrollLock",
+  "Unidentified",
+]);
+
+const DOM_TO_MPV_KEY: Record<string, string> = {
+  " ": "SPACE",
+  Spacebar: "SPACE",
+  Enter: "ENTER",
+  Escape: "ESC",
+  Backspace: "BS",
+  Tab: "TAB",
+  Delete: "DEL",
+  Insert: "INS",
+  Home: "HOME",
+  End: "END",
+  PageUp: "PGUP",
+  PageDown: "PGDWN",
+  ArrowUp: "UP",
+  ArrowDown: "DOWN",
+  ArrowLeft: "LEFT",
+  ArrowRight: "RIGHT",
+};
+
+/**
+ * Converts a DOM/NSH KeyEvent into mpv `keypress` / `input.conf` key notation
+ * (e.g. `Ctrl+1`, `Ctrl+0`, `Alt+s`, `F1`, `g`).
+ */
+export function formatMpvKeyName(event: {
+  key: string;
+  modifiers?: {
+    control?: boolean;
+    alt?: boolean;
+    shift?: boolean;
+    platform?: boolean;
+  };
+}): string | null {
+  const raw = event.key;
+  if (!raw || MODIFIER_ONLY_KEYS.has(raw)) return null;
+
+  const mods = event.modifiers ?? {};
+  const hasCtrlOrAltOrMeta = Boolean(mods.control || mods.alt || mods.platform);
+
+  let base: string | null = DOM_TO_MPV_KEY[raw] ?? null;
+  if (!base && /^F([1-9]|1[0-2])$/.test(raw)) {
+    base = raw;
+  }
+  if (!base && raw.length === 1) {
+    base = hasCtrlOrAltOrMeta ? raw.toLowerCase() : raw;
+  }
+  if (!base) return null;
+
+  const prefixes: string[] = [];
+  if (mods.control) prefixes.push("Ctrl");
+  if (mods.alt) prefixes.push("Alt");
+  if (mods.shift && (hasCtrlOrAltOrMeta || raw.length > 1)) {
+    prefixes.push("Shift");
+  }
+  if (mods.platform) prefixes.push("Meta");
+
+  return prefixes.length > 0 ? `${prefixes.join("+")}+${base}` : base;
+}

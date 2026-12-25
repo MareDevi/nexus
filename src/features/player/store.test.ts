@@ -6,6 +6,7 @@ import {
   dismissSkipSegment,
   findActiveChapter,
   formatCacheSizeMb,
+  formatMpvKeyName,
   formatPlaybackClock,
   formatResolutionTag,
   playerDismissedSkipKey,
@@ -59,6 +60,15 @@ test("resolvePlayerShortcut maps Space, arrows, M, F, I, and Escape cleanly", ()
   expect(resolvePlayerShortcut("Enter")).toEqual({ type: "skipActiveSegment" });
   expect(resolvePlayerShortcut("Escape")).toEqual({ type: "escape" });
   expect(resolvePlayerShortcut("z")).toBeNull();
+
+  expect(formatMpvKeyName({ key: "1", modifiers: { control: true } })).toBe("Ctrl+1");
+  expect(formatMpvKeyName({ key: "0", modifiers: { control: true } })).toBe("Ctrl+0");
+  expect(formatMpvKeyName({ key: "S", modifiers: { control: true, shift: true } })).toBe(
+    "Ctrl+Shift+s",
+  );
+  expect(formatMpvKeyName({ key: "g", modifiers: {} })).toBe("g");
+  expect(formatMpvKeyName({ key: "F1", modifiers: {} })).toBe("F1");
+  expect(formatMpvKeyName({ key: "Control", modifiers: { control: true } })).toBeNull();
 });
 
 test("activeVisibleSkipSegment respects dismissal and playbackPreferences round-trips", () => {

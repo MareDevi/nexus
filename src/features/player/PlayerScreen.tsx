@@ -31,6 +31,7 @@ import {
   dismissSkipSegment,
   findActiveChapter,
   formatCacheSizeMb,
+  formatMpvKeyName,
   formatPlaybackClock,
   formatResolutionTag,
   playerActivePopover,
@@ -201,8 +202,19 @@ export function PlayerScreen(props: PlayerScreenProps) {
   }
 
   function handleKeyDown(e: KeyEvent) {
-    const action = resolvePlayerShortcut(e.key);
-    if (!action) return;
+    const hasModifier = Boolean(
+      e.modifiers.control || e.modifiers.alt || e.modifiers.platform,
+    );
+    const action = hasModifier ? null : resolvePlayerShortcut(e.key);
+    if (!action) {
+      if (playbackMpvConfigDir().trim()) {
+        const mpvKey = formatMpvKeyName(e);
+        if (mpvKey) {
+          sendCommand("keypress", { key: mpvKey });
+        }
+      }
+      return;
+    }
     switch (action.type) {
       case "togglePause":
         handleTogglePause();

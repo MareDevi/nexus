@@ -223,15 +223,27 @@ pub unsafe fn load_config_file(handle: *mut mpv_handle, path: &std::path::Path) 
     }
 }
 
-/// Resolves `<dir>/mpv.conf` inside a user-selected MPV configuration directory.
-pub fn resolve_mpv_conf_in_dir(config_dir: &str) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+#[derive(Debug, PartialEq, Eq)]
+pub struct MpvConfigPaths {
+    pub dir: std::path::PathBuf,
+    pub mpv_conf: std::path::PathBuf,
+    pub input_conf: std::path::PathBuf,
+}
+
+/// Resolves `mpv.conf` and `input.conf` inside a user-selected MPV configuration directory.
+pub fn resolve_mpv_conf_in_dir(config_dir: &str) -> Option<MpvConfigPaths> {
     let trimmed = config_dir.trim();
     if trimmed.is_empty() {
         return None;
     }
     let dir = std::path::PathBuf::from(trimmed);
-    let conf = dir.join("mpv.conf");
-    Some((dir, conf))
+    let mpv_conf = dir.join("mpv.conf");
+    let input_conf = dir.join("input.conf");
+    Some(MpvConfigPaths {
+        dir,
+        mpv_conf,
+        input_conf,
+    })
 }
 
 /// Safe helper for `mpv_set_property_string`.
@@ -423,9 +435,10 @@ mod tests {
     #[test]
     fn resolves_mpv_conf_in_selected_config_dir() {
         assert_eq!(resolve_mpv_conf_in_dir("   "), None);
-        let (dir, conf) = resolve_mpv_conf_in_dir("/home/u/.config/mpv").unwrap();
-        assert_eq!(dir, std::path::PathBuf::from("/home/u/.config/mpv"));
-        assert_eq!(conf, std::path::PathBuf::from("/home/u/.config/mpv/mpv.conf"));
+        let paths = resolve_mpv_conf_in_dir("/home/u/.config/mpv").unwrap();
+        assert_eq!(paths.dir, std::path::PathBuf::from("/home/u/.config/mpv"));
+        assert_eq!(paths.mpv_conf, std::path::PathBuf::from("/home/u/.config/mpv/mpv.conf"));
+        assert_eq!(paths.input_conf, std::path::PathBuf::from("/home/u/.config/mpv/input.conf"));
     }
 
     #[cfg(target_os = "linux")]

@@ -220,14 +220,16 @@ impl NativeComponent for MpvGlSurface {
             }
             "togglePause" => {
                 with_live_handle(&self.inner, |h| {
-                    let _ = unsafe { mpv_ffi::run_command(h, &["cycle", "pause"]) };
+                    let _ = unsafe { mpv_ffi::run_command(h, &["no-osd", "cycle", "pause"]) };
                 });
             }
             "seek" => {
                 if let Some(sec) = args.get("seconds").and_then(|v| v.as_f64()) {
                     let s = format!("{:.3}", sec.max(0.0));
                     with_live_handle(&self.inner, |h| {
-                        let _ = unsafe { mpv_ffi::run_command(h, &["seek", &s, "absolute"]) };
+                        let _ = unsafe {
+                            mpv_ffi::run_command(h, &["no-osd", "seek", &s, "absolute"])
+                        };
                     });
                 }
             }
@@ -235,7 +237,9 @@ impl NativeComponent for MpvGlSurface {
                 if let Some(delta) = args.get("seconds").and_then(|v| v.as_f64()) {
                     let s = format!("{:.3}", delta);
                     with_live_handle(&self.inner, |h| {
-                        let _ = unsafe { mpv_ffi::run_command(h, &["seek", &s, "relative"]) };
+                        let _ = unsafe {
+                            mpv_ffi::run_command(h, &["no-osd", "seek", &s, "relative"])
+                        };
                     });
                 }
             }
@@ -289,8 +293,20 @@ impl NativeComponent for MpvGlSurface {
                     let lang = args.get("lang").and_then(|v| v.as_str()).unwrap_or("");
                     with_live_handle(&self.inner, |h| {
                         let _ = unsafe {
-                            mpv_ffi::run_command(h, &["sub-add", url, "select", title, lang])
+                            mpv_ffi::run_command(
+                                h,
+                                &["no-osd", "sub-add", url, "select", title, lang],
+                            )
                         };
+                    });
+                }
+            }
+            "keypress" => {
+                if let Some(key) = args.get("key").and_then(|v| v.as_str())
+                    && !key.trim().is_empty()
+                {
+                    with_live_handle(&self.inner, |h| {
+                        let _ = unsafe { mpv_ffi::run_command(h, &["keypress", key.trim()]) };
                     });
                 }
             }
@@ -415,19 +431,28 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
 
         // When user selected a custom MPV config directory (e.g. ~/.config/mpv),
         // set `config-dir` so `~~/` paths (shaders/scripts/fonts) resolve there,
-        // load `<dir>/mpv.conf` if present, then re-enforce embedded GtkGLArea invariants.
-        if let Some((dir, conf_path)) = custom_conf
-            && dir.is_dir()
+        // load `<dir>/mpv.conf` and `<dir>/input.conf` if present, then re-enforce
+        // embedded GtkGLArea invariants.
+        let mut has_input_conf = false;
+        if let Some(paths) = custom_conf
+            && paths.dir.is_dir()
         {
-            let dir_str = dir.to_string_lossy();
+            let dir_str = paths.dir.to_string_lossy();
             let _ = mpv_ffi::set_option_str(handle, "config-dir", &dir_str);
-            if conf_path.is_file() {
-                let _ = mpv_ffi::load_config_file(handle, &conf_path);
+            if paths.mpv_conf.is_file() {
+                let _ = mpv_ffi::load_config_file(handle, &paths.mpv_conf);
+            }
+            if paths.input_conf.is_file() {
+                let input_str = paths.input_conf.to_string_lossy();
+                let _ = mpv_ffi::set_option_str(handle, "input-conf", &input_str);
+                has_input_conf = true;
             }
         }
         let _ = mpv_ffi::set_option_str(handle, "vo", "libmpv");
         let _ = mpv_ffi::set_option_str(handle, "osc", "no");
-        let _ = mpv_ffi::set_option_str(handle, "osd-level", "0");
+        // Allow `show-text` feedback from user's input.conf (e.g. shader switching),
+        // while keeping Nexus's own transport commands silent via `no-osd`.
+        let _ = mpv_ffi::set_option_str(handle, "osd-level", if has_input_conf { "1" } else { "0" });
         let _ = mpv_ffi::set_option_str(handle, "input-default-bindings", "no");
         let _ = mpv_ffi::set_option_str(handle, "input-vo-keyboard", "no");
     }

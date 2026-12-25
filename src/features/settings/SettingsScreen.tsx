@@ -507,7 +507,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
                         自定义 MPV 配置目录
                       </Text>
                       <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                        选择本机 MPV 配置文件夹（如 {ConfigStore.defaultMpvConfigDir()}），自动加载其中的 mpv.conf、着色器与字体，下次打开视频时生效
+                        选择本机 MPV 配置文件夹（如 {ConfigStore.defaultMpvConfigDir()}），自动加载其中的 mpv.conf、input.conf（支持着色器切换快捷键）、着色器与字体，下次打开视频时生效
                       </Text>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                         <View style={{ flex: 1 }}>
