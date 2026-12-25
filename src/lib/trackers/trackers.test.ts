@@ -7,15 +7,20 @@ import { bangumiTracker } from "./bangumi";
 import { malTracker } from "./mal";
 import { createOAuthState, createPkceVerifier } from "./pkce";
 import {
+  authorizeTrackerWithBrowser,
   bindTrackerRemoteId,
   disconnectTracker,
   flushTrackerRetryQueue,
+  getTrackerClientSecret,
+  getTrackerRedirectUri,
   hydrateTrackerPreferences,
+  saveTrackerClientSecret,
   saveTrackerTokens,
   setTrackerAutoSync,
   setTrackerSyncThreshold,
   syncPlaybackProgressToTrackers,
   trackerRetryQueue,
+  updateTrackerAccountConfig,
 } from "./store";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -221,6 +226,25 @@ test("auto-sync triggers at >=85% threshold, enqueues failed syncs, and flushes 
     else SecretStore.deleteSecret("tracker:anilist:access");
     if (prevMal) SecretStore.setSecret("tracker:mal:access", prevMal);
     else SecretStore.deleteSecret("tracker:mal:access");
+    hydrateTrackerPreferences(null);
+  }
+});
+
+test("AniList/Bangumi browser auth requires Client Secret and exposes exact redirect URI", async () => {
+  const prevSecret = getTrackerClientSecret("anilist");
+  try {
+    hydrateTrackerPreferences(null);
+    updateTrackerAccountConfig("anilist", { clientId: "61477", redirectPort: 43821 });
+    saveTrackerClientSecret("anilist", "");
+
+    expect(getTrackerRedirectUri("anilist")).toBe("http://127.0.0.1:43821/callback");
+    const blocked = await authorizeTrackerWithBrowser("anilist");
+    expect(blocked).toBe(false);
+
+    saveTrackerClientSecret("anilist", "sec_test_123");
+    expect(getTrackerClientSecret("anilist")).toBe("sec_test_123");
+  } finally {
+    saveTrackerClientSecret("anilist", prevSecret);
     hydrateTrackerPreferences(null);
   }
 });

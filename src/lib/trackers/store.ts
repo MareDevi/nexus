@@ -38,7 +38,14 @@ export const trackerAuthStatus = signal<Record<TrackerId, boolean>>({
   anilist: false,
   mal: false,
 });
+export const trackerClientSecrets = signal<Record<TrackerId, string>>({
+  bangumi: "",
+  anilist: "",
+  mal: "",
+});
 export const trackerAuthorizingId = signal<TrackerId | null>(null);
+
+let authGeneration = 0;
 
 /** Live tracker entries for the currently viewed DetailScreen item. */
 export const detailTrackerEntries = signal<Partial<Record<TrackerId, TrackerEntryStatus>>>({});
@@ -62,6 +69,38 @@ function refreshTokenKey(id: TrackerId): string {
   return `tracker:${id}:refresh`;
 }
 
+function clientSecretKey(id: TrackerId): string {
+  return `tracker:${id}:client_secret`;
+}
+
+export function getTrackerClientSecret(id: TrackerId): string {
+  try {
+    return SecretStore.getSecret(clientSecretKey(id)) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveTrackerClientSecret(id: TrackerId, secret: string): void {
+  const clean = secret.trim();
+  try {
+    if (clean) {
+      SecretStore.setSecret(clientSecretKey(id), clean);
+    } else {
+      SecretStore.deleteSecret(clientSecretKey(id));
+    }
+  } catch {
+    // ignore missing secret backend
+  }
+  trackerClientSecrets.set({ ...trackerClientSecrets(), [id]: clean });
+}
+
+export function getTrackerRedirectUri(id: TrackerId): string {
+  const cfg = trackerAccounts()[id];
+  const port = cfg.redirectPort || getTrackerAdapter(id).defaultRedirectPort;
+  return `http://127.0.0.1:${port}/callback`;
+}
+
 export function getTrackerAccessToken(id: TrackerId): string {
   try {
     return SecretStore.getSecret(accessTokenKey(id)) || "";
@@ -75,6 +114,11 @@ export function refreshTrackerAuthFlags(): void {
     bangumi: Boolean(getTrackerAccessToken("bangumi")),
     anilist: Boolean(getTrackerAccessToken("anilist")),
     mal: Boolean(getTrackerAccessToken("mal")),
+  });
+  trackerClientSecrets.set({
+    bangumi: getTrackerClientSecret("bangumi"),
+    anilist: getTrackerClientSecret("anilist"),
+    mal: getTrackerClientSecret("mal"),
   });
 }
 
@@ -196,17 +240,30 @@ export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | 
   refreshTrackerAuthFlags();
 }
 
+export function cancelTrackerAuthorization(): void {
+  authGeneration += 1;
+  trackerAuthorizingId.set(null);
+}
+
 export async function authorizeTrackerWithBrowser(
   id: TrackerId,
   fetcher: FetchLike = fetch,
 ): Promise<boolean> {
   const adapter = getTrackerAdapter(id);
-  const config = trackerAccounts()[id];
+  const baseConfig = trackerAccounts()[id];
+  const secret = getTrackerClientSecret(id) || baseConfig.clientSecret?.trim() || "";
+  const config: TrackerAccountConfig = { ...baseConfig, clientSecret: secret };
+
   if (!config.clientId.trim()) {
     toast(`请先填写 ${adapter.displayName} 的 Client ID`);
     return false;
   }
+  if ((id === "anilist" || id === "bangumi") && !secret) {
+    toast(`${adapter.displayName} 浏览器授权需要同时填写 Client Secret`);
+    return false;
+  }
 
+  const gen = ++authGeneration;
   trackerAuthorizingId.set(id);
   try {
     const state = createOAuthState();
@@ -222,6 +279,8 @@ export async function authorizeTrackerWithBrowser(
     }
 
     const rawResult = await callbackPromise;
+    if (gen !== authGeneration) return false;
+
     const parsed = JSON.parse(rawResult) as { ok?: boolean; code?: string; error?: string };
     if (!parsed.ok || !parsed.code) {
       toast(parsed.error || `${adapter.displayName} 授权未完成`);
@@ -235,14 +294,17 @@ export async function authorizeTrackerWithBrowser(
       auth.codeVerifier,
       fetcher,
     );
+    if (gen !== authGeneration) return false;
     saveTrackerTokens(id, tokens);
     toast(`${adapter.displayName} 授权成功`);
     return true;
   } catch (err) {
-    toast(err instanceof Error ? err.message : `${adapter.displayName} 授权失败`);
+    if (gen === authGeneration) {
+      toast(err instanceof Error ? err.message : `${adapter.displayName} 授权失败`);
+    }
     return false;
   } finally {
-    if (trackerAuthorizingId() === id) {
+    if (gen === authGeneration && trackerAuthorizingId() === id) {
       trackerAuthorizingId.set(null);
     }
   }

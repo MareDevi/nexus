@@ -26,8 +26,11 @@ import {
 import {
   DEFAULT_SYNC_THRESHOLD_OPTIONS,
   authorizeTrackerWithBrowser,
+  cancelTrackerAuthorization,
   disconnectTracker,
   flushTrackerRetryQueue,
+  getTrackerRedirectUri,
+  saveTrackerClientSecret,
   saveTrackerManualToken,
   setTrackerAutoSync,
   setTrackerSyncThreshold,
@@ -36,6 +39,7 @@ import {
   trackerAuthorizingId,
   trackerAutoSyncEnabled,
   trackerAutoSyncThreshold,
+  trackerClientSecrets,
   trackerRetryQueue,
   updateTrackerAccountConfig,
 } from "../../lib/trackers/store";
@@ -621,6 +625,8 @@ export function SettingsScreen(props: SettingsScreenProps) {
                       const connected = trackerAuthStatus()[id];
                       const busy = trackerAuthorizingId() === id;
                       const tokenDraft = manualTokens()[id];
+                      const secretVal = trackerClientSecrets()[id];
+                      const redirectUri = getTrackerRedirectUri(id);
 
                       return (
                         <View class="border-t border-border pt-4" style={{ gap: 12 }}>
@@ -655,10 +661,14 @@ export function SettingsScreen(props: SettingsScreenProps) {
                             </View>
                           </View>
 
+                          <Text class="text-muted-foreground" style={{ fontSize: 11.5 }}>
+                            平台应用回调地址（Redirect URL）请填写：{redirectUri}
+                          </Text>
+
                           <View style={{ flexDirection: "row", gap: 10 }}>
                             <View style={{ flex: 1, gap: 4 }}>
                               <Text class="text-muted-foreground" style={{ fontSize: 11.5 }}>
-                                应用 Client ID（回调端口 {cfg.redirectPort}）
+                                应用 Client ID
                               </Text>
                               <Input
                                 value={cfg.clientId}
@@ -670,24 +680,29 @@ export function SettingsScreen(props: SettingsScreenProps) {
                             </View>
                             <View style={{ flex: 1, gap: 4 }}>
                               <Text class="text-muted-foreground" style={{ fontSize: 11.5 }}>
-                                或直接粘贴个人访问令牌
+                                {id === "mal" ? "应用 Client Secret（可选）" : "应用 Client Secret"}
                               </Text>
                               <Input
-                                value={tokenDraft}
-                                placeholder="粘贴访问令牌后点击保存"
-                                onChange={(e) => setManualTokenDraft(id, e.value)}
+                                value={secretVal}
+                                type="password"
+                                placeholder={`填写 ${adapter.displayName} Client Secret`}
+                                onChange={(e) => saveTrackerClientSecret(id, e.value)}
                               />
                             </View>
                           </View>
 
-                          <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
-                            <Button
-                              label={busy ? "等待浏览器授权…" : "浏览器授权"}
-                              size="sm"
-                              variant="default"
-                              disabled={busy}
-                              onPress={() => void authorizeTrackerWithBrowser(id)}
-                            />
+                          <View style={{ flexDirection: "row", gap: 10, alignItems: "flex-end" }}>
+                            <View style={{ flex: 1, gap: 4 }}>
+                              <Text class="text-muted-foreground" style={{ fontSize: 11.5 }}>
+                                或直接粘贴个人访问令牌（无需配置回调地址）
+                              </Text>
+                              <Input
+                                value={tokenDraft}
+                                type="password"
+                                placeholder="粘贴访问令牌后点击保存"
+                                onChange={(e) => setManualTokenDraft(id, e.value)}
+                              />
+                            </View>
                             <Button
                               label="保存令牌"
                               size="sm"
@@ -699,6 +714,24 @@ export function SettingsScreen(props: SettingsScreenProps) {
                                 }
                               }}
                             />
+                          </View>
+
+                          <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+                            <Button
+                              label={busy ? "等待浏览器授权…" : "浏览器授权"}
+                              size="sm"
+                              variant="default"
+                              disabled={busy}
+                              onPress={() => void authorizeTrackerWithBrowser(id)}
+                            />
+                            {busy ? (
+                              <Button
+                                label="取消等待"
+                                size="sm"
+                                variant="outline"
+                                onPress={() => cancelTrackerAuthorization()}
+                              />
+                            ) : null}
                             {connected ? (
                               <Button
                                 label="断开连接"
