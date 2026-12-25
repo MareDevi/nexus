@@ -10,9 +10,19 @@ import {
   Input,
   Separator,
   Switch,
+  Textarea,
   toast,
 } from "nsh-shadcn";
 import { ConfigStore } from "nexus-native";
+import {
+  HWDEC_OPTIONS,
+  playbackAutoPlayNext,
+  playbackAutoSkipIntro,
+  playbackHwdec,
+  playbackSkipIntroEnabled,
+  playbackSubFontsDir,
+  type HwdecMode,
+} from "../player/preferences";
 import {
   DEFAULT_SYNC_THRESHOLD_OPTIONS,
   authorizeTrackerWithBrowser,
@@ -54,7 +64,7 @@ import {
   savedServers,
 } from "../../lib/emby/store";
 
-type SettingsSection = "appearance" | "servers" | "trackers";
+type SettingsSection = "appearance" | "playback" | "servers" | "trackers";
 
 export interface SettingsScreenProps {
   onDiagnostics: () => void;
@@ -64,12 +74,26 @@ export interface SettingsScreenProps {
 
 export function SettingsScreen(props: SettingsScreenProps) {
   const section = signal<SettingsSection>("appearance");
+  const mpvConfDraft = signal<string>(ConfigStore.readMpvConf());
   const manualTokens = signal<Record<TrackerId, string>>({
     bangumi: "",
     anilist: "",
     mal: "",
   });
   const retryingTrackers = signal<boolean>(false);
+
+  function handleHwdec(mode: HwdecMode) {
+    playbackHwdec.set(mode);
+    persistAppConfig();
+  }
+
+  function handleSaveMpvConf() {
+    if (ConfigStore.writeMpvConf(mpvConfDraft())) {
+      toast("播放配置已保存，下次打开视频时生效");
+    } else {
+      toast("保存播放配置失败，请检查配置目录权限");
+    }
+  }
 
   function setManualTokenDraft(id: TrackerId, value: string) {
     manualTokens.set({ ...manualTokens(), [id]: value });
@@ -153,6 +177,15 @@ export function SettingsScreen(props: SettingsScreenProps) {
               icon="settings-2"
               variant={section() === "appearance" ? "secondary" : "ghost"}
               onPress={() => section.set("appearance")}
+            />
+            <Button
+              label="播放与字幕"
+              icon="audio-waveform"
+              variant={section() === "playback" ? "secondary" : "ghost"}
+              onPress={() => {
+                mpvConfDraft.set(ConfigStore.readMpvConf());
+                section.set("playback");
+              }}
             />
             <Button
               label="服务器管理"
@@ -292,6 +325,179 @@ export function SettingsScreen(props: SettingsScreenProps) {
                           playerForceDark.set(e.checked);
                           persistAppConfig();
                         }}
+                      />
+                    </View>
+                  </View>
+                </CardContent>
+              </Card>
+            ) : null}
+
+            {section() === "playback" ? (
+              <Card>
+                <CardHeader>
+                  <CardTitle title="播放与字幕" />
+                  <CardDescription description="配置硬件解码、剧集连播、片头片尾跳过、外挂字体目录与自定义高级参数" />
+                </CardHeader>
+                <CardContent>
+                  <View style={{ gap: 18 }}>
+                    <View style={{ gap: 8 }}>
+                      <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
+                        硬件视频解码
+                      </Text>
+                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                        {HWDEC_OPTIONS.map((opt) => (
+                          <Button
+                            label={opt.label}
+                            size="sm"
+                            variant={playbackHwdec() === opt.value ? "default" : "outline"}
+                            onPress={() => handleHwdec(opt.value)}
+                          />
+                        ))}
+                      </View>
+                    </View>
+
+                    <Separator />
+
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 16,
+                      }}
+                    >
+                      <View style={{ gap: 2, flex: 1 }}>
+                        <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
+                          剧集自动连播
+                        </Text>
+                        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                          当前集临近结束（≤15 秒）时展示下一集倒计时浮卡并自动衔接播放
+                        </Text>
+                      </View>
+                      <Switch
+                        checked={playbackAutoPlayNext()}
+                        accessibilityLabel="剧集自动连播"
+                        onCheckedChange={(e) => {
+                          playbackAutoPlayNext.set(e.checked);
+                          persistAppConfig();
+                        }}
+                      />
+                    </View>
+
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 16,
+                      }}
+                    >
+                      <View style={{ gap: 2, flex: 1 }}>
+                        <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
+                          跳过片头 / 片尾提示
+                        </Text>
+                        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                          进入片头或片尾区间时在右下角显示快捷键跳过胶囊按钮（Enter）
+                        </Text>
+                      </View>
+                      <Switch
+                        checked={playbackSkipIntroEnabled()}
+                        accessibilityLabel="跳过片头片尾提示"
+                        onCheckedChange={(e) => {
+                          playbackSkipIntroEnabled.set(e.checked);
+                          persistAppConfig();
+                        }}
+                      />
+                    </View>
+
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 16,
+                      }}
+                    >
+                      <View style={{ gap: 2, flex: 1 }}>
+                        <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
+                          自动跳过片头
+                        </Text>
+                        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                          检测到片头区间时无需按键直接跳过
+                        </Text>
+                      </View>
+                      <Switch
+                        checked={playbackAutoSkipIntro()}
+                        accessibilityLabel="自动跳过片头"
+                        onCheckedChange={(e) => {
+                          playbackAutoSkipIntro.set(e.checked);
+                          persistAppConfig();
+                        }}
+                      />
+                    </View>
+
+                    <Separator />
+
+                    <View style={{ gap: 8 }}>
+                      <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
+                        外挂字幕字体目录
+                      </Text>
+                      <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                        用于特效字幕缺字回退（例如 ~/.local/share/fonts/anime）
+                      </Text>
+                      <View style={{ flexDirection: "row", gap: 8 }}>
+                        <View style={{ flex: 1 }}>
+                          <Input
+                            value={playbackSubFontsDir()}
+                            placeholder="留空则使用系统默认字体目录"
+                            onChange={(e) => {
+                              playbackSubFontsDir.set(e.value);
+                              persistAppConfig();
+                            }}
+                          />
+                        </View>
+                        {playbackSubFontsDir() ? (
+                          <Button
+                            label="清空"
+                            size="sm"
+                            variant="outline"
+                            onPress={() => {
+                              playbackSubFontsDir.set("");
+                              persistAppConfig();
+                            }}
+                          />
+                        ) : null}
+                      </View>
+                    </View>
+
+                    <Separator />
+
+                    <View style={{ gap: 8 }}>
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                        }}
+                      >
+                        <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
+                          自定义高级配置（mpv.conf）
+                        </Text>
+                        <Button
+                          label="保存配置"
+                          size="sm"
+                          variant="default"
+                          onPress={handleSaveMpvConf}
+                        />
+                      </View>
+                      <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                        配置文件路径：{ConfigStore.mpvConfPath()}（用于着色器、缩放算法与音频参数）
+                      </Text>
+                      <Textarea
+                        value={mpvConfDraft()}
+                        placeholder={"# 示例：\n# profile=high-quality\n# scale=ewa_lanczossharp\n# sub-scale=1.05"}
+                        style={{ minHeight: 120 }}
+                        onChange={(e) => mpvConfDraft.set(e.value)}
                       />
                     </View>
                   </View>

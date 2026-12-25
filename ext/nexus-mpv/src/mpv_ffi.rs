@@ -102,6 +102,7 @@ unsafe extern "C" {
         name: *const c_char,
         data: *const c_char,
     ) -> c_int;
+    pub fn mpv_load_config_file(ctx: *mut mpv_handle, filename: *const c_char) -> c_int;
     pub fn mpv_get_property_string(ctx: *mut mpv_handle, name: *const c_char) -> *mut c_char;
     pub fn mpv_command(ctx: *mut mpv_handle, args: *const *const c_char) -> c_int;
     pub fn mpv_command_async(
@@ -207,6 +208,36 @@ pub unsafe fn set_option_str(handle: *mut mpv_handle, name: &str, value: &str) -
     } else {
         Ok(())
     }
+}
+
+/// Safe helper for `mpv_load_config_file`.
+#[cfg(target_os = "linux")]
+pub unsafe fn load_config_file(handle: *mut mpv_handle, path: &std::path::Path) -> Result<(), String> {
+    let raw = path.to_string_lossy();
+    let c_path = CString::new(raw.as_ref()).map_err(|_| format!("invalid config path: {raw}"))?;
+    let rc = unsafe { mpv_load_config_file(handle, c_path.as_ptr()) };
+    if rc < 0 {
+        Err(format!("mpv config load failed: {}", error_message(rc)))
+    } else {
+        Ok(())
+    }
+}
+
+/// Resolves `~/.config/nexus/mpv.conf` respecting `XDG_CONFIG_HOME`.
+pub fn resolve_mpv_conf_path(
+    xdg_config_home: Option<&str>,
+    home: Option<&str>,
+) -> std::path::PathBuf {
+    if let Some(xdg) = xdg_config_home
+        && !xdg.trim().is_empty()
+    {
+        return std::path::PathBuf::from(xdg.trim()).join("nexus").join("mpv.conf");
+    }
+    let base = home.filter(|h| !h.trim().is_empty()).unwrap_or("/tmp");
+    std::path::PathBuf::from(base)
+        .join(".config")
+        .join("nexus")
+        .join("mpv.conf")
 }
 
 /// Safe helper for `mpv_set_property_string`.
@@ -392,6 +423,22 @@ mod tests {
         assert_eq!(
             format_mpv_http_headers(&headers),
             "X-Emby-Token: abc123,User-Agent: Nexus/1.0"
+        );
+    }
+
+    #[test]
+    fn resolves_mpv_conf_path_from_xdg_or_home() {
+        assert_eq!(
+            resolve_mpv_conf_path(Some("/xdg/cfg"), Some("/home/u")),
+            std::path::PathBuf::from("/xdg/cfg/nexus/mpv.conf")
+        );
+        assert_eq!(
+            resolve_mpv_conf_path(Some("   "), Some("/home/u")),
+            std::path::PathBuf::from("/home/u/.config/nexus/mpv.conf")
+        );
+        assert_eq!(
+            resolve_mpv_conf_path(None, Some("/home/u")),
+            std::path::PathBuf::from("/home/u/.config/nexus/mpv.conf")
         );
     }
 

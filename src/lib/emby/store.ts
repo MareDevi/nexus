@@ -2,6 +2,11 @@ import { traceConnection } from "../diagnostics";
 import { signal } from "nsh";
 import { ConfigStore, DeviceInfo, LanDiscovery, SecretStore } from "nexus-native";
 import {
+  hydratePlaybackPreferences,
+  snapshotPlaybackPreferences,
+  type PlaybackPreferences,
+} from "../../features/player/preferences";
+import {
   hydrateThemePreferences,
   loadCustomThemesFromJsonList,
   snapshotThemePreferences,
@@ -27,6 +32,7 @@ interface PersistedNexusConfig {
   activeServerId: string | null;
   servers: EmbyServerConfig[];
   theme: ThemePreferences;
+  playback?: PlaybackPreferences;
   trackers?: TrackerPreferences;
 }
 
@@ -53,6 +59,7 @@ export function persistAppConfig(): void {
     activeServerId: activeServerId(),
     servers: savedServers(),
     theme: snapshotThemePreferences(),
+    playback: snapshotPlaybackPreferences(),
     trackers: snapshotTrackerPreferences(),
   };
   ConfigStore.writeConfig(JSON.stringify(payload, null, 2));
@@ -66,6 +73,7 @@ export function bootstrapAppState(): void {
   const raw = ConfigStore.readConfig();
   if (!raw.trim()) {
     hydrateThemePreferences(null);
+    hydratePlaybackPreferences(null);
     hydrateTrackerPreferences(null);
     return;
   }
@@ -82,9 +90,11 @@ export function bootstrapAppState(): void {
       activeServerId.set(parsed.activeServerId);
     }
     hydrateThemePreferences(parsed.theme);
+    hydratePlaybackPreferences(parsed.playback);
     hydrateTrackerPreferences(parsed.trackers);
   } catch {
     hydrateThemePreferences(null);
+    hydratePlaybackPreferences(null);
     hydrateTrackerPreferences(null);
   }
 }

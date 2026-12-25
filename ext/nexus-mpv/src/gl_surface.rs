@@ -101,6 +101,7 @@ struct SurfaceInner {
     live: Option<MpvLiveState>,
     pending_load: Option<LoadRequest>,
     hwdec: String,
+    sub_fonts_dir: String,
 }
 
 pub struct MpvGlSurface {
@@ -122,6 +123,7 @@ impl MpvGlSurface {
             live: None,
             pending_load: None,
             hwdec: "auto-safe".to_owned(),
+            sub_fonts_dir: String::new(),
         }));
 
         {
@@ -171,14 +173,27 @@ impl NativeComponent for MpvGlSurface {
     }
 
     fn set_prop(&mut self, name: &str, value: Option<&JsonValue>) {
-        if name == "hwdec"
-            && let Some(hwdec) = value.and_then(|v| v.as_str())
-        {
-            let mut guard = self.inner.borrow_mut();
-            guard.hwdec = hwdec.to_owned();
-            if let Some(live) = guard.live.as_ref() {
-                let _ = unsafe { mpv_ffi::set_property_str(live.handle.0, "hwdec", hwdec) };
+        match name {
+            "hwdec" => {
+                if let Some(hwdec) = value.and_then(|v| v.as_str()) {
+                    let mut guard = self.inner.borrow_mut();
+                    guard.hwdec = hwdec.to_owned();
+                    if let Some(live) = guard.live.as_ref() {
+                        let _ = unsafe { mpv_ffi::set_property_str(live.handle.0, "hwdec", hwdec) };
+                    }
+                }
             }
+            "subFontsDir" => {
+                let dir = value.and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
+                let mut guard = self.inner.borrow_mut();
+                guard.sub_fonts_dir = dir.clone();
+                if let Some(live) = guard.live.as_ref() {
+                    let _ = unsafe {
+                        mpv_ffi::set_property_str(live.handle.0, "sub-fonts-dir", &dir)
+                    };
+                }
+            }
+            _ => {}
         }
     }
 
@@ -355,12 +370,17 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         return;
     }
 
-    let (hwdec, ctx, pending_load) = {
+    let (hwdec, sub_fonts_dir, ctx, pending_load) = {
         let mut guard = inner.borrow_mut();
         if guard.live.is_some() {
             return;
         }
-        (guard.hwdec.clone(), guard.ctx.clone(), guard.pending_load.take())
+        (
+            guard.hwdec.clone(),
+            guard.sub_fonts_dir.clone(),
+            guard.ctx.clone(),
+            guard.pending_load.take(),
+        )
     };
 
     mpv_ffi::ensure_c_numeric_locale();
@@ -372,19 +392,33 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         return;
     }
 
+    let conf_path = mpv_ffi::resolve_mpv_conf_path(
+        std::env::var("XDG_CONFIG_HOME").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+    );
+
     unsafe {
-        let _ = mpv_ffi::set_option_str(handle, "vo", "libmpv");
         let _ = mpv_ffi::set_option_str(handle, "hwdec", &hwdec);
         let _ = mpv_ffi::set_option_str(handle, "sub-ass", "yes");
         let _ = mpv_ffi::set_option_str(handle, "embeddedfonts", "yes");
+        if !sub_fonts_dir.trim().is_empty() {
+            let _ = mpv_ffi::set_option_str(handle, "sub-fonts-dir", sub_fonts_dir.trim());
+        }
         let _ = mpv_ffi::set_option_str(handle, "keep-open", "yes");
+        let _ = mpv_ffi::set_option_str(handle, "audio-client-name", "Nexus");
+        let _ = mpv_ffi::set_option_str(handle, "demuxer-max-bytes", "150MiB");
+        let _ = mpv_ffi::set_option_str(handle, "demuxer-max-back-bytes", "50MiB");
+
+        // Load user custom ~/.config/nexus/mpv.conf when present, then enforce
+        // embedded rendering invariants so user options cannot break GtkGLArea.
+        if conf_path.is_file() {
+            let _ = mpv_ffi::load_config_file(handle, &conf_path);
+        }
+        let _ = mpv_ffi::set_option_str(handle, "vo", "libmpv");
         let _ = mpv_ffi::set_option_str(handle, "osc", "no");
         let _ = mpv_ffi::set_option_str(handle, "osd-level", "0");
         let _ = mpv_ffi::set_option_str(handle, "input-default-bindings", "no");
         let _ = mpv_ffi::set_option_str(handle, "input-vo-keyboard", "no");
-        let _ = mpv_ffi::set_option_str(handle, "audio-client-name", "Nexus");
-        let _ = mpv_ffi::set_option_str(handle, "demuxer-max-bytes", "150MiB");
-        let _ = mpv_ffi::set_option_str(handle, "demuxer-max-back-bytes", "50MiB");
     }
 
     let init_rc = unsafe { mpv_ffi::mpv_initialize(handle) };
