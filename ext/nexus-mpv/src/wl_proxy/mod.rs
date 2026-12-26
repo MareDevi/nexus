@@ -9,6 +9,7 @@ mod drm;
 mod surface;
 mod xdg;
 
+use nexus_diagnostics::{Event, record};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::os::fd::OwnedFd;
@@ -133,7 +134,12 @@ pub struct WlProxySession {
 impl WlProxySession {
     /// Spawns a new `wl-proxy` listener bound at `$XDG_RUNTIME_DIR/nexus-mpv-<pid>-<seq>.sock`,
     /// forwarding to the real `WAYLAND_DISPLAY`. Supports multiple Wayland connections from mpv/EGL.
+    #[cfg(test)]
     pub fn spawn(allowed_formats: HashSet<(u32, u64)>) -> Option<Self> {
+        Self::spawn_for_session(allowed_formats, 0)
+    }
+
+    pub fn spawn_for_session(allowed_formats: HashSet<(u32, u64)>, sid: u32) -> Option<Self> {
         let upstream = real_wayland_display()?;
         let runtime_dir = std::env::var("XDG_RUNTIME_DIR").ok()?;
         if runtime_dir.trim().is_empty() {
@@ -158,6 +164,7 @@ impl WlProxySession {
             .name("nexus-wl-proxy".to_owned())
             .spawn(move || {
                 serve_listener(
+                    sid,
                     std_listener,
                     upstream_clone,
                     allowed,
@@ -166,6 +173,7 @@ impl WlProxySession {
                     worker_event_tx,
                     event_rx,
                 );
+                record(Event::new("mpv.proxy_closed", sid));
             })
             .ok()?;
 
@@ -403,6 +411,7 @@ fn handle_viewport_update(shared: &Rc<RefCell<SharedState>>, width: i32, height:
 }
 
 async fn run_listener(
+    sid: u32,
     listener: tokio::net::UnixListener,
     state: Rc<State>,
     shared: Rc<RefCell<SharedState>>,
@@ -411,41 +420,47 @@ async fn run_listener(
 ) {
     let poll_fd = match tokio::io::unix::AsyncFd::new(Rc::clone(state.poll_fd())) {
         Ok(fd) => fd,
-        Err(e) => {
-            eprintln!("[nexus-wl-proxy] AsyncFd failed: {e}");
+        Err(_) => {
+            record(Event::new("mpv.proxy_poll_failed", sid));
             return;
         }
     };
 
+    let mut first_viewport = true;
     while state.is_not_destroyed() {
-        if let Err(e) = state.dispatch_available() {
-            eprintln!("[nexus-wl-proxy] dispatch_available failed: {e}");
+        if let Err(_) = state.dispatch_available() {
+            record(Event::new("mpv.proxy_dispatch_failed", sid));
             return;
         }
-        if let Err(e) = state.before_poll() {
-            eprintln!("[nexus-wl-proxy] before_poll failed: {e}");
+        if let Err(_) = state.before_poll() {
+            record(Event::new("mpv.proxy_poll_failed", sid));
             return;
         }
 
         tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok((stream, _addr)) => {
-                    if let Ok(std_stream) = stream.into_std() {
-                        let fd: OwnedFd = std_stream.into();
-                        if let Ok(client) = state.add_client(&Rc::new(fd)) {
-                            client.set_handler(ClientHandlerImpl);
-                            client.display().set_handler(DisplayHandler {
-                                state: Rc::clone(&shared),
-                            });
-                        }
+                    if let Ok(stream) = stream.into_std()
+                        && let Ok(client) = state.add_client(&Rc::new(OwnedFd::from(stream)))
+                    {
+                        client.set_handler(ClientHandlerImpl);
+                        client.display().set_handler(DisplayHandler {
+                            state: Rc::clone(&shared),
+                        });
+                        record(Event::new("mpv.proxy_connected", sid));
+                    } else {
+                        record(Event::new("mpv.proxy_client_failed", sid));
                     }
                 }
-                Err(_) => return,
+                Err(_) => {
+                    record(Event::new("mpv.proxy_client_failed", sid));
+                    return;
+                }
             },
             result = poll_fd.readable() => match result {
                 Ok(mut guard) => guard.clear_ready(),
-                Err(e) => {
-                    eprintln!("[nexus-wl-proxy] poll_fd readable failed: {e}");
+                Err(_) => {
+                    record(Event::new("mpv.proxy_poll_failed", sid));
                     return;
                 }
             },
@@ -462,6 +477,10 @@ async fn run_listener(
                     while let Ok(latest) = viewport_rx.try_recv() {
                         viewport = latest;
                     }
+                    if first_viewport && viewport.0 > 0 && viewport.1 > 0 {
+                        record(Event::new("mpv.proxy_viewport", sid));
+                        first_viewport = false;
+                    }
                     handle_viewport_update(&shared, viewport.0, viewport.1, viewport.2);
                 }
                 Err(_) => return,
@@ -471,6 +490,7 @@ async fn run_listener(
 }
 
 fn serve_listener(
+    sid: u32,
     std_listener: std::os::unix::net::UnixListener,
     upstream: String,
     allowed_formats: Arc<HashSet<(u32, u64)>>,
@@ -484,8 +504,8 @@ fn serve_listener(
         .build()
     {
         Ok(s) => s,
-        Err(e) => {
-            eprintln!("[nexus-wl-proxy] State::builder failed: {e}");
+        Err(_) => {
+            record(Event::new("mpv.proxy_init_failed", sid));
             return;
         }
     };
@@ -512,13 +532,16 @@ fn serve_listener(
         .enable_io()
         .build()
     else {
+        record(Event::new("mpv.proxy_init_failed", sid));
         return;
     };
     runtime.block_on(async move {
         let Ok(listener) = tokio::net::UnixListener::from_std(std_listener) else {
+            record(Event::new("mpv.proxy_init_failed", sid));
             return;
         };
-        run_listener(listener, state, shared, event_rx, viewport_rx).await;
+        record(Event::new("mpv.proxy_listening", sid));
+        run_listener(sid, listener, state, shared, event_rx, viewport_rx).await;
     });
 }
 

@@ -581,7 +581,9 @@ fn init_wayland_mpv_on_realize(
     };
 
     let allowed_formats = collect_allowed_dmabuf_formats(&display);
-    let Some(mut proxy) = WlProxySession::spawn(allowed_formats) else {
+    let proxy_sid = pending_load.as_ref().map_or(0, |req| req.diagnostic_id);
+    let Some(mut proxy) = WlProxySession::spawn_for_session(allowed_formats, proxy_sid) else {
+        record(Event::new("mpv.proxy_init_failed", proxy_sid));
         ctx.emit("error", json!({ "message": "无法启动 Wayland 视频渲染代理" }));
         return;
     };
@@ -685,6 +687,7 @@ fn init_wayland_mpv_on_realize(
     let frame_alive = Arc::clone(&alive);
     let widget_weak = container.downgrade();
     glib::spawn_future_local(async move {
+        let mut first_frame = true;
         while let Ok(update) = frame_rx.recv_async().await {
             // A queued frame must not recreate a subsurface after unrealize.
             if !frame_alive.load(Ordering::Relaxed) {
@@ -692,6 +695,10 @@ fn init_wayland_mpv_on_realize(
             }
             let Some(widget) = widget_weak.upgrade() else { break };
             let Some(paintable) = widget.imp().paintable.upgrade() else { break };
+            if first_frame && matches!(&update.content, SurfaceContentUpdate::Frame(_)) {
+                record(Event::new("mpv.proxy_frame", proxy_sid));
+                first_frame = false;
+            }
             paintable.apply_update(&widget, update);
         }
     });
