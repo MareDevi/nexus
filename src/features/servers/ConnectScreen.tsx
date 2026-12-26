@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { Scroll, Text, View, signal } from "nsh";
 import {
   Alert,
@@ -83,10 +84,10 @@ export function ConnectScreen(props: ConnectScreenProps) {
       const fullUrl = composeServerUrl(protocol(), serverHost(), serverPort());
       const server = await connectAndSaveServer(fullUrl, username(), password(), customName());
       addDialogOpen.set(false);
-      toast(`已连接到 ${server.name}`);
+      toast(t("source.connected", { name: server.name }));
       props.onConnected();
     } catch (err) {
-      errorText.set(err instanceof Error ? err.message : "连接服务器失败");
+      errorText.set(err instanceof Error ? err.message : t("source.failed"));
     } finally {
       connecting.set(false);
     }
@@ -100,7 +101,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
       if (!await activateSavedServer(serverId)) return;
       props.onConnected();
     } catch (err) {
-      toast(err instanceof Error ? err.message : "切换服务器失败");
+      toast(err instanceof Error ? err.message : t("source.switchFailed"));
     } finally {
       connecting.set(false);
     }
@@ -111,9 +112,9 @@ export function ConnectScreen(props: ConnectScreenProps) {
     try {
       const found = scanLanEmbyServers(600);
       if (found.length === 0) {
-        toast("未在局域网内发现 Emby 服务器");
+        toast(t("source.noneFound"));
       } else {
-        toast(`发现 ${found.length} 台局域网服务器`);
+        toast(t(found.length === 1 ? "source.foundOne" : "source.foundMany", { count: found.length }));
       }
     } finally {
       scanning.set(false);
@@ -135,7 +136,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
         </Text>
 
         <Button
-          label="设置"
+          label={t("common.settings")}
           icon="settings"
           variant="ghost"
           size="sm"
@@ -162,16 +163,16 @@ export function ConnectScreen(props: ConnectScreenProps) {
           >
             <View style={{ gap: 4 }}>
               <Text class="text-foreground font-semibold" style={{ fontSize: 22 }}>
-                选择服务器
+                {t("source.choose")}
               </Text>
               <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
-                选择已保存的 Emby 服务器进入片库，或添加新的服务器连接
+                {t("source.intro")}
               </Text>
             </View>
 
             <View style={{ flexDirection: "row", gap: 8 }}>
               <Button
-                label={scanning() ? "扫描中…" : "局域网扫描"}
+                label={scanning() ? t("source.scanning") : t("source.scan")}
                 icon="search"
                 variant="outline"
                 size="sm"
@@ -179,7 +180,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                 onPress={handleLanScan}
               />
               <Button
-                label="添加服务器"
+                label={t("source.add")}
                 icon="plus"
                 variant="default"
                 size="sm"
@@ -193,10 +194,10 @@ export function ConnectScreen(props: ConnectScreenProps) {
           {savedServers().length === 0 ? (
             <View class="py-12" style={{ alignItems: "center", gap: 8 }}>
               <Text class="text-foreground font-medium" style={{ fontSize: 15 }}>
-                暂无已保存的服务器
+                {t("source.empty")}
               </Text>
               <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
-                点击右上角「添加服务器」输入 Emby 地址与账号，或先扫描局域网发现本地服务。
+                {t("source.help")}
               </Text>
             </View>
           ) : (
@@ -221,7 +222,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                   </View>
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                     <Button
-                      label="进入"
+                      label={t("source.open")}
                       size="sm"
                       variant="secondary"
                       disabled={connecting()}
@@ -231,7 +232,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                       icon="trash-2"
                       size="icon-sm"
                       variant="ghost"
-                      accessibilityLabel="移除服务器"
+                      accessibilityLabel={t("source.remove")}
                       disabled={connecting()}
                       onPress={() => removeSavedServer(srv.id)}
                     />
@@ -244,7 +245,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
           {discoveredServers().length > 0 ? (
             <View style={{ gap: 6 }}>
               <Text class="text-muted-foreground font-medium" style={{ fontSize: 12 }}>
-                局域网发现的服务器
+                {t("source.nearby")}
               </Text>
               {discoveredServers().map((item) => (
                 <View
@@ -264,7 +265,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                     </Text>
                   </View>
                   <Button
-                    label="连接"
+                    label={t("source.connect")}
                     size="sm"
                     variant="ghost"
                     onPress={() => openAddDialog(item.address, item.name)}
@@ -279,8 +280,8 @@ export function ConnectScreen(props: ConnectScreenProps) {
       <Dialog open={addDialogOpen()} onOpenChange={(e) => addDialogOpen.set(e.open)}>
         <DialogContent class="text-foreground">
           <DialogHeader>
-            <DialogTitle text="添加 Emby 服务器" />
-            <DialogDescription text="粘贴完整链接可自动识别协议与端口；服务器名称留空将自动从服务端获取。" />
+            <DialogTitle text={t("source.addEmby")} />
+            <DialogDescription text={t("source.hint")} />
           </DialogHeader>
 
           <View style={{ gap: 14, paddingTop: 8, paddingBottom: 8 }}>
@@ -291,22 +292,22 @@ export function ConnectScreen(props: ConnectScreenProps) {
             ) : null}
 
             <Field>
-              <FieldLabel label="名称（可选）" />
+              <FieldLabel label={t("source.name")} />
               <Input
                 value={customName()}
-                placeholder="留空则自动使用 Emby 服务器名称"
+                placeholder={t("source.defaultName")}
                 onChange={(e) => customName.set(e.value)}
               />
             </Field>
 
             <Field>
-              <FieldLabel label="服务器地址与端口" />
+              <FieldLabel label={t("source.address")} />
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                 <View style={{ width: 108 }}>
                   <Select
                     items={PROTOCOL_ITEMS}
                     value={protocol()}
-                    accessibilityLabel="协议"
+                    accessibilityLabel={t("source.protocol")}
                     onValueChange={(e) => {
                       if (e.value === "http://" || e.value === "https://") {
                         protocol.set(e.value);
@@ -317,7 +318,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                 <View style={{ flex: 1 }}>
                   <Input
                     value={serverHost()}
-                    placeholder="地址（支持粘贴完整 URL）"
+                    placeholder={t("source.url")}
                     type="url"
                     onChange={(e) => applyAddressPaste(e.value)}
                   />
@@ -325,7 +326,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                 <View style={{ width: 92 }}>
                   <Input
                     value={serverPort()}
-                    placeholder="端口"
+                    placeholder={t("source.port")}
                     type="number"
                     onChange={(e) => serverPort.set(e.value)}
                   />
@@ -334,21 +335,21 @@ export function ConnectScreen(props: ConnectScreenProps) {
             </Field>
 
             <Field>
-              <FieldLabel label="用户名" />
+              <FieldLabel label={t("source.username")} />
               <Input
                 value={username()}
-                placeholder="输入 Emby 用户名"
+                placeholder={t("source.userHint")}
                 onChange={(e) => username.set(e.value)}
               />
             </Field>
 
             <Field>
-              <FieldLabel label="密码" />
+              <FieldLabel label={t("source.password")} />
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                 <View style={{ flex: 1 }}>
                   <Input
                     value={password()}
-                    placeholder="输入密码（无密码可留空）"
+                    placeholder={t("source.passwordHint")}
                     type={showPassword() ? "text" : "password"}
                     onChange={(e) => password.set(e.value)}
                     onSubmit={() => void handleConnect()}
@@ -358,7 +359,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                   icon={showPassword() ? "eye-off" : "eye"}
                   variant="outline"
                   size="icon"
-                  accessibilityLabel={showPassword() ? "隐藏密码" : "显示密码"}
+                  accessibilityLabel={showPassword() ? t("source.hide") : t("source.show")}
                   onPress={() => showPassword.set(!showPassword())}
                 />
               </View>
@@ -367,13 +368,13 @@ export function ConnectScreen(props: ConnectScreenProps) {
 
           <DialogFooter>
             <Button
-              label="取消"
+              label={t("common.cancel")}
               variant="outline"
               disabled={connecting()}
               onPress={() => addDialogOpen.set(false)}
             />
             <Button
-              label={connecting() ? "正在连接…" : "添加并连接"}
+              label={connecting() ? t("source.connecting") : t("source.submit")}
               icon="plus"
               variant="default"
               disabled={connecting()}
