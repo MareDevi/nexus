@@ -792,6 +792,13 @@ export function DetailScreen(props: DetailScreenProps) {
                         const boundId = resolveItemTrackerRemoteId(item, id);
                         const editor = edit();
                         const target = binding();
+                        const openEditor = () => edit.set(beginTrackerEdit(item, id));
+                        const openBinding = () => {
+                          binding.set({ id, context });
+                          bindSearching.set(false);
+                          bindSearchQuery.set(item.OriginalTitle || item.Name);
+                          bindSearchResults.set([]);
+                        };
 
                         const summaryText = entry
                           ? [
@@ -833,13 +840,14 @@ export function DetailScreen(props: DetailScreenProps) {
                               <View style={{ flexDirection: "row", gap: 6 }}>
                                 <Popover
                                   open={editor?.trackerId === id && editor.context === context}
-                                  onOpenChange={(e) => edit.set(e.open ? beginTrackerEdit(item, id) : null)}
+                                  onOpenChange={(e) => e.open ? openEditor() : edit.set(null)}
                                   side="left"
                                   align="start"
                                   sideOffset={8}
                                   trigger={
                                     <Button
                                       label={detailTrackerSaving()[id] ? "提交中…" : "状态与评分"}
+                                      onPress={openEditor}
                                       disabled={!ready || !boundId || detailTrackerLoading() || detailTrackerSaving()[id]}
                                       size="sm"
                                       variant="ghost"
@@ -891,20 +899,14 @@ export function DetailScreen(props: DetailScreenProps) {
 
                                 <Popover
                                   open={target?.id === id && target.context === context}
-                                  onOpenChange={(e) => {
-                                    binding.set(e.open ? { id, context } : null);
-                                    bindSearching.set(false);
-                                    if (e.open) {
-                                      bindSearchQuery.set(item.OriginalTitle || item.Name);
-                                      bindSearchResults.set([]);
-                                    }
-                                  }}
+                                  onOpenChange={(e) => e.open ? openBinding() : binding.set(null)}
                                   side="left"
                                   align="start"
                                   sideOffset={8}
                                   trigger={
                                     <Button
                                       label={boundId ? "重绑" : "绑定"}
+                                      onPress={openBinding}
                                       disabled={!ready}
                                       size="sm"
                                       variant="ghost"
