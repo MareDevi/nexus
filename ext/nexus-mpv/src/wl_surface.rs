@@ -588,8 +588,6 @@ fn init_wayland_mpv_on_realize(
         return;
     };
 
-    container.set_viewport_sender(Some(proxy.viewport_tx.clone()));
-    proxy.arm_wayland_display();
 
     mpv_ffi::ensure_c_numeric_locale();
     let handle = unsafe { mpv_ffi::mpv_create() };
@@ -647,8 +645,17 @@ fn init_wayland_mpv_on_realize(
         let _ = mpv_ffi::set_option_str(handle, "input-vo-keyboard", "no");
     }
 
+    if !proxy.arm_wayland_display() {
+        record(Event::new("mpv.proxy_init_failed", proxy_sid));
+        unsafe { mpv_ffi::mpv_terminate_destroy(handle) };
+        ctx.emit("error", json!({ "message": "Wayland 视频渲染代理正在使用中" }));
+        return;
+    }
+    container.set_viewport_sender(Some(proxy.viewport_tx.clone()));
     let init_rc = unsafe { mpv_ffi::mpv_initialize(handle) };
     if init_rc < 0 {
+        container.set_viewport_sender(None);
+        proxy.restore_wayland_display();
         let msg = mpv_ffi::error_message(init_rc);
         unsafe { mpv_ffi::mpv_terminate_destroy(handle) };
         record(Event::new(

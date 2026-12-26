@@ -12,10 +12,11 @@ mod xdg;
 use nexus_diagnostics::{Event, record};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
@@ -104,6 +105,13 @@ pub struct SurfaceUpdate {
 }
 
 static REAL_WAYLAND_DISPLAY: OnceLock<String> = OnceLock::new();
+static DISPLAY_IN_USE: AtomicBool = AtomicBool::new(false);
+
+struct DisplayEnvironment {
+    display: Option<OsString>,
+    socket: Option<OsString>,
+}
+
 static PROXY_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn real_wayland_display() -> Option<String> {
@@ -127,8 +135,7 @@ pub struct WlProxySession {
     event_tx: flume::Sender<ProxyEvent>,
     socket_name: String,
     socket_path: PathBuf,
-    upstream: String,
-    armed: bool,
+    previous: Option<DisplayEnvironment>,
 }
 
 impl WlProxySession {
@@ -158,7 +165,6 @@ impl WlProxySession {
         let (event_tx, event_rx) = flume::unbounded::<ProxyEvent>();
         let worker_event_tx = event_tx.clone();
         let allowed = Arc::new(allowed_formats);
-        let upstream_clone = upstream.clone();
 
         thread::Builder::new()
             .name("nexus-wl-proxy".to_owned())
@@ -166,7 +172,7 @@ impl WlProxySession {
                 serve_listener(
                     sid,
                     std_listener,
-                    upstream_clone,
+                    upstream,
                     allowed,
                     frame_tx,
                     viewport_rx,
@@ -183,30 +189,44 @@ impl WlProxySession {
             event_tx,
             socket_name,
             socket_path,
-            upstream,
-            armed: false,
+            previous: None,
         })
     }
 
     /// Points `WAYLAND_DISPLAY` at this proxy socket so all `mpv` / `EGL` Wayland connections
     /// route through `wl-proxy` instead of opening an external compositor window.
     pub fn arm_wayland_display(&mut self) -> bool {
-        // SAFETY: Called on the GTK main thread; GTK already connected to the real display at startup.
+        if self.previous.is_some() {
+            return true;
+        }
+        if DISPLAY_IN_USE.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        self.previous = Some(DisplayEnvironment {
+            display: std::env::var_os("WAYLAND_DISPLAY"),
+            socket: std::env::var_os("WAYLAND_SOCKET"),
+        });
         unsafe {
             std::env::remove_var("WAYLAND_SOCKET");
             std::env::set_var("WAYLAND_DISPLAY", &self.socket_name);
         }
-        self.armed = true;
         true
     }
 
     pub fn restore_wayland_display(&mut self) {
-        if self.armed {
-            self.armed = false;
+        let Some(previous) = self.previous.take() else { return };
+        for (key, value) in [
+            ("WAYLAND_DISPLAY", previous.display),
+            ("WAYLAND_SOCKET", previous.socket),
+        ] {
             unsafe {
-                std::env::set_var("WAYLAND_DISPLAY", &self.upstream);
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
             }
         }
+        DISPLAY_IN_USE.store(false, Ordering::Release);
     }
 
     pub fn shutdown(&mut self) {
