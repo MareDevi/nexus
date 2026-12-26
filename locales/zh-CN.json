@@ -1,0 +1,20 @@
+{
+  "common": {
+    "language": "语言",
+    "system": "跟随系统",
+    "dark": "深色",
+    "light": "浅色",
+    "mode": "明暗模式",
+    "scheme": "当前方案：%{name} · 圆角 %{radius}px · %{mode}",
+    "settings": "设置",
+    "appearance": "外观与主题",
+    "colors": "外观与配色主题",
+    "playback": "播放与字幕",
+    "servers": "服务器管理",
+    "trackers": "追踪平台同步",
+    "diagnostics": "日志与诊断",
+    "cancel": "取消",
+    "back": "返回",
+    "appSettings": "应用设置"
+  }
+}

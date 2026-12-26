@@ -1,3 +1,4 @@
+import { setLocale } from "nsh/i18n";
 import { signal } from "nsh";
 import { ConfigStore, DeviceInfo } from "nexus-native";
 import { toast } from "nsh-shadcn";
@@ -20,7 +21,18 @@ import {
 } from "./trackers/store";
 import type { TrackerPreferences } from "./trackers/types";
 
+type Language = "zh-CN" | "en" | null;
+export const language = signal<Language>(null);
+
+export function changeLanguage(next: Language): void {
+  const previous = language();
+  language.set(next);
+  if (persistAppConfig()) setLocale(next);
+  else language.set(previous);
+}
+
 interface PersistedNexusConfig {
+  locale?: Language;
   deviceId: string;
   activeServerId: string | null;
   servers: EmbyServerConfig[];
@@ -53,6 +65,7 @@ export function writeProfile(servers: EmbyServerConfig[], activeId: string | nul
   const profile: Profile = {
     version: 2,
     app: {
+      locale: language(),
       deviceId: deviceIdSignal(),
       theme: snapshotThemePreferences(),
       playback: snapshotPlaybackPreferences(),
@@ -99,6 +112,9 @@ export function bootstrapAppState(): void {
   const raw = profile || ConfigStore.readConfig();
   try {
     const parsed = raw ? decodeProfile(raw, !profile) : {};
+    const preferred = parsed.locale === undefined && raw ? "zh-CN" : parsed.locale;
+    language.set(preferred === "zh-CN" || preferred === "en" ? preferred : null);
+    setLocale(language());
     if (typeof parsed.deviceId === "string" && parsed.deviceId.trim()) deviceIdSignal.set(parsed.deviceId);
     savedServers.set(parsed.servers ?? []);
     activeServerId.set(parsed.activeServerId ?? null);

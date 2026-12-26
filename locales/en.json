@@ -1,0 +1,20 @@
+{
+  "common": {
+    "language": "Language",
+    "system": "System",
+    "dark": "Dark",
+    "light": "Light",
+    "mode": "Color mode",
+    "scheme": "%{name} · Corner radius %{radius}px · %{mode}",
+    "settings": "Settings",
+    "appearance": "Appearance",
+    "colors": "Appearance and colors",
+    "playback": "Playback and subtitles",
+    "servers": "Servers",
+    "trackers": "Tracker sync",
+    "diagnostics": "Logs and diagnostics",
+    "cancel": "Cancel",
+    "back": "Back",
+    "appSettings": "App settings"
+  }
+}

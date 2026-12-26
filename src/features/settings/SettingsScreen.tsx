@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { Clipboard, Scroll, Text, View, signal } from "nsh";
 import {
   Badge,
@@ -73,7 +74,7 @@ import {
   savedServers,
 } from "../../lib/emby/store";
 
-import { persistAppConfig } from "../../lib/config";
+import { changeLanguage, language, persistAppConfig } from "../../lib/config";
 
 type SettingsSection = "appearance" | "playback" | "servers" | "trackers";
 
@@ -180,14 +181,14 @@ export function SettingsScreen(props: SettingsScreenProps) {
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
           <Button
-            label="返回"
+            label={t("common.back")}
             icon="chevron-left"
             variant="outline"
             size="sm"
             onPress={props.onBack}
           />
           <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
-            应用设置
+            {t("common.appSettings")}
           </Text>
         </View>
         {activeServer() ? <Badge label={activeServer()!.name} variant="secondary" /> : null}
@@ -206,44 +207,61 @@ export function SettingsScreen(props: SettingsScreenProps) {
         >
           <View style={{ width: 210, gap: 6 }}>
             <Button
-              label="外观与主题"
+              label={t("common.appearance")}
               icon="settings-2"
               variant={section() === "appearance" ? "secondary" : "ghost"}
               onPress={() => section.set("appearance")}
             />
             <Button
-              label="播放与字幕"
+              label={t("common.playback")}
               icon="audio-waveform"
               variant={section() === "playback" ? "secondary" : "ghost"}
               onPress={() => section.set("playback")}
             />
             <Button
-              label="服务器管理"
+              label={t("common.servers")}
               icon="cloud"
               variant={section() === "servers" ? "secondary" : "ghost"}
               onPress={() => section.set("servers")}
             />
             <Button
-              label="追踪平台同步"
+              label={t("common.trackers")}
               icon="bookmark"
               variant={section() === "trackers" ? "secondary" : "ghost"}
               onPress={() => section.set("trackers")}
             />
             <Separator />
-            <Button label="日志与诊断" icon="file-text" variant="ghost" onPress={props.onDiagnostics} />
+            <Button label={t("common.diagnostics")} icon="file-text" variant="ghost" onPress={props.onDiagnostics} />
           </View>
 
           <View style={{ flex: 1, gap: 20 }}>
             {section() === "appearance" ? (
               <Card>
                 <CardHeader>
-                  <CardTitle title="外观与配色主题" />
+                  <CardTitle title={t("common.colors")} />
                   <CardDescription
-                    description={`当前方案：${findThemePreset(activePresetId(), allThemePresets()).name} · 圆角 ${activeRadiusPx()}px · ${appearanceMode() === "dark" ? "深色" : appearanceMode() === "light" ? "浅色" : "跟随系统"}`}
+                    description={t("common.scheme", {
+                      name: findThemePreset(activePresetId(), allThemePresets()).name,
+                      radius: activeRadiusPx(),
+                      mode: appearanceMode() === "dark" ? t("common.dark") : appearanceMode() === "light" ? t("common.light") : t("common.system"),
+                    })}
                   />
                 </CardHeader>
                 <CardContent>
                   <View style={{ gap: 18 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
+                      <Text class="text-foreground font-medium">{t("common.language")}</Text>
+                      <View class="flex-row gap-2">
+                        {([null, "zh-CN", "en"] as const).map(value => (
+                          <Button
+                            label={value === null ? t("common.system") : value === "en" ? "English" : "简体中文"}
+                            size="sm"
+                            variant={language() === value ? "default" : "outline"}
+                            onPress={() => changeLanguage(value)}
+                          />
+                        ))}
+                      </View>
+                    </View>
                     <View
                       style={{
                         flexDirection: "row",
@@ -252,23 +270,23 @@ export function SettingsScreen(props: SettingsScreenProps) {
                       }}
                     >
                       <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
-                        明暗模式
+                        {t("common.mode")}
                       </Text>
                       <View style={{ flexDirection: "row", gap: 8 }}>
                         <Button
-                          label="跟随系统"
+                          label={t("common.system")}
                           size="sm"
                           variant={appearanceMode() === "system" ? "default" : "outline"}
                           onPress={() => handleAppearance("system")}
                         />
                         <Button
-                          label="深色"
+                          label={t("common.dark")}
                           size="sm"
                           variant={appearanceMode() === "dark" ? "default" : "outline"}
                           onPress={() => handleAppearance("dark")}
                         />
                         <Button
-                          label="浅色"
+                          label={t("common.light")}
                           size="sm"
                           variant={appearanceMode() === "light" ? "default" : "outline"}
                           onPress={() => handleAppearance("light")}
@@ -365,7 +383,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
             {section() === "playback" ? (
               <Card>
                 <CardHeader>
-                  <CardTitle title="播放与字幕" />
+                  <CardTitle title={t("common.playback")} />
                   <CardDescription description="配置硬件解码、剧集连播、片头片尾跳过、外挂字体目录与自定义高级参数" />
                 </CardHeader>
                 <CardContent>
@@ -633,7 +651,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
             {section() === "trackers" ? (
               <Card>
                 <CardHeader>
-                  <CardTitle title="追踪平台同步" />
+                  <CardTitle title={t("common.trackers")} />
                   <CardDescription description="绑定 Bangumi、AniList 或 MyAnimeList 账号，自动同步观影进度与评分" />
                 </CardHeader>
                 <CardContent>
@@ -690,7 +708,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
                             <View style={{ gap: 8 }}>
                               <Text class="text-foreground">丢弃全部待确认记录后无法恢复。当前绑定和同步队列不受影响。</Text>
                               <View style={{ flexDirection: "row", gap: 8 }}>
-                                <Button label="取消" size="sm" variant="outline" onPress={() => confirmDiscard.set(false)} />
+                                <Button label={t("common.cancel")} size="sm" variant="outline" onPress={() => confirmDiscard.set(false)} />
                                 <Button label="确认丢弃" size="sm" variant="destructive" onPress={() => {
                                   confirmDiscard.set(false);
                                   discardPendingTrackerData();
