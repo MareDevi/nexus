@@ -30,6 +30,7 @@ import {
   disconnectTracker,
   flushTrackerRetryQueue,
   getTrackerRedirectUri,
+  hasPendingTrackerData,
   saveTrackerClientSecret,
   saveTrackerManualToken,
   setTrackerAutoSync,
@@ -638,6 +639,12 @@ export function SettingsScreen(props: SettingsScreenProps) {
                         ))}
                       </View>
                     </View>
+
+                    {hasPendingTrackerData() ? (
+                      <Text class="text-muted-foreground">
+                        部分绑定与重试任务尚未确认账户归属，已暂停发送。请在作品详情中重新绑定。
+                      </Text>
+                    ) : null}
 
                     {trackerRetryQueue().length > 0 ? (
                       <View

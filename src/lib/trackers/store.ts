@@ -47,6 +47,39 @@ export const trackerClientSecrets = signal<Record<TrackerId, string>>({
 export const trackerAuthorizingId = signal<TrackerId | null>(null);
 
 let authGeneration = 0;
+const pending = signal<NonNullable<TrackerPreferences["pending"]>>([]);
+
+export function hasPendingTrackerData(): boolean {
+  return pending().length > 0;
+}
+let sourceGeneration = 0;
+const accountGeneration = { anilist: 0, bangumi: 0, mal: 0 };
+
+function suspendTrackerData(platform?: TrackerId): void {
+  resetDetailTrackers();
+  if (platform) accountGeneration[platform]++;
+  else sourceGeneration++;
+  const bindings: TrackerPreferences["bindings"] = {};
+  const retained: TrackerPreferences["bindings"] = {};
+  for (const [key, targets] of Object.entries(trackerBindings())) {
+    for (const id of TRACKER_ORDER) {
+      if (!targets[id]) continue;
+      const dest = !platform || id === platform ? bindings : retained;
+      (dest[key] ??= {})[id] = targets[id];
+    }
+  }
+  const retryQueue = trackerRetryQueue().filter(j => !platform || j.trackerId === platform);
+  if (retryQueue.length || Object.keys(bindings).length) {
+    pending.set([...pending(), { bindings, retryQueue }]);
+  }
+  trackerBindings.set(retained);
+  trackerRetryQueue.set(trackerRetryQueue().filter(j => platform && j.trackerId !== platform));
+}
+
+export function changeTrackerSource(): void {
+  cancelTrackerAuthorization();
+  suspendTrackerData();
+}
 
 /** Live tracker entries for the currently viewed DetailScreen item. */
 export const detailTrackerEntries = signal<Partial<Record<TrackerId, TrackerEntryStatus>>>({});
@@ -134,10 +167,15 @@ export function refreshTrackerAuthFlags(): void {
 }
 
 export function saveTrackerTokens(id: TrackerId, bundle: TrackerTokenBundle): void {
-  resetDetailTrackers();
-  SecretStore.setSecret(accessTokenKey(id), bundle.accessToken.trim());
+  const token = bundle.accessToken.trim();
+  if (!token || !SecretStore.setSecret(accessTokenKey(id), token) ||
+      getTrackerAccessToken(id) !== token) throw new Error("无法保存追踪凭证");
+  suspendTrackerData(id);
+  notifyPersist();
   if (bundle.refreshToken?.trim()) {
     SecretStore.setSecret(refreshTokenKey(id), bundle.refreshToken.trim());
+  } else {
+    SecretStore.deleteSecret(refreshTokenKey(id));
   }
   refreshTrackerAuthFlags();
 }
@@ -145,13 +183,21 @@ export function saveTrackerTokens(id: TrackerId, bundle: TrackerTokenBundle): vo
 export function saveTrackerManualToken(id: TrackerId, accessToken: string): boolean {
   const clean = accessToken.trim();
   if (!clean) return false;
-  saveTrackerTokens(id, { accessToken: clean });
+  cancelTrackerAuthorization();
+  try {
+    saveTrackerTokens(id, { accessToken: clean });
+  } catch {
+    toast("无法保存追踪凭证");
+    return false;
+  }
   toast(`${getTrackerAdapter(id).displayName} 令牌已保存`);
   return true;
 }
 
 export function disconnectTracker(id: TrackerId): void {
-  resetDetailTrackers();
+  cancelTrackerAuthorization();
+  suspendTrackerData(id);
+  notifyPersist();
   try {
     SecretStore.deleteSecret(accessTokenKey(id));
     SecretStore.deleteSecret(refreshTokenKey(id));
@@ -197,6 +243,9 @@ export function bindTrackerRemoteId(
   const clean = remoteId.trim();
   const current = trackerBindings();
   if (detailTrackerContext()?.key === embyItemId) resetDetailTrackers();
+  trackerRetryQueue.set(trackerRetryQueue().filter(
+    j => j.trackerId !== trackerId || j.embyItemId !== embyItemId,
+  ));
   const existing = current[embyItemId] ?? {};
   const nextForItem = { ...existing };
   if (clean) {
@@ -218,11 +267,15 @@ export function snapshotTrackerPreferences(): TrackerPreferences {
     accounts: trackerAccounts(),
     bindings: trackerBindings(),
     retryQueue: trackerRetryQueue(),
+    pending: pending(),
   };
 }
 
 export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | null): void {
-  resetDetailTrackers();
+  pending.set(Array.isArray(prefs?.pending) ? prefs.pending : []);
+  trackerBindings.set(prefs?.bindings ?? {});
+  trackerRetryQueue.set(Array.isArray(prefs?.retryQueue) ? prefs.retryQueue : []);
+  changeTrackerSource();
   const defaults = defaultAccounts();
   if (prefs) {
     if (typeof prefs.autoSyncEnabled === "boolean") {
@@ -243,12 +296,6 @@ export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | 
       trackerAccounts.set(merged);
     } else {
       trackerAccounts.set(defaults);
-    }
-    if (prefs.bindings && typeof prefs.bindings === "object") {
-      trackerBindings.set(prefs.bindings);
-    }
-    if (Array.isArray(prefs.retryQueue)) {
-      trackerRetryQueue.set(prefs.retryQueue.slice(0, 100));
     }
   } else {
     trackerAccounts.set(defaults);
@@ -329,6 +376,7 @@ export async function authorizeTrackerWithBrowser(
 export function resolveItemTrackerRemoteId(item: EmbyMediaItem, id: TrackerId): string | null {
   const key = trackerBindingKey(item);
   const bound = trackerBindings()[key]?.[id];
+  if (!bound && pending().some(record => record?.bindings?.[key]?.[id])) return null;
   const keys = id === "bangumi" ? ["Bangumi", "BangumiId", "Bgm"]
     : id === "anilist" ? ["AniList", "AniListId"] : ["MyAnimeList", "Mal", "MalId"];
   const remoteId = bound ?? pickProviderId(item, keys);

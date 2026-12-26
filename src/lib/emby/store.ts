@@ -13,6 +13,7 @@ import {
   type ThemePreferences,
 } from "../../theme/store";
 import {
+  changeTrackerSource,
   hydrateTrackerPreferences,
   registerTrackerPersistHook,
   snapshotTrackerPreferences,
@@ -145,6 +146,7 @@ export async function connectAndSaveServer(
     if (!SecretStore.setSecret(secretKeyForServer(serverId), auth.AccessToken)) {
       throw new Error("无法保存服务器凭证");
     }
+    changeTrackerSource();
     const others = savedServers().filter((s) => s.id !== serverId);
     savedServers.set([server, ...others]);
     activeServerId.set(serverId);
@@ -170,6 +172,7 @@ export async function activateSavedServer(serverId: string): Promise<boolean> {
       deviceIdSignal(),
       deviceNameSignal(),
     );
+    changeTrackerSource();
     activeServerId.set(serverId);
     activeLibraryViews.set(views);
     persistAppConfig();
@@ -182,6 +185,7 @@ export function removeSavedServer(serverId: string): void {
   const next = savedServers().filter((s) => s.id !== serverId);
   savedServers.set(next);
   if (activeServerId() === serverId) {
+    changeTrackerSource();
     activeServerId.set(null);
     activeLibraryViews.set([]);
   }
@@ -189,6 +193,7 @@ export function removeSavedServer(serverId: string): void {
 }
 
 export function disconnectActiveServer(): void {
+  changeTrackerSource();
   activeServerId.set(null);
   activeLibraryViews.set([]);
   persistAppConfig();

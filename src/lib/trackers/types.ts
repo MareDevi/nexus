@@ -95,6 +95,8 @@ export interface TrackerPreferences {
   /** Emby Series/Movie itemId -> { anilist?: remoteId, bangumi?: remoteId, mal?: remoteId } */
   bindings: Record<string, Partial<Record<TrackerId, string>>>;
   retryQueue: TrackerRetryJob[];
+  /** Kept for explicit reconciliation once source and platform identities are verified. */
+  pending?: Array<Pick<TrackerPreferences, "bindings" | "retryQueue">>;
 }
 
 export interface AuthorizeUrlResult {
