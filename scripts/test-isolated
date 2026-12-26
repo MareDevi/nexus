@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+for arg in "$@"; do
+  case "$arg" in
+    --attach*|--target*) echo "Use an isolated local runner" >&2; exit 2 ;;
+  esac
+done
+umask 077
+runtime=${XDG_RUNTIME_DIR:-}
+root=$(mktemp -d /tmp/nexus-test.XXXXXXXX)
+trap 'rm -rf -- "$root"' EXIT
+export XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data"
+export XDG_CACHE_HOME="$root/cache" XDG_STATE_HOME="$root/state"
+export XDG_RUNTIME_DIR="$root/run" DBUS_SESSION_BUS_ADDRESS="unix:path=$root/run/no-bus"
+mkdir -p "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME" "$root/bin"
+# Allow the existing Wayland proxy regression to reach only the display socket.
+if [[ ${WAYLAND_DISPLAY:-} =~ ^[a-zA-Z0-9_-]+$ && -S "$runtime/$WAYLAND_DISPLAY" ]]; then
+  ln -s "$runtime/$WAYLAND_DISPLAY" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+fi
+# Exercise the file backend even if a host has secret-tool installed.
+ln -s /usr/bin/false "$root/bin/secret-tool"
+export PATH="$root/bin:$PATH"
+[[ $(command -v secret-tool) == "$root/bin/secret-tool" ]]
+export NEXUS_TEST_ROOT="$root"
+nsh test "$@"

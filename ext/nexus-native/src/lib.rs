@@ -315,6 +315,24 @@ fn read_theme_files_in_dir(dir: &Path) -> Vec<String> {
     files
 }
 
+// NSH 0.11 links this extension as a normal dependency even in its headless
+// runner, so cfg(test) alone would still permit access to the desktop keyring.
+fn isolated_secrets() -> bool {
+    if let Some(root) = std::env::var_os("NEXUS_TEST_ROOT") {
+        let root = PathBuf::from(root);
+        assert!(root.is_absolute() && root.join("data").is_dir());
+        assert_eq!(resolve_data_dir(), root.join("data/nexus"));
+        return true;
+    }
+    let exe = std::env::current_exe().expect("cannot identify Nexus host");
+    let name = exe.file_stem().and_then(|n| n.to_str()).unwrap_or_default();
+    assert!(
+        !cfg!(test) && !(name.starts_with("nsh-app-") && name.ends_with("-test")),
+        "run credential tests via scripts/test-isolated"
+    );
+    false
+}
+
 /// Secure credential storage backed by Linux Secret Service (`secret-tool`),
 /// falling back to a `0600`-permissioned local file when no keyring daemon is active.
 #[module]
@@ -327,7 +345,7 @@ impl SecretStore {
         if key.trim().is_empty() {
             return false;
         }
-        if store_via_secret_tool(&key, &value) {
+        if !isolated_secrets() && store_via_secret_tool(&key, &value) {
             return true;
         }
         store_in_fallback_file(&resolve_data_dir(), &key, &value)
@@ -338,7 +356,7 @@ impl SecretStore {
         if key.trim().is_empty() {
             return String::new();
         }
-        if let Some(val) = lookup_via_secret_tool(&key) {
+        if !isolated_secrets() && let Some(val) = lookup_via_secret_tool(&key) {
             return val;
         }
         read_from_fallback_file(&resolve_data_dir(), &key).unwrap_or_default()
@@ -349,7 +367,9 @@ impl SecretStore {
         if key.trim().is_empty() {
             return false;
         }
-        let _ = clear_via_secret_tool(&key);
+        if !isolated_secrets() {
+            let _ = clear_via_secret_tool(&key);
+        }
         delete_from_fallback_file(&resolve_data_dir(), &key)
     }
 }

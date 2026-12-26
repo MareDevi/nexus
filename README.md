@@ -20,7 +20,7 @@ Add another crate with `cargo new --lib ext/<name>` and `nsh add --path ext/<nam
 ```sh
 nsh run                      # this machine's backend; --target ios, android, web, macos, linux, windows or gpui
 nsh check                    # type checks App.tsx against the declarations generated from it
-nsh test                     # App.test.tsx, headless (cargo test in ext/<crate> for the Rust); --target to run it on a platform
+scripts/test-isolated        # run nsh test with temporary XDG directories and no host keyring
 nsh package --target web     # or ios, android, macos, linux, windows
 ```
 
