@@ -31,6 +31,7 @@ import type { MpvStateEvent, MpvStatsEvent, MpvTrackItem } from "./MpvSurface";
 import {
   playbackAutoPlayNext,
   playbackCountdownSeconds,
+  playbackNoticeSeconds,
   playbackSkipIntroEnabled,
 } from "./preferences";
 
@@ -74,10 +75,15 @@ let activeReporter: PlaybackReporter | null = null;
 let osdHideTimer: ReturnType<typeof setTimeout> | null = null;
 let nextEpisodeTimer: ReturnType<typeof setInterval> | null = null;
 let trackerSyncedForSession = false;
+let endingSession = false;
 let lastSample: { position: number; time: number } | null = null;
 
 export function notePlayerSeek(): void {
   lastSample = null;
+  if (playerDuration() - playerPosition() > playbackNoticeSeconds()) {
+    clearNextEpisodeTimer();
+    playerNextCountdown.set(null);
+  }
 }
 
 export function skipSegmentKey(seg: SkipSegment): string {
@@ -113,7 +119,7 @@ export async function playNextEpisodeNow(): Promise<void> {
   const next = playerNextEpisode();
   clearNextEpisodeTimer();
   playerNextCountdown.set(null);
-  if (!next) return;
+  if (!next || endingSession || playerError()) return;
   await startPlaybackSession(next, { fromStart: true });
 }
 
@@ -121,22 +127,35 @@ function startNextEpisodeCountdownIfNeeded(): void {
   if (nextEpisodeTimer !== null || playerNextDismissed() || !playbackAutoPlayNext()) return;
   if (!playerNextEpisode()) return;
 
-  const initial = playbackCountdownSeconds();
+  const generation = playbackGeneration;
+  let initial = playbackCountdownSeconds();
+  let notice = playbackNoticeSeconds();
+  let remainingMs = initial * 1000;
+  let lastTick = Date.now();
   playerNextCountdown.set(initial);
   nextEpisodeTimer = setInterval(() => {
-    const remaining = playerNextCountdown();
-    if (remaining === null) {
-      clearNextEpisodeTimer();
-      return;
-    }
-    if (remaining <= 1) {
+    if (generation !== playbackGeneration) return;
+    if (playerError() || !playbackAutoPlayNext() || playerDuration() <= playbackNoticeSeconds() ||
+        playerDuration() - playerPosition() > playbackNoticeSeconds()) {
       clearNextEpisodeTimer();
       playerNextCountdown.set(null);
-      void playNextEpisodeNow();
-    } else {
-      playerNextCountdown.set(remaining - 1);
+      return;
     }
-  }, 1000);
+    const now = Date.now();
+    const elapsed = Math.max(0, now - lastTick);
+    lastTick = now;
+    if (initial !== playbackCountdownSeconds() || notice !== playbackNoticeSeconds()) {
+      initial = playbackCountdownSeconds();
+      notice = playbackNoticeSeconds();
+      remainingMs = initial * 1000;
+      playerNextCountdown.set(initial);
+      return;
+    }
+    if (playerPaused() || playerBuffering() || playerScrubPreview() !== null) return;
+    remainingMs -= elapsed;
+    if (remainingMs <= 0) void playNextEpisodeNow();
+    else playerNextCountdown.set(Math.ceil(remainingMs / 1000));
+  }, 100);
 }
 
 export function formatPlaybackClock(seconds: number): string {
@@ -238,6 +257,8 @@ function currentSession(): EmbySessionAuth | null {
 }
 
 export function applyMpvState(ev: MpvStateEvent): void {
+  if (endingSession || !playerPlan() || playerError()) return;
+  const wasEof = playerEof();
   playerPosition.set(ev.position);
   if (ev.duration > 0) {
     playerDuration.set(ev.duration);
@@ -277,15 +298,17 @@ export function applyMpvState(ev: MpvStateEvent): void {
     }
   }
 
-  // Auto-play next episode countdown when <= 15s remaining or eof-reached
-  const nearEnd = ev.eof || (ev.duration > 30 && ev.duration - ev.position <= 15);
-  if (nearEnd && !ev.paused) {
-    startNextEpisodeCountdownIfNeeded();
-  } else if (ev.duration > 30 && ev.duration - ev.position > 20 && !ev.eof) {
-    if (nextEpisodeTimer !== null) {
-      clearNextEpisodeTimer();
-      playerNextCountdown.set(null);
+  if (!playbackAutoPlayNext() || playerNextDismissed() || ev.eof) {
+    clearNextEpisodeTimer();
+    playerNextCountdown.set(null);
+    if (ev.eof && !wasEof && !held && playbackAutoPlayNext() && !playerNextDismissed()) {
+      void playNextEpisodeNow();
     }
+  } else if (ev.duration <= playbackNoticeSeconds() || ev.duration - ev.position > playbackNoticeSeconds()) {
+    clearNextEpisodeTimer();
+    playerNextCountdown.set(null);
+  } else if (!held) {
+    startNextEpisodeCountdownIfNeeded();
   }
 }
 
@@ -355,6 +378,7 @@ export async function startPlaybackSession(
     record(playbackInfo ? "playback.info" : "playback.fallback", sid, { http, ms: Math.max(0, Date.now() - begin) });
 
     const plan = resolvePlaybackPlan(session, item, playbackInfo, selection);
+    endingSession = false;
     playerPlan.set(plan);
     playerSkipSegments.set(extractSkipSegmentsFromChapters(plan.chapters, plan.durationSeconds));
     playerPosition.set(plan.startSeconds);
@@ -434,6 +458,7 @@ export function stopPlaybackSession(): Promise<void> {
 }
 
 async function clearPlaybackSession(generation: number): Promise<void> {
+  endingSession = true;
   lastSample = null;
   playerScrubPreview.set(null);
   clearOsdHideTimer();

@@ -17,6 +17,7 @@ export interface PlaybackPreferences {
   skipIntroEnabled: boolean;
   autoSkipIntro: boolean;
   autoPlayCountdownSeconds: number;
+  autoPlayNoticeSeconds?: number;
 }
 
 export const playbackHwdec = signal<HwdecMode>("auto-safe");
@@ -25,6 +26,7 @@ export const playbackMpvConfigDir = signal<string>("");
 export const playbackAutoPlayNext = signal<boolean>(true);
 export const playbackSkipIntroEnabled = signal<boolean>(true);
 export const playbackAutoSkipIntro = signal<boolean>(false);
+export const playbackNoticeSeconds = signal<number>(15);
 export const playbackCountdownSeconds = signal<number>(10);
 
 export function snapshotPlaybackPreferences(): PlaybackPreferences {
@@ -35,11 +37,16 @@ export function snapshotPlaybackPreferences(): PlaybackPreferences {
     autoPlayNext: playbackAutoPlayNext(),
     skipIntroEnabled: playbackSkipIntroEnabled(),
     autoSkipIntro: playbackAutoSkipIntro(),
+    ...(playbackNoticeSeconds() === 15 ? {} : { autoPlayNoticeSeconds: playbackNoticeSeconds() }),
     autoPlayCountdownSeconds: playbackCountdownSeconds(),
   };
 }
 
 export function hydratePlaybackPreferences(prefs?: Partial<PlaybackPreferences> | null): void {
+  const notice = prefs?.autoPlayNoticeSeconds ?? 15;
+  const countdown = prefs?.autoPlayCountdownSeconds ?? 10;
+  playbackNoticeSeconds.set(Number.isFinite(notice) ? Math.max(5, Math.min(180, Math.round(notice))) : 15);
+  playbackCountdownSeconds.set(Number.isFinite(countdown) ? Math.max(3, Math.min(30, Math.round(countdown))) : 10);
   if (!prefs) {
     playbackHwdec.set("auto-safe");
     playbackSubFontsDir.set("");
@@ -47,7 +54,6 @@ export function hydratePlaybackPreferences(prefs?: Partial<PlaybackPreferences> 
     playbackAutoPlayNext.set(true);
     playbackSkipIntroEnabled.set(true);
     playbackAutoSkipIntro.set(false);
-    playbackCountdownSeconds.set(10);
     return;
   }
   if (
@@ -72,8 +78,5 @@ export function hydratePlaybackPreferences(prefs?: Partial<PlaybackPreferences> 
   }
   if (typeof prefs.autoSkipIntro === "boolean") {
     playbackAutoSkipIntro.set(prefs.autoSkipIntro);
-  }
-  if (typeof prefs.autoPlayCountdownSeconds === "number") {
-    playbackCountdownSeconds.set(Math.max(3, Math.min(30, Math.round(prefs.autoPlayCountdownSeconds))));
   }
 }

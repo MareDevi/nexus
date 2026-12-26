@@ -9,6 +9,7 @@ import {
   CardTitle,
   Input,
   Separator,
+  Slider,
   Switch,
   toast,
 } from "nsh-shadcn";
@@ -16,6 +17,8 @@ import { ConfigStore } from "nexus-native";
 import {
   HWDEC_OPTIONS,
   playbackAutoPlayNext,
+  playbackNoticeSeconds,
+  playbackCountdownSeconds,
   playbackAutoSkipIntro,
   playbackHwdec,
   playbackMpvConfigDir,
@@ -394,7 +397,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
                           剧集自动连播
                         </Text>
                         <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                          当前集临近结束（≤15 秒）时展示下一集倒计时浮卡并自动衔接播放
+                          临近片尾时提示并自动播放下一集，暂停或缓冲时倒计时暂停
                         </Text>
                       </View>
                       <Switch
@@ -406,6 +409,37 @@ export function SettingsScreen(props: SettingsScreenProps) {
                         }}
                       />
                     </View>
+
+                    {playbackAutoPlayNext() ? (
+                      <View class="gap-3">
+                        <Text class="text-foreground">结束前 {playbackNoticeSeconds()} 秒提示</Text>
+                        <Slider
+                          min={5} max={180} step={1}
+                          accessibilityLabel="结束前提示秒数"
+                          value={[playbackNoticeSeconds()]}
+                          onValueChange={(e) => playbackNoticeSeconds.set(e.value[0])}
+                          onValueCommit={() => persistAppConfig()}
+                        />
+                        <Text class="text-foreground">提示后 {playbackCountdownSeconds()} 秒播放下一集</Text>
+                        <Slider
+                          min={3} max={30} step={1}
+                          accessibilityLabel="连播倒计时秒数"
+                          value={[playbackCountdownSeconds()]}
+                          onValueChange={(e) => playbackCountdownSeconds.set(e.value[0])}
+                          onValueCommit={() => persistAppConfig()}
+                        />
+                        <Text class="text-muted-foreground">
+                          {playbackNoticeSeconds() > playbackCountdownSeconds()
+                            ? `正常倍速连续播放时，约提前 ${playbackNoticeSeconds() - playbackCountdownSeconds()} 秒切集`
+                            : "本集播完时将直接播放下一集"}
+                        </Text>
+                        <Button label="恢复连播默认值" size="sm" variant="outline" onPress={() => {
+                          playbackNoticeSeconds.set(15);
+                          playbackCountdownSeconds.set(10);
+                          persistAppConfig();
+                        }} />
+                      </View>
+                    ) : null}
 
                     <View
                       style={{

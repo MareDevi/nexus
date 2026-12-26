@@ -644,7 +644,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
               onPress={() => void playNextEpisodeNow()}
             />
             <Button
-              label="取消"
+              label="本集不连播"
               size="sm"
               variant="ghost"
               onPress={() => dismissNextEpisodeCountdown()}
