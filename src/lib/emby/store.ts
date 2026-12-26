@@ -146,7 +146,8 @@ export async function connectAndSaveServer(
     if (!SecretStore.setSecret(secretKeyForServer(serverId), auth.AccessToken)) {
       throw new Error("无法保存服务器凭证");
     }
-    changeTrackerSource();
+    const current = activeServer();
+    if (current?.id !== server.id || current.userId !== server.userId) changeTrackerSource();
     const others = savedServers().filter((s) => s.id !== serverId);
     savedServers.set([server, ...others]);
     activeServerId.set(serverId);
@@ -172,7 +173,7 @@ export async function activateSavedServer(serverId: string): Promise<boolean> {
       deviceIdSignal(),
       deviceNameSignal(),
     );
-    changeTrackerSource();
+    if (activeServerId() !== serverId) changeTrackerSource();
     activeServerId.set(serverId);
     activeLibraryViews.set(views);
     persistAppConfig();
