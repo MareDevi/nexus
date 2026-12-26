@@ -1,4 +1,4 @@
-import { View } from "nsh";
+import { effect, keymap, View } from "nsh";
 import { Command, Dialog, DialogContent, type CommandItem } from "nsh-shadcn";
 import { cancelGlobalSearch, runGlobalSearch, searchResults, searchState } from "../features/media/store";
 
@@ -15,6 +15,11 @@ export function CommandSearch(props: CommandSearchProps) {
     if (!open) cancelGlobalSearch();
     props.onOpenChange(open);
   }
+
+  effect(() => {
+    if (!props.open) return;
+    return keymap.bind("escape", () => changeOpen(false), { when: "always", overFocused: true });
+  });
 
   const items = (): CommandItem[] => {
     const mediaItems: CommandItem[] = searchResults().map((item) => ({
