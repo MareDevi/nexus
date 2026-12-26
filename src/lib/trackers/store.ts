@@ -51,9 +51,28 @@ let authGeneration = 0;
 let callbackState: string | null = null;
 const pending = signal<NonNullable<TrackerPreferences["pending"]>>([]);
 
-export function hasPendingTrackerData(): boolean {
-  return pending().length > 0;
+export function pendingTrackerCounts() {
+  let bindings = 0;
+  let retries = 0;
+  for (const group of pending()) {
+    for (const targets of Object.values(group?.bindings ?? {})) {
+      bindings += TRACKER_ORDER.filter(id => targets?.[id]).length;
+    }
+    retries += group?.retryQueue?.length ?? 0;
+  }
+  return { bindings, retries };
 }
+
+export function discardPendingTrackerData(): void {
+  const previous = pending();
+  pending.set([]);
+  if (persistHook?.() === false) {
+    pending.set(previous);
+    return;
+  }
+  toast("已丢弃待确认记录，当前绑定和同步队列未变");
+}
+
 let sourceGeneration = 0;
 const accountGeneration = { anilist: 0, bangumi: 0, mal: 0 };
 let sequence = 0;
@@ -133,11 +152,11 @@ export function resetDetailTrackers(): void {
   detailTrackerSaving.set({});
 }
 
-let persistHook: (() => void) | null = null;
+let persistHook: (() => boolean) | null = null;
 
 let currentServer: (() => EmbyServerConfig | null) | undefined;
 
-export function registerTrackerPersistHook(hook: () => void, server: () => EmbyServerConfig | null): void {
+export function registerTrackerPersistHook(hook: () => boolean, server: () => EmbyServerConfig | null): void {
   currentServer = server;
   persistHook = hook;
 }

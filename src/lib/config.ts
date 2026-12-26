@@ -63,10 +63,12 @@ export function writeProfile(servers: EmbyServerConfig[], activeId: string | nul
   return ConfigStore.writeProfile(JSON.stringify(profile, null, 2));
 }
 
-export function persistAppConfig(): void {
+export function persistAppConfig(): boolean {
   if (!writeProfile(savedServers(), activeServerId(), snapshotTrackerPreferences())) {
     toast("配置未保存，请检查配置文件和目录权限");
+    return false;
   }
+  return true;
 }
 
 registerTrackerPersistHook(persistAppConfig, activeServer);

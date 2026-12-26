@@ -33,7 +33,8 @@ import {
   disconnectTracker,
   flushTrackerRetryQueue,
   getTrackerRedirectUri,
-  hasPendingTrackerData,
+  pendingTrackerCounts,
+  discardPendingTrackerData,
   saveTrackerClientSecret,
   saveTrackerManualToken,
   setTrackerAutoSync,
@@ -90,6 +91,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
     anilist: "",
     mal: "",
   });
+  const confirmDiscard = signal(false);
   const retryingTrackers = signal<boolean>(false);
 
   function handleHwdec(mode: HwdecMode) {
@@ -675,11 +677,32 @@ export function SettingsScreen(props: SettingsScreenProps) {
                       </View>
                     </View>
 
-                    {hasPendingTrackerData() ? (
-                      <Text class="text-muted-foreground">
-                        部分绑定与重试任务尚未确认账户归属，已暂停发送。请在作品详情中重新绑定。
-                      </Text>
-                    ) : null}
+                    {(() => {
+                      const { bindings, retries } = pendingTrackerCounts();
+                      if (!bindings && !retries) return null;
+                      return (
+                        <View class="border-t border-border pt-4" style={{ gap: 8 }}>
+                          <Text class="text-foreground font-medium">待确认的追踪记录</Text>
+                          <Text class="text-muted-foreground">
+                            {bindings} 条绑定和 {retries} 条重试任务尚未确认归属，已暂停发送。可在作品详情重新绑定。
+                          </Text>
+                          {confirmDiscard() ? (
+                            <View style={{ gap: 8 }}>
+                              <Text class="text-foreground">丢弃全部待确认记录后无法恢复。当前绑定和同步队列不受影响。</Text>
+                              <View style={{ flexDirection: "row", gap: 8 }}>
+                                <Button label="取消" size="sm" variant="outline" onPress={() => confirmDiscard.set(false)} />
+                                <Button label="确认丢弃" size="sm" variant="destructive" onPress={() => {
+                                  confirmDiscard.set(false);
+                                  discardPendingTrackerData();
+                                }} />
+                              </View>
+                            </View>
+                          ) : (
+                            <Button label="丢弃待确认记录" size="sm" variant="outline" onPress={() => confirmDiscard.set(true)} />
+                          )}
+                        </View>
+                      );
+                    })()}
 
                     {trackerRetryQueue().length > 0 ? (
                       <View
