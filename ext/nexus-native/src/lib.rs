@@ -150,6 +150,31 @@ impl CacheStore {
         read_cache_in_dir(&resolve_cache_dir(), &key).unwrap_or_default()
     }
 
+    /// Remove only versioned Emby snapshots under a complete source or user prefix.
+    pub fn remove_snapshots(prefix: String) -> bool {
+        let Some(scope) = prefix.strip_prefix("v2-emby-").and_then(|s| s.strip_suffix('-')) else {
+            return false;
+        };
+        if scope.split('-').any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')) {
+            return false;
+        }
+        let entries = match fs::read_dir(resolve_cache_dir()) {
+            Ok(entries) => entries,
+            Err(err) => return err.kind() == std::io::ErrorKind::NotFound,
+        };
+        let mut ok = true;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                ok = false;
+                continue;
+            };
+            if entry.file_name().to_str().is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".json")) {
+                ok &= fs::remove_file(entry.path()).is_ok();
+            }
+        }
+        ok
+    }
+
     /// Atomically writes a JSON cache payload under `key`.
     pub fn write_cache(key: String, json: String) -> bool {
         write_cache_in_dir(&resolve_cache_dir(), &key, &json)
@@ -200,6 +225,7 @@ impl ConfigStore {
         fs::read_to_string(path).unwrap_or_default()
     }
 
+    /// Read the committed v2 profile, returning an empty string only before migration.
     pub fn read_profile() -> String {
         match fs::read_to_string(resolve_config_dir().join("config-v2.json")) {
             Ok(raw) if !raw.trim().is_empty() => raw,
@@ -208,6 +234,7 @@ impl ConfigStore {
         }
     }
 
+    /// Verify a private temporary profile before replacing the active version.
     pub fn write_profile(json: String) -> bool {
         write_private_file(&resolve_config_dir().join("config-v2.json"), &json)
     }
@@ -360,6 +387,7 @@ impl SecretStore {
         read_from_fallback_file(&resolve_data_dir(), &key).unwrap_or_default()
     }
 
+    /// Report whether this key has a local fallback file.
     pub fn uses_fallback(key: String) -> bool {
         secret_file_path(&resolve_data_dir(), &key).is_file()
     }

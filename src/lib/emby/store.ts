@@ -1,3 +1,4 @@
+import { invalidateSnapshots } from "./snapshots";
 import { traceConnection } from "../diagnostics";
 import { toast } from "nsh-shadcn";
 import { signal } from "nsh";
@@ -148,6 +149,7 @@ export function removeSavedServer(serverId: string): void {
     toast("无法保存配置，未移除服务器");
     return;
   }
+  invalidateSnapshots(removed, true);
   clearCredential(removed);
 }
 

@@ -2,6 +2,7 @@ import { nextSession, record } from "../../lib/diagnostics";
 import { signal } from "nsh";
 import { CacheStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
+import { snapshotKey, invalidateSnapshots } from "../../lib/emby/snapshots";
 import { fetchUserViews } from "../../lib/emby/client";
 import {
   activeLibraryViews,
@@ -170,10 +171,17 @@ function applyHomeSnapshot(snap: HomeSnapshot): void {
   homeShelves.set(snap.shelves);
 }
 
-function snapshotKey(server: EmbyServerConfig, ...parts: string[]): string {
-  return ["v2", "emby", server.id, server.userId, ...parts]
-    .map(part => part.replace(/[^a-zA-Z0-9]/g, ch => "_" + ch.charCodeAt(0).toString(16) + "_"))
-    .join("-");
+function invalidateLists(server: EmbyServerConfig): void {
+  invalidateSnapshots(server);
+  if (activeServer() !== server) return;
+  homeRequest++;
+  libraryRequest++;
+  favoritesRequest++;
+  showHomeSkeleton.set(false);
+  showLibrarySkeleton.set(false);
+  homeCache.clear();
+  libraryCache.clear();
+  favoritesCache.clear();
 }
 
 function readSnapshot<T>(key: string): T | null {
@@ -507,13 +515,14 @@ export async function toggleDetailFavorite(): Promise<void> {
 
   try {
     await setItemFavorite(session, current.Id, nextFav);
+    invalidateLists(srv);
     if (request !== detailRequest || activeServer() !== srv) return;
     const cacheKey = JSON.stringify([srv.id, srv.userId, current.Id]);
     const existing = detailCache.get(cacheKey);
     if (existing) {
       detailCache.set(cacheKey, { ...existing.data, item: updated });
     }
-    favoritesCache.clear();
+    if (!nextFav) favoriteItems.set(favoriteItems().filter(item => item.Id !== current.Id));
     toast(nextFav ? "已加入收藏" : "已取消收藏");
   } catch (err) {
     if (detailItem() !== updated || activeServer() !== srv) return;
@@ -543,6 +552,7 @@ export async function toggleDetailPlayed(): Promise<void> {
 
   try {
     await setItemPlayed(session, current.Id, nextPlayed);
+    invalidateLists(srv);
     if (request !== detailRequest || activeServer() !== srv) return;
     const cacheKey = JSON.stringify([srv.id, srv.userId, current.Id]);
     const existing = detailCache.get(cacheKey);
