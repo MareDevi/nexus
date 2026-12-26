@@ -1,4 +1,5 @@
-import type { CatalogPage } from "../../sources/catalog";
+import { toMediaCard } from "../../sources/emby/catalog";
+import type { CatalogPage, MediaCard } from "../../sources/catalog";
 import { nextSession, record } from "../../lib/diagnostics";
 import { signal } from "nsh";
 import { CacheStore } from "nexus-native";
@@ -81,7 +82,7 @@ export const detailSimilar = signal<EmbyMediaItem[]>([]);
 export const showHomeSkeleton = signal<boolean>(false);
 export const showLibrarySkeleton = signal<boolean>(false);
 export const showDetailSkeleton = signal<boolean>(false);
-export const searchResults = signal<{ query: string; items: EmbyMediaItem[] } | null>(null);
+export const searchResults = signal<{ query: string; items: MediaCard[] } | null>(null);
 
 // L1 in-memory SWR caches (stale thresholds: 30s home/detail/favorites, 60s library grids)
 const homeCache = new LruSwrCache<HomeSnapshot>(4, 30_000);
@@ -486,7 +487,7 @@ export function runGlobalSearch(query: string): void {
       const items = await searchEmbyItems(session, query.trim(), 16);
       if (!current()) return;
       count = items.length;
-      searchResults.set({ query, items });
+      searchResults.set({ query, items: items.map(item => toMediaCard(srv.url, item)) });
       searchState.set(items.length ? "ready" : "empty");
     } catch {
       if (current()) searchState.set("failed");

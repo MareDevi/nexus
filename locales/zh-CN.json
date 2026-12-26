@@ -92,7 +92,18 @@
     "retry": "加载失败，重试本页",
     "minutes": "%{minutes} 分钟",
     "hours": "%{hours} 小时",
-    "duration": "%{hours} 小时 %{minutes} 分钟"
+    "duration": "%{hours} 小时 %{minutes} 分钟",
+    "series": "剧集",
+    "episode": "分集",
+    "movie": "电影",
+    "other": "其他媒体",
+    "settings": "打开应用设置（外观、播放与追踪平台）",
+    "manage": "切换或管理服务器",
+    "actions": "快捷操作",
+    "search": "搜索影片、剧集或输入快捷操作…",
+    "searching": "正在搜索…",
+    "searchFailed": "搜索失败，请检查连接后重试",
+    "noResults": "未找到匹配的影片或操作"
   },
   "diagnostics": {
     "all": "全部模块",

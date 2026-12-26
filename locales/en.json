@@ -92,7 +92,18 @@
     "retry": "Loading failed. Retry this page",
     "minutes": "%{minutes}m",
     "hours": "%{hours}h",
-    "duration": "%{hours}h %{minutes}m"
+    "duration": "%{hours}h %{minutes}m",
+    "series": "Series",
+    "episode": "Episodes",
+    "movie": "Movies",
+    "other": "Other media",
+    "settings": "Open settings for appearance, playback and trackers",
+    "manage": "Switch or manage servers",
+    "actions": "Quick actions",
+    "search": "Search titles or enter a command…",
+    "searching": "Searching…",
+    "searchFailed": "Search failed. Check your connection and try again.",
+    "noResults": "No matching titles or actions"
   },
   "diagnostics": {
     "all": "All modules",

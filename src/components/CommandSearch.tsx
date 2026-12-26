@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { effect, keymap, View } from "nsh";
 import { Command, Dialog, DialogContent, type CommandItem } from "nsh-shadcn";
 import { cancelGlobalSearch, runGlobalSearch, searchResults, searchState } from "../features/media/store";
@@ -25,24 +26,24 @@ export function CommandSearch(props: CommandSearchProps) {
     const results = searchResults();
     const mediaItems: CommandItem[] = results?.items.map((item) => ({
       keywords: [results.query],
-      id: `media:${item.Id}`,
-      label: item.ProductionYear ? `${item.Name} (${item.ProductionYear})` : item.Name,
-      group: item.Type === "Series" ? "剧集" : item.Type === "Episode" ? "分集" : "电影",
+      id: `media:${item.id}`,
+      label: item.year ? `${item.title} (${item.year})` : item.title,
+      group: t(`library.${item.kind}`),
     })) ?? [];
 
     const actions: CommandItem[] = [
       {
         id: "action:settings",
-        label: "打开应用设置（外观、播放与追踪平台）",
+        label: t("library.settings"),
         icon: "settings",
         shortcut: "⌘,",
-        group: "快捷操作",
+        group: t("library.actions"),
       },
       {
         id: "action:connect",
-        label: "切换或管理 Emby 服务器",
+        label: t("library.manage"),
         icon: "cloud",
-        group: "快捷操作",
+        group: t("library.actions"),
       },
     ];
 
@@ -55,15 +56,15 @@ export function CommandSearch(props: CommandSearchProps) {
         <View style={{ width: "100%" }}>
           <Command
             items={items()}
-            placeholder="搜索影片、剧集或输入快捷操作…"
-            empty={searchState() === "loading" ? "正在搜索…" :
-              searchState() === "failed" ? "搜索失败，请检查连接后重试" :
-              "未找到匹配的影片或操作"}
+            placeholder={t("library.search")}
+            empty={searchState() === "loading" ? t("library.searching") :
+              searchState() === "failed" ? t("library.searchFailed") :
+              t("library.noResults")}
             autoFocus
             onQueryChange={(e) => runGlobalSearch(e.query)}
             onSelect={(e) => {
               if (e.id.startsWith("media:") &&
-                  !searchResults()?.items.some((item) => e.id === `media:${item.Id}`)) return;
+                  !searchResults()?.items.some((item) => e.id === `media:${item.id}`)) return;
               changeOpen(false);
               if (e.id === "action:settings") {
                 props.onOpenSettings();
