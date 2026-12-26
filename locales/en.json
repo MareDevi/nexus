@@ -89,7 +89,10 @@
     "right": "Scroll %{title} right",
     "more": "Load more",
     "loading": "Loading…",
-    "retry": "Loading failed. Retry this page"
+    "retry": "Loading failed. Retry this page",
+    "minutes": "%{minutes}m",
+    "hours": "%{hours}h",
+    "duration": "%{hours}h %{minutes}m"
   },
   "diagnostics": {
     "all": "All modules",

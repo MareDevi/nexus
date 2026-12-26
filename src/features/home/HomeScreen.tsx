@@ -4,41 +4,38 @@ import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
 import { Button, Skeleton } from "nsh-shadcn";
 import { HorizontalShelf } from "../../components/media/HorizontalShelf";
 import { PosterTile } from "../../components/media/PosterTile";
-import {
-  buildEmbyImageUrl,
-  formatPositionTicks,
-  formatRuntimeTicks,
-  type EmbyMediaItem,
-} from "../../lib/emby/media";
-import { activeLibraryViews, activeServer } from "../../lib/emby/store";
-import {
-  homeShelves,
-  latestItems,
-  nextUpItems,
-  resumeItems,
-  showHomeSkeleton,
-} from "../media/store";
+import type { MediaCard } from "../../sources/catalog";
+import { collections, shelves, latestCards, resumeCards, nextUpCards } from "../media/catalog";
+import { showHomeSkeleton } from "../media/store";
+import { formatPlaybackClock } from "../player/store";
+
+function runtimeLabel(seconds?: number): string {
+  if (!seconds) return "";
+  const total = Math.max(1, Math.round(seconds / 60));
+  const hours = Math.floor(total / 60);
+  const minutes = total % 60;
+  if (!hours) return t("library.minutes", { minutes });
+  return minutes ? t("library.duration", { hours, minutes }) : t("library.hours", { hours });
+}
 
 export interface HomeScreenProps {
   onOpenDetail: (itemId: string) => void;
   onSelectLibrary: (libraryId?: string) => void;
-  onPlayItem: (item: EmbyMediaItem) => void;
+  onPlayItem: (id: string) => void;
 }
 
 export function HomeScreen(props: HomeScreenProps) {
   const heroIndex = signal(0);
-  const srv = activeServer();
-  const serverUrl = srv?.url ?? "";
 
   const heroHeight = () => Math.max(580, Math.round(windowSize().height * 0.62));
 
-  const featuredItems = (): EmbyMediaItem[] => {
-    const pool = [...resumeItems(), ...latestItems()];
+  const featuredItems = (): MediaCard[] => {
+    const pool = [...resumeCards(), ...latestCards()];
     const seen = new Set<string>();
-    const unique: EmbyMediaItem[] = [];
+    const unique: MediaCard[] = [];
     for (const item of pool) {
-      if (seen.has(item.Id)) continue;
-      seen.add(item.Id);
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
       unique.push(item);
       if (unique.length >= 5) break;
     }
@@ -71,23 +68,15 @@ export function HomeScreen(props: HomeScreenProps) {
               (() => {
                 const item = activeHero()!;
                 const list = featuredItems();
-                const backdropTag = item.BackdropImageTags?.[0];
-                const primaryTag = item.ImageTags?.Primary;
-                const backdropUrl = serverUrl
-                  ? backdropTag
-                    ? buildEmbyImageUrl(serverUrl, item.Id, "Backdrop", backdropTag, 1920)
-                    : primaryTag
-                      ? buildEmbyImageUrl(serverUrl, item.Id, "Primary", primaryTag, 1600)
-                      : null
-                  : null;
-                const resumePos = item.UserData?.PlaybackPositionTicks;
+                const backdropUrl = item.image("hero");
+                const resumePos = item.resumeSeconds;
                 const metaParts: string[] = [];
-                if (item.CommunityRating) metaParts.push(`★ ${item.CommunityRating.toFixed(1)}`);
-                if (item.ProductionYear) metaParts.push(String(item.ProductionYear));
-                const runtime = formatRuntimeTicks(item.RunTimeTicks);
+                if (item.rating) metaParts.push(`★ ${item.rating.toFixed(1)}`);
+                if (item.year) metaParts.push(String(item.year));
+                const runtime = runtimeLabel(item.durationSeconds);
                 if (runtime) metaParts.push(runtime);
-                if (item.Genres && item.Genres.length > 0) {
-                  metaParts.push(item.Genres.slice(0, 3).join(" / "));
+                if (item.genres && item.genres.length > 0) {
+                  metaParts.push(item.genres.slice(0, 3).join(" / "));
                 }
 
                 return (
@@ -152,14 +141,14 @@ export function HomeScreen(props: HomeScreenProps) {
                           class="text-foreground font-semibold"
                           style={{ fontSize: 46, lineHeight: 50 }}
                         >
-                          {item.SeriesName ? `${item.SeriesName} · ${item.Name}` : item.Name}
+                          {item.series ? `${item.series} · ${item.title}` : item.title}
                         </Text>
-                        {item.Overview ? (
+                        {item.overview ? (
                           <Text
                             class="text-foreground/80 line-clamp-2"
                             style={{ fontSize: 14, lineHeight: 22 }}
                           >
-                            {item.Overview}
+                            {item.overview}
                           </Text>
                         ) : null}
 
@@ -167,17 +156,17 @@ export function HomeScreen(props: HomeScreenProps) {
                           <Button
                             label={
                               resumePos && resumePos > 0
-                                ? t("library.resumeAt", { time: formatPositionTicks(resumePos) })
+                                ? t("library.resumeAt", { time: formatPlaybackClock(resumePos) })
                                 : t("library.play")
                             }
                             variant="default"
-                            onPress={() => props.onPlayItem(item)}
+                            onPress={() => props.onPlayItem(item.id)}
                           />
                           <Button
                             label={t("library.details")}
                             icon="info"
                             variant="secondary"
-                            onPress={() => props.onOpenDetail(item.Id)}
+                            onPress={() => props.onOpenDetail(item.id)}
                           />
                         </View>
                       </View>
@@ -220,12 +209,11 @@ export function HomeScreen(props: HomeScreenProps) {
               </View>
             )}
 
-            {resumeItems().length > 0 ? (
+            {resumeCards().length > 0 ? (
               <HorizontalShelf title={t("library.resume")} cardWidth={mediaLayout.poster.landscape}>
-                {resumeItems().map((item) => (
+                {resumeCards().map((item) => (
                   <PosterTile
                     item={item}
-                    serverUrl={serverUrl}
                     variant="landscape"
                     onOpen={props.onOpenDetail}
                   />
@@ -233,12 +221,11 @@ export function HomeScreen(props: HomeScreenProps) {
               </HorizontalShelf>
             ) : null}
 
-            {nextUpItems().length > 0 ? (
+            {nextUpCards().length > 0 ? (
               <HorizontalShelf title={t("library.nextUp")} cardWidth={mediaLayout.poster.landscape}>
-                {nextUpItems().map((item) => (
+                {nextUpCards().map((item) => (
                   <PosterTile
                     item={item}
-                    serverUrl={serverUrl}
                     variant="landscape"
                     onOpen={props.onOpenDetail}
                   />
@@ -246,17 +233,13 @@ export function HomeScreen(props: HomeScreenProps) {
               </HorizontalShelf>
             ) : null}
 
-            {activeLibraryViews().length > 0 ? (
+            {collections().length > 0 ? (
               <HorizontalShelf title={t("library.mine")} cardWidth={mediaLayout.poster.library}>
-                {activeLibraryViews().map((view) => {
-                  const coverTag = view.ImageTags?.Primary;
-                  const coverUrl =
-                    serverUrl && coverTag
-                      ? buildEmbyImageUrl(serverUrl, view.Id, "Primary", coverTag, 640)
-                      : null;
+                {collections().map((view) => {
+                  const coverUrl = view.cover;
                   return (
                     <View
-                      onPress={() => props.onSelectLibrary(view.Id)}
+                      onPress={() => props.onSelectLibrary(view.id)}
                       style={{ width: mediaLayout.poster.library, gap: 8 }}
                     >
                       <View
@@ -279,13 +262,13 @@ export function HomeScreen(props: HomeScreenProps) {
                             }}
                           >
                             <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
-                              {view.Name}
+                              {view.title}
                             </Text>
                           </View>
                         )}
                       </View>
                       <Text class="text-foreground font-medium line-clamp-1" style={{ fontSize: 13 }}>
-                        {view.Name}
+                        {view.title}
                       </Text>
                     </View>
                   );
@@ -293,29 +276,28 @@ export function HomeScreen(props: HomeScreenProps) {
               </HorizontalShelf>
             ) : null}
 
-            {homeShelves().length > 0 ? (
-              homeShelves().map((shelf) => (
+            {shelves().length > 0 ? (
+              shelves().map((shelf) => (
                 <HorizontalShelf
-                  title={t("library.latest", { name: shelf.view.Name })}
+                  title={t("library.latest", { name: shelf.view.title })}
                   action={
                     <Button
                       label={t("library.all")}
                       variant="ghost"
                       size="sm"
-                      onPress={() => props.onSelectLibrary(shelf.view.Id)}
+                      onPress={() => props.onSelectLibrary(shelf.view.id)}
                     />
                   }
                 >
                   {shelf.items.map((item) => (
                     <PosterTile
                       item={item}
-                      serverUrl={serverUrl}
                       onOpen={props.onOpenDetail}
                     />
                   ))}
                 </HorizontalShelf>
               ))
-            ) : latestItems().length > 0 ? (
+            ) : latestCards().length > 0 ? (
               <HorizontalShelf
                 title={t("library.recent")}
                 action={
@@ -327,10 +309,9 @@ export function HomeScreen(props: HomeScreenProps) {
                   />
                 }
               >
-                {latestItems().map((item) => (
+                {latestCards().map((item) => (
                   <PosterTile
                     item={item}
-                    serverUrl={serverUrl}
                     onOpen={props.onOpenDetail}
                   />
                 ))}

@@ -1,3 +1,4 @@
+import { featuredItem } from "./src/features/media/catalog";
 import { Diagnostics } from "nexus-native";
 import { record } from "./src/lib/diagnostics";
 import { mount, signal, View } from "nsh";
@@ -165,7 +166,10 @@ function App() {
                 screen.set("shell");
                 void loadLibraryFeed(libraryId);
               }}
-              onPlayItem={handlePlayRequest}
+              onPlayItem={(id) => {
+                const item = featuredItem(id);
+                if (item) handlePlayRequest(item);
+              }}
             />
           ) : null}
 

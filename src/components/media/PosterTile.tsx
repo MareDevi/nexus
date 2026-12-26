@@ -1,10 +1,9 @@
 import { mediaLayout, posterHeight } from "../../theme/media";
 import { Image, Text, View } from "nsh";
-import { buildEmbyImageUrl, type EmbyMediaItem } from "../../lib/emby/media";
+import type { MediaCard } from "../../sources/catalog";
 
 export interface PosterTileProps {
-  item: EmbyMediaItem;
-  serverUrl: string;
+  item: MediaCard;
   variant?: "portrait" | "landscape";
   width?: number;
   onOpen: (itemId: string) => void;
@@ -16,33 +15,23 @@ export function PosterTile(props: PosterTileProps) {
   const width = props.width ?? (isLandscape ? poster.landscape : poster.portrait);
   const height = posterHeight(width, isLandscape);
 
-  const backdropTag = props.item.BackdropImageTags?.[0];
-  const primaryTag = props.item.ImageTags?.Primary;
-  const imageUrl = isLandscape
-    ? backdropTag
-      ? buildEmbyImageUrl(props.serverUrl, props.item.Id, "Backdrop", backdropTag, 640)
-      : primaryTag
-        ? buildEmbyImageUrl(props.serverUrl, props.item.Id, "Primary", primaryTag, 640)
-        : null
-    : primaryTag
-      ? buildEmbyImageUrl(props.serverUrl, props.item.Id, "Primary", primaryTag, 480)
-      : null;
+  const imageUrl = props.item.image(props.variant ?? "portrait");
 
-  const progress = Math.min(100, Math.max(0, Math.round(props.item.UserData?.PlayedPercentage ?? 0)));
+  const progress = Math.min(100, Math.max(0, Math.round(props.item.progress ?? 0)));
   const subtitleParts: string[] = [];
-  if (props.item.Type === "Episode" && props.item.ParentIndexNumber && props.item.IndexNumber) {
+  if (props.item.kind === "episode" && props.item.season != null && props.item.episode != null) {
     subtitleParts.push(
-      `S${props.item.ParentIndexNumber} · E${String(props.item.IndexNumber).padStart(2, "0")}`,
+      `S${props.item.season} · E${String(props.item.episode).padStart(2, "0")}`,
     );
-  } else if (props.item.ProductionYear) {
-    subtitleParts.push(String(props.item.ProductionYear));
+  } else if (props.item.year) {
+    subtitleParts.push(String(props.item.year));
   }
-  if (props.item.CommunityRating) {
-    subtitleParts.push(`★ ${props.item.CommunityRating.toFixed(1)}`);
+  if (props.item.rating) {
+    subtitleParts.push(`★ ${props.item.rating.toFixed(1)}`);
   }
 
   return (
-    <View onPress={() => props.onOpen(props.item.Id)} style={{ width, gap: poster.gap }}>
+    <View onPress={() => props.onOpen(props.item.id)} style={{ width, gap: poster.gap }}>
       <View
         class="rounded-md bg-card overflow-hidden"
         style={{ width, height, position: "relative" }}
@@ -52,7 +41,7 @@ export function PosterTile(props: PosterTileProps) {
         ) : (
           <View style={{ flex: 1, padding: poster.fallbackInset, justifyContent: "flex-end" }}>
             <Text class="text-muted-foreground font-medium line-clamp-2" style={{ fontSize: poster.title }}>
-              {props.item.Name}
+              {props.item.title}
             </Text>
           </View>
         )}
@@ -83,11 +72,11 @@ export function PosterTile(props: PosterTileProps) {
 
       <View style={{ gap: poster.captionGap }}>
         <Text class="text-foreground font-medium line-clamp-1" style={{ fontSize: poster.title }}>
-          {props.item.SeriesName ? `${props.item.SeriesName}` : props.item.Name}
+          {props.item.series ? `${props.item.series}` : props.item.title}
         </Text>
         <Text class="text-muted-foreground line-clamp-1" style={{ fontSize: poster.caption }}>
-          {props.item.SeriesName && props.item.Type === "Episode"
-            ? [subtitleParts[0], props.item.Name].filter(Boolean).join(" · ")
+          {props.item.series && props.item.kind === "episode"
+            ? [subtitleParts[0], props.item.title].filter(Boolean).join(" · ")
             : subtitleParts.join(" · ")}
         </Text>
       </View>

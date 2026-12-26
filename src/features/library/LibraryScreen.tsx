@@ -3,11 +3,9 @@ import { mediaLayout, gridCardWidth, posterHeight } from "../../theme/media";
 import { Scroll, Text, View, signal, windowSize } from "nsh";
 import { Button, Select, Separator, Skeleton, Switch } from "nsh-shadcn";
 import { PosterTile } from "../../components/media/PosterTile";
-import type { LibrarySortKey } from "../../lib/emby/media";
-import { activeLibraryViews, activeServer } from "../../lib/emby/store";
+import type { LibrarySortKey } from "../../sources/catalog";
+import { collections, favoriteCards, libraryCards } from "../media/catalog";
 import {
-  favoriteItems,
-  libraryItems,
   librarySortBy,
   libraryTotalCount,
   libraryUnwatchedOnly,
@@ -31,10 +29,8 @@ const sortOptions = () => [
 ];
 
 export function LibraryScreen(props: LibraryScreenProps) {
-  const srv = activeServer();
-  const serverUrl = srv?.url ?? "";
   const page = () => pages[props.mode]();
-  const items = () => (props.mode === "favorites" ? favoriteItems() : libraryItems());
+  const items = () => (props.mode === "favorites" ? favoriteCards() : libraryCards());
 
   const containerWidth = signal(windowSize().width);
   const tileWidth = () => gridCardWidth(containerWidth());
@@ -60,12 +56,12 @@ export function LibraryScreen(props: LibraryScreenProps) {
               }}
             >
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                {activeLibraryViews().map((view) => (
+                {collections().map((view) => (
                   <Button
-                    label={view.Name}
+                    label={view.title}
                     size="sm"
-                    variant={selectedLibraryId() === view.Id ? "secondary" : "ghost"}
-                    onPress={() => void loadLibraryFeed(view.Id)}
+                    variant={selectedLibraryId() === view.id ? "secondary" : "ghost"}
+                    onPress={() => void loadLibraryFeed(view.id)}
                   />
                 ))}
               </View>
@@ -148,7 +144,6 @@ export function LibraryScreen(props: LibraryScreenProps) {
             {items().map((item) => (
               <PosterTile
                 item={item}
-                serverUrl={serverUrl}
                 width={tileWidth()}
                 onOpen={props.onOpenDetail}
               />

@@ -1,3 +1,4 @@
+import { similarCards } from "../media/catalog";
 import { mediaLayout } from "../../theme/media";
 import { Image, Scroll, Text, View, signal } from "nsh";
 import {
@@ -46,7 +47,6 @@ import {
 import {
   detailEpisodes,
   detailItem,
-  detailSimilar,
   showDetailSkeleton,
   toggleDetailFavorite,
   toggleDetailPlayed,
@@ -619,12 +619,11 @@ export function DetailScreen(props: DetailScreenProps) {
                     ) : null}
 
                     {/* Similar / Recommended shelf */}
-                    {detailSimilar().length > 0 ? (
+                    {similarCards().length > 0 ? (
                       <HorizontalShelf title="相似推荐">
-                        {detailSimilar().map((sim) => (
+                        {similarCards().map((sim) => (
                           <PosterTile
                             item={sim}
-                            serverUrl={serverUrl}
                             onOpen={props.onOpenDetail}
                           />
                         ))}

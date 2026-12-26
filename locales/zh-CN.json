@@ -89,7 +89,10 @@
     "right": "向右滚动%{title}",
     "more": "加载更多",
     "loading": "加载中…",
-    "retry": "加载失败，重试本页"
+    "retry": "加载失败，重试本页",
+    "minutes": "%{minutes} 分钟",
+    "hours": "%{hours} 小时",
+    "duration": "%{hours} 小时 %{minutes} 分钟"
   },
   "diagnostics": {
     "all": "全部模块",
