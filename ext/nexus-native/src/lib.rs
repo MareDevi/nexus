@@ -346,7 +346,7 @@ impl SecretStore {
             return false;
         }
         if !isolated_secrets() && store_via_secret_tool(&key, &value) {
-            return true;
+            return delete_from_fallback_file(&resolve_data_dir(), &key);
         }
         store_in_fallback_file(&resolve_data_dir(), &key, &value)
     }
@@ -362,13 +362,19 @@ impl SecretStore {
         read_from_fallback_file(&resolve_data_dir(), &key).unwrap_or_default()
     }
 
+    pub fn uses_fallback(key: String) -> bool {
+        secret_file_path(&resolve_data_dir(), &key).is_file()
+    }
+
     /// Removes a saved secret token for `key`.
     pub fn delete_secret(key: String) -> bool {
         if key.trim().is_empty() {
             return false;
         }
         if !isolated_secrets() {
-            let _ = clear_via_secret_tool(&key);
+            if !clear_via_secret_tool(&key) && lookup_via_secret_tool(&key).is_some() {
+                return false;
+            }
         }
         delete_from_fallback_file(&resolve_data_dir(), &key)
     }
@@ -426,22 +432,32 @@ fn secret_file_path(dir: &Path, key: &str) -> PathBuf {
     dir.join("secrets").join(format!("{safe_key}.tok"))
 }
 
-fn store_in_fallback_file(dir: &Path, key: &str, value: &str) -> bool {
-    let path = secret_file_path(dir, key);
-    if let Some(parent) = path.parent()
-        && fs::create_dir_all(parent).is_err()
-    {
+fn write_private_file(path: &Path, value: &str) -> bool {
+    let Some(dir) = path.parent() else { return false };
+    if fs::create_dir_all(dir).is_err() {
         return false;
     }
-    if fs::write(&path, value.as_bytes()).is_err() {
-        return false;
-    }
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    true
+    let Ok(mut file) = options.open(&tmp) else { return false };
+    let written = file.write_all(value.as_bytes()).is_ok()
+        && file.sync_all().is_ok()
+        && fs::read_to_string(&tmp).is_ok_and(|data| data == value)
+        && fs::rename(&tmp, path).is_ok();
+    if !written {
+        let _ = fs::remove_file(tmp);
+    }
+    written
+}
+
+fn store_in_fallback_file(dir: &Path, key: &str, value: &str) -> bool {
+    write_private_file(&secret_file_path(dir, key), value)
 }
 
 fn read_from_fallback_file(dir: &Path, key: &str) -> Option<String> {
