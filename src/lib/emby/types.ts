@@ -3,6 +3,7 @@ export interface EmbyServerConfig {
   name: string;
   url: string;
   userId: string;
+  credentialId?: string;
   username: string;
   version?: string;
   lastLatencyMs?: number;

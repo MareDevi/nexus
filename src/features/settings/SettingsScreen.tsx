@@ -617,8 +617,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
                           variant="outline"
                           size="sm"
                           onPress={() => {
-                            disconnectActiveServer();
-                            props.onOpenConnect();
+                            if (disconnectActiveServer()) props.onOpenConnect();
                           }}
                         />
                       ) : null}

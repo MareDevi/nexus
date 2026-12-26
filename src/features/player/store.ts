@@ -1,6 +1,5 @@
 import { nextSession, record } from "../../lib/diagnostics";
 import { signal } from "nsh";
-import { SecretStore } from "nexus-native";
 import {
   fetchSeriesEpisodes,
   type EmbyMediaItem,
@@ -21,7 +20,7 @@ import {
   type ResolvedPlaybackPlan,
   type SkipSegment,
 } from "../../lib/emby/playback";
-import { activeServer, deviceIdSignal, deviceNameSignal } from "../../lib/emby/store";
+import { activeServer, serverToken, deviceIdSignal, deviceNameSignal } from "../../lib/emby/store";
 import {
   syncPlaybackProgressToTrackers,
   trackerAutoSyncThreshold,
@@ -245,7 +244,7 @@ export function setActivePlayerPopover(popover: "tracks" | "speed" | null): void
 function currentSession(): EmbySessionAuth | null {
   const srv = activeServer();
   if (!srv) return null;
-  const token = SecretStore.getSecret(`emby:${srv.id}`);
+  const token = serverToken(srv);
   if (!token) return null;
   return {
     url: srv.url,

@@ -1,11 +1,12 @@
 import { nextSession, record } from "../../lib/diagnostics";
 import { signal } from "nsh";
-import { CacheStore, SecretStore } from "nexus-native";
+import { CacheStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
 import { fetchUserViews } from "../../lib/emby/client";
 import {
   activeLibraryViews,
   activeServer,
+  serverToken,
   deviceIdSignal,
   deviceNameSignal,
 } from "../../lib/emby/store";
@@ -120,7 +121,7 @@ export function resetMediaCaches(): void {
 export function currentSessionAuth(): EmbySessionAuth | null {
   const srv = activeServer();
   if (!srv) return null;
-  const token = SecretStore.getSecret(`emby:${srv.id}`);
+  const token = serverToken(srv);
   if (!token) return null;
   return {
     url: srv.url,
