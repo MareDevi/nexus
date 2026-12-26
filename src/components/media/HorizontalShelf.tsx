@@ -1,17 +1,20 @@
+import { mediaLayout, visibleCards } from "../../theme/media";
 import { Scroll, Text, View, type JSX, type ScrollRef } from "nsh";
 import { Button } from "nsh-shadcn";
 
 export interface HorizontalShelfProps {
   title: string;
   action?: JSX.Element;
-  stepPx?: number;
+  cardWidth?: number;
   children: JSX.Element;
 }
 
 export function HorizontalShelf(props: HorizontalShelfProps) {
   let scrollRef: ScrollRef | null = null;
   let currentX = 0;
-  const step = props.stepPx ?? 640;
+  let viewport = 0;
+  const cardWidth = props.cardWidth ?? mediaLayout.poster.portrait;
+  const step = () => visibleCards(viewport, cardWidth) * (cardWidth + mediaLayout.gap);
 
   function scrollBy(delta: number) {
     const next = Math.max(0, currentX + delta);
@@ -20,35 +23,38 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
   }
 
   return (
-    <View style={{ width: "100%", gap: 14 }}>
+    <View
+      onLayout={e => { viewport = e.bounds.size.width; }}
+      style={{ width: "100%", gap: mediaLayout.headingGap }}
+    >
       <View
-        class="px-8"
         style={{
+          paddingHorizontal: mediaLayout.gutter,
           width: "100%",
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
         }}
       >
-        <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
+        <Text class="text-foreground font-semibold" style={{ fontSize: mediaLayout.heading }}>
           {props.title}
         </Text>
 
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: mediaLayout.actionGap }}>
           {props.action}
           <Button
             icon="chevron-left"
             variant="ghost"
             size="icon-xs"
             accessibilityLabel={`向左滚动${props.title}`}
-            onPress={() => scrollBy(-step)}
+            onPress={() => scrollBy(-step())}
           />
           <Button
             icon="chevron-right"
             variant="ghost"
             size="icon-xs"
             accessibilityLabel={`向右滚动${props.title}`}
-            onPress={() => scrollBy(step)}
+            onPress={() => scrollBy(step())}
           />
         </View>
       </View>
@@ -60,12 +66,12 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
         horizontal
         scrollbar={false}
         smoothWheel
-        fadingEdgeLength={{ end: 40 }}
+        fadingEdgeLength={{ end: mediaLayout.fade }}
         onScrollEnd={(e) => {
           currentX = e.offset.x;
         }}
       >
-        <View style={{ flexDirection: "row", gap: 20, paddingLeft: 32, paddingRight: 32 }}>
+        <View style={{ flexDirection: "row", gap: mediaLayout.gap, paddingHorizontal: mediaLayout.gutter }}>
           {props.children}
         </View>
       </Scroll>

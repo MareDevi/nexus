@@ -1,3 +1,4 @@
+import { mediaLayout } from "../../theme/media";
 import { Image, Scroll, Text, View, signal } from "nsh";
 import {
   Button,
@@ -420,7 +421,7 @@ export function DetailScreen(props: DetailScreenProps) {
                     {allEps.length > 0 ? (
                       <HorizontalShelf
                         title={`分集 (${seasonEps.length})`}
-                        stepPx={580}
+                        cardWidth={mediaLayout.poster.episode}
                         action={
                           seasonNumbers.length > 1 ? (
                             <View style={{ flexDirection: "row", gap: 4, marginRight: 6 }}>
@@ -460,7 +461,7 @@ export function DetailScreen(props: DetailScreenProps) {
                                 selectedAudioIdx.set(null);
                                 selectedSubIdx.set(null);
                               }}
-                              style={{ width: 268, gap: 8 }}
+                              style={{ width: mediaLayout.poster.episode, gap: 8 }}
                             >
                               <View
                                 class={
@@ -468,13 +469,13 @@ export function DetailScreen(props: DetailScreenProps) {
                                     ? "rounded-md bg-card overflow-hidden border-2 border-primary"
                                     : "rounded-md bg-card overflow-hidden"
                                 }
-                                style={{ width: 268, height: 150, position: "relative" }}
+                                style={{ width: mediaLayout.poster.episode, height: 150, position: "relative" }}
                               >
                                 {epThumbUrl ? (
                                   <Image
                                     src={epThumbUrl}
                                     class="object-cover"
-                                    style={{ width: 268, height: 150 }}
+                                    style={{ width: mediaLayout.poster.episode, height: 150 }}
                                   />
                                 ) : (
                                   <View
@@ -553,7 +554,7 @@ export function DetailScreen(props: DetailScreenProps) {
 
                     {/* Actors & Voice Cast with real Emby portraits */}
                     {actors.length > 0 ? (
-                      <HorizontalShelf title="演职员" stepPx={520}>
+                      <HorizontalShelf title="演职员" cardWidth={mediaLayout.poster.person}>
                         {actors.map((person) => {
                           const portraitUrl =
                             serverUrl && person.Id && person.PrimaryImageTag
@@ -566,16 +567,16 @@ export function DetailScreen(props: DetailScreenProps) {
                                 )
                               : null;
                           return (
-                            <View style={{ width: 132, gap: 8 }}>
+                            <View style={{ width: mediaLayout.poster.person, gap: 8 }}>
                               <View
                                 class="rounded-md bg-card overflow-hidden"
-                                style={{ width: 132, height: 186 }}
+                                style={{ width: mediaLayout.poster.person, height: 186 }}
                               >
                                 {portraitUrl ? (
                                   <Image
                                     src={portraitUrl}
                                     class="object-cover"
-                                    style={{ width: 132, height: 186 }}
+                                    style={{ width: mediaLayout.poster.person, height: 186 }}
                                   />
                                 ) : (
                                   <View
@@ -619,7 +620,7 @@ export function DetailScreen(props: DetailScreenProps) {
 
                     {/* Similar / Recommended shelf */}
                     {detailSimilar().length > 0 ? (
-                      <HorizontalShelf title="相似推荐" stepPx={600}>
+                      <HorizontalShelf title="相似推荐">
                         {detailSimilar().map((sim) => (
                           <PosterTile
                             item={sim}

@@ -1,3 +1,4 @@
+import { mediaLayout } from "../../theme/media";
 import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
 import { Button, Skeleton } from "nsh-shadcn";
 import { HorizontalShelf } from "../../components/media/HorizontalShelf";
@@ -219,7 +220,7 @@ export function HomeScreen(props: HomeScreenProps) {
             )}
 
             {resumeItems().length > 0 ? (
-              <HorizontalShelf title="继续观看" stepPx={620}>
+              <HorizontalShelf title="继续观看" cardWidth={mediaLayout.poster.landscape}>
                 {resumeItems().map((item) => (
                   <PosterTile
                     item={item}
@@ -232,7 +233,7 @@ export function HomeScreen(props: HomeScreenProps) {
             ) : null}
 
             {nextUpItems().length > 0 ? (
-              <HorizontalShelf title="下一集待播" stepPx={620}>
+              <HorizontalShelf title="下一集待播" cardWidth={mediaLayout.poster.landscape}>
                 {nextUpItems().map((item) => (
                   <PosterTile
                     item={item}
@@ -245,7 +246,7 @@ export function HomeScreen(props: HomeScreenProps) {
             ) : null}
 
             {activeLibraryViews().length > 0 ? (
-              <HorizontalShelf title="我的媒体库" stepPx={600}>
+              <HorizontalShelf title="我的媒体库" cardWidth={mediaLayout.poster.library}>
                 {activeLibraryViews().map((view) => {
                   const coverTag = view.ImageTags?.Primary;
                   const coverUrl =
@@ -255,17 +256,17 @@ export function HomeScreen(props: HomeScreenProps) {
                   return (
                     <View
                       onPress={() => props.onSelectLibrary(view.Id)}
-                      style={{ width: 280, gap: 8 }}
+                      style={{ width: mediaLayout.poster.library, gap: 8 }}
                     >
                       <View
                         class="rounded-md bg-card overflow-hidden"
-                        style={{ width: 280, height: 158, position: "relative" }}
+                        style={{ width: mediaLayout.poster.library, height: 158, position: "relative" }}
                       >
                         {coverUrl ? (
                           <Image
                             src={coverUrl}
                             class="object-cover"
-                            style={{ width: 280, height: 158 }}
+                            style={{ width: mediaLayout.poster.library, height: 158 }}
                           />
                         ) : (
                           <View
