@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { mediaLayout } from "../../theme/media";
 import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
 import { Button, Skeleton } from "nsh-shadcn";
@@ -166,14 +167,14 @@ export function HomeScreen(props: HomeScreenProps) {
                           <Button
                             label={
                               resumePos && resumePos > 0
-                                ? `继续播放 · ${formatPositionTicks(resumePos)}`
-                                : "立即播放"
+                                ? t("library.resumeAt", { time: formatPositionTicks(resumePos) })
+                                : t("library.play")
                             }
                             variant="default"
                             onPress={() => props.onPlayItem(item)}
                           />
                           <Button
-                            label="查看详情"
+                            label={t("library.details")}
                             icon="info"
                             variant="secondary"
                             onPress={() => props.onOpenDetail(item.Id)}
@@ -187,7 +188,7 @@ export function HomeScreen(props: HomeScreenProps) {
                             icon="chevron-left"
                             variant="ghost"
                             size="icon-sm"
-                            accessibilityLabel="上一部推荐"
+                            accessibilityLabel={t("library.prev")}
                             onPress={() =>
                               heroIndex.set((heroIndex() - 1 + list.length) % list.length)
                             }
@@ -199,7 +200,7 @@ export function HomeScreen(props: HomeScreenProps) {
                             icon="chevron-right"
                             variant="ghost"
                             size="icon-sm"
-                            accessibilityLabel="下一部推荐"
+                            accessibilityLabel={t("library.next")}
                             onPress={() => heroIndex.set((heroIndex() + 1) % list.length)}
                           />
                         </View>
@@ -211,16 +212,16 @@ export function HomeScreen(props: HomeScreenProps) {
             ) : (
               <View class="px-8 pt-24 pb-12" style={{ gap: 8 }}>
                 <Text class="text-foreground font-semibold" style={{ fontSize: 22 }}>
-                  媒体库已就绪
+                  {t("library.ready")}
                 </Text>
                 <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
-                  当前服务器暂无正在观看或最近入库的影片，可前往媒体库浏览全部内容。
+                  {t("library.empty")}
                 </Text>
               </View>
             )}
 
             {resumeItems().length > 0 ? (
-              <HorizontalShelf title="继续观看" cardWidth={mediaLayout.poster.landscape}>
+              <HorizontalShelf title={t("library.resume")} cardWidth={mediaLayout.poster.landscape}>
                 {resumeItems().map((item) => (
                   <PosterTile
                     item={item}
@@ -233,7 +234,7 @@ export function HomeScreen(props: HomeScreenProps) {
             ) : null}
 
             {nextUpItems().length > 0 ? (
-              <HorizontalShelf title="下一集待播" cardWidth={mediaLayout.poster.landscape}>
+              <HorizontalShelf title={t("library.nextUp")} cardWidth={mediaLayout.poster.landscape}>
                 {nextUpItems().map((item) => (
                   <PosterTile
                     item={item}
@@ -246,7 +247,7 @@ export function HomeScreen(props: HomeScreenProps) {
             ) : null}
 
             {activeLibraryViews().length > 0 ? (
-              <HorizontalShelf title="我的媒体库" cardWidth={mediaLayout.poster.library}>
+              <HorizontalShelf title={t("library.mine")} cardWidth={mediaLayout.poster.library}>
                 {activeLibraryViews().map((view) => {
                   const coverTag = view.ImageTags?.Primary;
                   const coverUrl =
@@ -295,10 +296,10 @@ export function HomeScreen(props: HomeScreenProps) {
             {homeShelves().length > 0 ? (
               homeShelves().map((shelf) => (
                 <HorizontalShelf
-                  title={`最新 · ${shelf.view.Name}`}
+                  title={t("library.latest", { name: shelf.view.Name })}
                   action={
                     <Button
-                      label="查看全部"
+                      label={t("library.all")}
                       variant="ghost"
                       size="sm"
                       onPress={() => props.onSelectLibrary(shelf.view.Id)}
@@ -316,10 +317,10 @@ export function HomeScreen(props: HomeScreenProps) {
               ))
             ) : latestItems().length > 0 ? (
               <HorizontalShelf
-                title="最近入库"
+                title={t("library.recent")}
                 action={
                   <Button
-                    label="浏览全部媒体库"
+                    label={t("library.browse")}
                     variant="ghost"
                     size="sm"
                     onPress={() => props.onSelectLibrary()}

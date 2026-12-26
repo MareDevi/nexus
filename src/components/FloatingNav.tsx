@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { Text, View } from "nsh";
 import { Button } from "nsh-shadcn";
 
@@ -47,7 +48,7 @@ export function FloatingNav(props: FloatingNavProps) {
       >
         {props.showBack || props.route === "settings" ? (
           <Button
-            label="返回"
+            label={t("common.back")}
             icon="chevron-left"
             variant="ghost"
             size="sm"
@@ -66,19 +67,19 @@ export function FloatingNav(props: FloatingNavProps) {
         style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
       >
         <Button
-          label="首页"
+          label={t("common.home")}
           variant={props.route === "home" && !props.showBack ? "secondary" : "ghost"}
           size="sm"
           onPress={() => props.onNavigate("home")}
         />
         <Button
-          label="媒体库"
+          label={t("common.library")}
           variant={props.route === "library" && !props.showBack ? "secondary" : "ghost"}
           size="sm"
           onPress={() => props.onNavigate("library")}
         />
         <Button
-          label="收藏"
+          label={t("common.favorites")}
           variant={props.route === "favorites" && !props.showBack ? "secondary" : "ghost"}
           size="sm"
           onPress={() => props.onNavigate("favorites")}
@@ -96,7 +97,7 @@ export function FloatingNav(props: FloatingNavProps) {
         }}
       >
         <Button
-          label="搜索"
+          label={t("common.search")}
           icon="search"
           variant="ghost"
           size="sm"
@@ -114,7 +115,7 @@ export function FloatingNav(props: FloatingNavProps) {
           icon="settings"
           variant={props.route === "settings" ? "secondary" : "ghost"}
           size="icon-sm"
-          accessibilityLabel="应用设置"
+          accessibilityLabel={t("common.appSettings")}
           onPress={() => props.onNavigate("settings")}
         />
       </View>

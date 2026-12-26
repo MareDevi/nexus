@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { mediaLayout, visibleCards } from "../../theme/media";
 import { Scroll, Text, View, type JSX, type ScrollRef } from "nsh";
 import { Button } from "nsh-shadcn";
@@ -46,14 +47,14 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
             icon="chevron-left"
             variant="ghost"
             size="icon-xs"
-            accessibilityLabel={`向左滚动${props.title}`}
+            accessibilityLabel={t("library.left", { title: props.title })}
             onPress={() => scrollBy(-step())}
           />
           <Button
             icon="chevron-right"
             variant="ghost"
             size="icon-xs"
-            accessibilityLabel={`向右滚动${props.title}`}
+            accessibilityLabel={t("library.right", { title: props.title })}
             onPress={() => scrollBy(step())}
           />
         </View>

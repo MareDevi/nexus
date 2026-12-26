@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { mediaLayout, gridCardWidth, posterHeight } from "../../theme/media";
 import { Scroll, Text, View, signal, windowSize } from "nsh";
 import { Button, Select, Separator, Skeleton, Switch } from "nsh-shadcn";
@@ -20,11 +21,11 @@ export interface LibraryScreenProps {
   onOpenDetail: (itemId: string) => void;
 }
 
-const SORT_OPTIONS = [
-  { value: "DateCreated", title: "按入库时间" },
-  { value: "CommunityRating", title: "按评分高低" },
-  { value: "ProductionYear", title: "按发行年份" },
-  { value: "SortName", title: "按名称排序" },
+const sortOptions = () => [
+  { value: "DateCreated", title: t("library.date") },
+  { value: "CommunityRating", title: t("library.rating") },
+  { value: "ProductionYear", title: t("library.year") },
+  { value: "SortName", title: t("library.name") },
 ];
 
 export function LibraryScreen(props: LibraryScreenProps) {
@@ -69,12 +70,12 @@ export function LibraryScreen(props: LibraryScreenProps) {
               <View style={{ flexDirection: "row", alignItems: "center", gap: 14 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                   <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                    仅看未播
+                    {t("library.unplayed")}
                   </Text>
                   <Switch
                     checked={libraryUnwatchedOnly()}
                     size="sm"
-                    accessibilityLabel="仅看未播放"
+                    accessibilityLabel={t("library.filter")}
                     onCheckedChange={(e) => {
                       libraryUnwatchedOnly.set(e.checked);
                       void loadLibraryFeed();
@@ -84,10 +85,10 @@ export function LibraryScreen(props: LibraryScreenProps) {
 
                 <View style={{ width: 148 }}>
                   <Select
-                    items={SORT_OPTIONS}
+                    items={sortOptions()}
                     value={librarySortBy()}
                     size="sm"
-                    accessibilityLabel="排序方式"
+                    accessibilityLabel={t("library.order")}
                     onValueChange={(e) => {
                       if (e.value) {
                         librarySortBy.set(e.value as LibrarySortKey);
@@ -107,7 +108,7 @@ export function LibraryScreen(props: LibraryScreenProps) {
               }}
             >
               <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                共 {libraryTotalCount()} 部条目
+                {t(libraryTotalCount() === 1 ? "library.one" : "library.many", { count: libraryTotalCount() })}
               </Text>
             </View>
             <Separator />
@@ -115,7 +116,7 @@ export function LibraryScreen(props: LibraryScreenProps) {
         ) : (
           <View style={{ gap: 10 }}>
             <Text class="text-foreground font-semibold" style={{ fontSize: 20 }}>
-              我的收藏
+              {t("library.favorites")}
             </Text>
             <Separator />
           </View>
@@ -130,12 +131,12 @@ export function LibraryScreen(props: LibraryScreenProps) {
         ) : items().length === 0 ? (
           <View class="py-16" style={{ alignItems: "center", gap: 6 }}>
             <Text class="text-foreground font-medium" style={{ fontSize: 15 }}>
-              {props.mode === "favorites" ? "暂无收藏条目" : "当前筛选条件下没有内容"}
+              {props.mode === "favorites" ? t("library.noFavorites") : t("library.noMatches")}
             </Text>
             <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
               {props.mode === "favorites"
-                ? "在影片详情页点击收藏按钮后，会出现在这里。"
-                : "尝试切换媒体库或关闭「仅看未播」筛选。"}
+                ? t("library.favoriteHint")
+                : t("library.filterHint")}
             </Text>
           </View>
         ) : (

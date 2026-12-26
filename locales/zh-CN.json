@@ -15,7 +15,11 @@
     "diagnostics": "日志与诊断",
     "cancel": "取消",
     "back": "返回",
-    "appSettings": "应用设置"
+    "appSettings": "应用设置",
+    "home": "首页",
+    "library": "媒体库",
+    "favorites": "收藏",
+    "search": "搜索"
   },
   "source": {
     "connected": "已连接到 %{name}",
@@ -51,5 +55,37 @@
     "show": "显示密码",
     "connecting": "正在连接…",
     "submit": "添加并连接"
+  },
+  "library": {
+    "resumeAt": "继续播放 · %{time}",
+    "play": "立即播放",
+    "details": "查看详情",
+    "prev": "上一部推荐",
+    "next": "下一部推荐",
+    "ready": "媒体库已就绪",
+    "empty": "当前服务器暂无正在观看或最近入库的影片，可前往媒体库浏览全部内容。",
+    "resume": "继续观看",
+    "nextUp": "下一集待播",
+    "mine": "我的媒体库",
+    "latest": "最新 · %{name}",
+    "all": "查看全部",
+    "recent": "最近入库",
+    "browse": "浏览全部媒体库",
+    "date": "按入库时间",
+    "rating": "按评分高低",
+    "year": "按发行年份",
+    "name": "按名称排序",
+    "unplayed": "仅看未播",
+    "filter": "仅看未播放",
+    "order": "排序方式",
+    "one": "共 %{count} 部条目",
+    "many": "共 %{count} 部条目",
+    "favorites": "我的收藏",
+    "noFavorites": "暂无收藏条目",
+    "noMatches": "当前筛选条件下没有内容",
+    "favoriteHint": "在影片详情页点击收藏按钮后，会出现在这里。",
+    "filterHint": "尝试切换媒体库或关闭「仅看未播」筛选。",
+    "left": "向左滚动%{title}",
+    "right": "向右滚动%{title}"
   }
 }

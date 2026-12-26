@@ -15,7 +15,11 @@
     "diagnostics": "Logs and diagnostics",
     "cancel": "Cancel",
     "back": "Back",
-    "appSettings": "App settings"
+    "appSettings": "App settings",
+    "home": "Home",
+    "library": "Library",
+    "favorites": "Favorites",
+    "search": "Search"
   },
   "source": {
     "connected": "Connected to %{name}",
@@ -51,5 +55,37 @@
     "show": "Show password",
     "connecting": "Connecting…",
     "submit": "Add and connect"
+  },
+  "library": {
+    "resumeAt": "Resume at %{time}",
+    "play": "Play now",
+    "details": "View details",
+    "prev": "Previous recommendation",
+    "next": "Next recommendation",
+    "ready": "Library ready",
+    "empty": "No recent or in-progress titles on this server. Open your library to browse everything.",
+    "resume": "Continue watching",
+    "nextUp": "Up next",
+    "mine": "My libraries",
+    "latest": "Latest in %{name}",
+    "all": "View all",
+    "recent": "Recently added",
+    "browse": "Browse all libraries",
+    "date": "Date added",
+    "rating": "Rating",
+    "year": "Release year",
+    "name": "Name",
+    "unplayed": "Unplayed only",
+    "filter": "Show only unplayed titles",
+    "order": "Sort by",
+    "one": "%{count} title",
+    "many": "%{count} titles",
+    "favorites": "My favorites",
+    "noFavorites": "No favorites yet",
+    "noMatches": "No matching titles",
+    "favoriteHint": "Add favorites from a title’s details page to see them here.",
+    "filterHint": "Try another library or turn off Unplayed only.",
+    "left": "Scroll %{title} left",
+    "right": "Scroll %{title} right"
   }
 }
