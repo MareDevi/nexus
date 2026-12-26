@@ -22,11 +22,13 @@ export function CommandSearch(props: CommandSearchProps) {
   });
 
   const items = (): CommandItem[] => {
-    const mediaItems: CommandItem[] = searchResults().map((item) => ({
+    const results = searchResults();
+    const mediaItems: CommandItem[] = results?.items.map((item) => ({
+      keywords: [results.query],
       id: `media:${item.Id}`,
       label: item.ProductionYear ? `${item.Name} (${item.ProductionYear})` : item.Name,
       group: item.Type === "Series" ? "剧集" : item.Type === "Episode" ? "分集" : "电影",
-    }));
+    })) ?? [];
 
     const actions: CommandItem[] = [
       {
@@ -61,7 +63,7 @@ export function CommandSearch(props: CommandSearchProps) {
             onQueryChange={(e) => runGlobalSearch(e.query)}
             onSelect={(e) => {
               if (e.id.startsWith("media:") &&
-                  !searchResults().some((item) => e.id === `media:${item.Id}`)) return;
+                  !searchResults()?.items.some((item) => e.id === `media:${item.Id}`)) return;
               changeOpen(false);
               if (e.id === "action:settings") {
                 props.onOpenSettings();
