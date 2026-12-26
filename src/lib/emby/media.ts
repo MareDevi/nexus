@@ -1,4 +1,5 @@
-import type { CatalogPage } from "../catalog";
+import type { CatalogPage, LibrarySortKey } from "../../sources/catalog";
+export type { LibrarySortKey } from "../../sources/catalog";
 import { buildEmbyAuthHeader, normalizeServerUrl, type FetchLike } from "./client";
 
 export interface EmbyMediaStream {
@@ -80,7 +81,6 @@ export interface EmbyMediaItem {
   BackdropImageTags?: string[];
 }
 
-export type LibrarySortKey = "DateCreated" | "CommunityRating" | "ProductionYear" | "SortName";
 
 export interface EmbySessionAuth {
   url: string;

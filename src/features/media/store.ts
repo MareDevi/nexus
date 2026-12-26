@@ -1,4 +1,4 @@
-import type { CatalogPage } from "../../lib/catalog";
+import type { CatalogPage } from "../../sources/catalog";
 import { nextSession, record } from "../../lib/diagnostics";
 import { signal } from "nsh";
 import { CacheStore } from "nexus-native";
