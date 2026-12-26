@@ -2,6 +2,7 @@ import { signal } from "nsh";
 import { OAuthCallback, SecretStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
 import type { FetchLike } from "../emby/client";
+import type { EmbyServerConfig } from "../emby/types";
 import type { EmbyMediaItem } from "../emby/media";
 import {
   getTrackerAdapter,
@@ -69,25 +70,47 @@ async function orderedWrite(key: string, action: () => Promise<void>): Promise<v
   }
 }
 
-function suspendTrackerData(platform?: TrackerId): void {
+let bindingOwners: NonNullable<TrackerPreferences["bindingOwners"]> = {};
+
+function bindingOwner(id: TrackerId): string | undefined {
+  const server = currentServer?.();
+  if (!server?.id || !server.userId) return;
+  const token = getTrackerAccessToken(id);
+  if (!token) return;
+  return crypto.createHmac("sha256", token)
+    .update(JSON.stringify(["nexus-binding-v1", server.id, server.userId, id]))
+    .digest("hex");
+}
+
+function suspendTrackerData(platform?: TrackerId, prefs?: Partial<TrackerPreferences>): void {
   resetDetailTrackers();
   if (platform) accountGeneration[platform]++;
   else sourceGeneration++;
-  const bindings: TrackerPreferences["bindings"] = {};
-  const retained: TrackerPreferences["bindings"] = {};
-  for (const [key, targets] of Object.entries(trackerBindings())) {
+  if (platform) delete bindingOwners[platform];
+  else bindingOwners = {};
+  if (prefs?.bindingOwners) {
     for (const id of TRACKER_ORDER) {
-      if (!targets[id]) continue;
-      const dest = !platform || id === platform ? bindings : retained;
+      const proof = prefs.bindingOwners[id];
+      if (proof && proof === bindingOwner(id)) bindingOwners[id] = proof;
+    }
+  }
+  const bindings: TrackerPreferences["bindings"] = Object.create(null);
+  const retained: TrackerPreferences["bindings"] = Object.create(null);
+  for (const [key, targets] of Object.entries(prefs ? prefs.bindings ?? {} : trackerBindings())) {
+    for (const id of TRACKER_ORDER) {
+      if (!targets?.[id]) continue;
+      const keep = platform ? id !== platform : !!bindingOwners[id];
+      const dest = keep ? retained : bindings;
       (dest[key] ??= {})[id] = targets[id];
     }
   }
-  const retryQueue = trackerRetryQueue().filter(j => !platform || j.trackerId === platform);
+  const queue = prefs ? (Array.isArray(prefs.retryQueue) ? prefs.retryQueue : []) : trackerRetryQueue();
+  const retryQueue = queue.filter(j => !platform || j.trackerId === platform);
   if (retryQueue.length || Object.keys(bindings).length) {
     pending.set([...pending(), { bindings, retryQueue }]);
   }
   trackerBindings.set(retained);
-  trackerRetryQueue.set(trackerRetryQueue().filter(j => platform && j.trackerId !== platform));
+  trackerRetryQueue.set(queue.filter(j => platform && j.trackerId !== platform));
 }
 
 export function changeTrackerSource(): void {
@@ -111,7 +134,10 @@ export function resetDetailTrackers(): void {
 
 let persistHook: (() => void) | null = null;
 
-export function registerTrackerPersistHook(hook: () => void): void {
+let currentServer: (() => EmbyServerConfig | null) | undefined;
+
+export function registerTrackerPersistHook(hook: () => void, server: () => EmbyServerConfig | null): void {
+  currentServer = server;
   persistHook = hook;
 }
 
@@ -253,8 +279,17 @@ export function bindTrackerRemoteId(
   embyItemId: string,
   trackerId: TrackerId,
   remoteId: string,
-): void {
+): boolean {
   const clean = remoteId.trim();
+  if (clean) {
+    const proof = bindingOwner(trackerId);
+    if (currentServer && !proof) {
+      toast("请先连接媒体源并授权追踪平台");
+      return false;
+    }
+    if (bindingOwners[trackerId] && bindingOwners[trackerId] !== proof) suspendTrackerData(trackerId);
+    if (proof) bindingOwners[trackerId] = proof;
+  }
   const current = trackerBindings();
   if (detailTrackerContext()?.key === embyItemId) resetDetailTrackers();
   trackerRetryQueue.set(trackerRetryQueue().filter(
@@ -274,6 +309,7 @@ export function bindTrackerRemoteId(
     [embyItemId]: nextForItem,
   });
   notifyPersist();
+  return true;
 }
 
 export function snapshotTrackerPreferences(): TrackerPreferences {
@@ -282,6 +318,7 @@ export function snapshotTrackerPreferences(): TrackerPreferences {
     autoSyncThresholdPercent: trackerAutoSyncThreshold(),
     accounts: trackerAccounts(),
     bindings: trackerBindings(),
+    bindingOwners: { ...bindingOwners },
     retryQueue: trackerRetryQueue(),
     pending: pending(),
   };
@@ -289,9 +326,8 @@ export function snapshotTrackerPreferences(): TrackerPreferences {
 
 export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | null): void {
   pending.set(Array.isArray(prefs?.pending) ? prefs.pending : []);
-  trackerBindings.set(prefs?.bindings ?? {});
-  trackerRetryQueue.set(Array.isArray(prefs?.retryQueue) ? prefs.retryQueue : []);
-  changeTrackerSource();
+  cancelTrackerAuthorization();
+  suspendTrackerData(undefined, prefs ?? {});
   const defaults = defaultAccounts();
   if (prefs) {
     if (typeof prefs.autoSyncEnabled === "boolean") {
@@ -392,6 +428,7 @@ export async function authorizeTrackerWithBrowser(
 export function resolveItemTrackerRemoteId(item: EmbyMediaItem, id: TrackerId): string | null {
   const key = trackerBindingKey(item);
   const bound = trackerBindings()[key]?.[id];
+  if (bound && currentServer && (!bindingOwners[id] || bindingOwners[id] !== bindingOwner(id))) return null;
   if (!bound && pending().some(record => record?.bindings?.[key]?.[id])) return null;
   const keys = id === "bangumi" ? ["Bangumi", "BangumiId", "Bgm"]
     : id === "anilist" ? ["AniList", "AniListId"] : ["MyAnimeList", "Mal", "MalId"];

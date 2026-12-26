@@ -954,7 +954,7 @@ export function DetailScreen(props: DetailScreenProps) {
                                                   target.context !== detailTrackerContext() ||
                                                   !bindSearchResults().includes(cand)) return;
                                               binding.set(null);
-                                              bindTrackerRemoteId(bKey, id, cand.remoteId);
+                                              if (!bindTrackerRemoteId(bKey, id, cand.remoteId)) return;
                                               toast(`已绑定 ${adapter.displayName} · ${cand.title}`);
                                               void loadDetailTrackerStatuses(item);
                                             }}

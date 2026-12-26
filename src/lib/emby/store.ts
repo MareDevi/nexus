@@ -66,7 +66,7 @@ export function persistAppConfig(): void {
   ConfigStore.writeConfig(JSON.stringify(payload, null, 2));
 }
 
-registerTrackerPersistHook(persistAppConfig);
+registerTrackerPersistHook(persistAppConfig, activeServer);
 
 export function bootstrapAppState(): void {
   loadCustomThemesFromJsonList(ConfigStore.listCustomThemes());
