@@ -22,7 +22,6 @@ import {
 import { activeServer } from "../../lib/emby/store";
 import {
   getTrackerAdapter,
-  pickProviderId,
   TRACKER_ORDER,
   TRACKER_STATUS_LABELS,
   TRACKER_STATUS_OPTIONS,
@@ -37,9 +36,11 @@ import {
   loadDetailTrackerStatuses,
   searchTrackerForItem,
   trackerAuthStatus,
-  trackerBindings,
+  beginTrackerEdit,
+  detailTrackerContext,
+  detailTrackerSaving,
   trackerBindingKey,
-  updateDetailTrackerStatus,
+  resolveItemTrackerRemoteId,
 } from "../../lib/trackers/store";
 import {
   detailEpisodes,
@@ -69,26 +70,32 @@ export function DetailScreen(props: DetailScreenProps) {
   const selectedSubIdx = signal<string | null>(null);
   const selectedSeason = signal<number | null>(null);
   const selectedEpisodeId = signal<string | null>(null);
-  const editingTrackerId = signal<TrackerId | null>(null);
-  const bindingTrackerId = signal<TrackerId | null>(null);
+  const edit = signal<ReturnType<typeof beginTrackerEdit>>(null);
+  const binding = signal<{ id: TrackerId; context: ReturnType<typeof detailTrackerContext> } | null>(null);
+  let searchVersion = 0;
   const bindSearchQuery = signal<string>("");
   const bindSearchResults = signal<TrackerSearchCandidate[]>([]);
   const bindSearching = signal<boolean>(false);
 
   async function handleTrackerSearch(trackerId: TrackerId) {
     const q = bindSearchQuery().trim();
-    if (!q) return;
+    const target = binding();
+    if (!q || !target || target.id !== trackerId) return;
+    const version = ++searchVersion;
+    const current = () => searchVersion === version && target === binding() &&
+      target.context === detailTrackerContext();
     bindSearching.set(true);
     try {
       const results = await searchTrackerForItem(trackerId, q);
+      if (!current()) return;
       bindSearchResults.set(results);
       if (results.length === 0) {
         toast("未找到匹配条目，可尝试更换原名或译名");
       }
     } catch (err) {
-      toast(err instanceof Error ? err.message : "检索条目失败");
+      if (current()) toast(err instanceof Error ? err.message : "检索条目失败");
     } finally {
-      bindSearching.set(false);
+      if (current()) bindSearching.set(false);
     }
   }
 
@@ -780,14 +787,11 @@ export function DetailScreen(props: DetailScreenProps) {
                         const connected = trackerAuthStatus()[id];
                         const entry = detailTrackerEntries()[id];
                         const bKey = trackerBindingKey(item);
-                        const boundId =
-                          entry?.remoteId ??
-                          trackerBindings()[bKey]?.[id] ??
-                          (id === "bangumi"
-                            ? pickProviderId(item, ["Bangumi", "BangumiId"])
-                            : id === "anilist"
-                              ? pickProviderId(item, ["AniList", "AniListId"])
-                              : pickProviderId(item, ["MyAnimeList", "Mal"]));
+                        const context = detailTrackerContext();
+                        const ready = context?.itemId === item.Id && context.key === bKey;
+                        const boundId = resolveItemTrackerRemoteId(item, id);
+                        const editor = edit();
+                        const target = binding();
 
                         const summaryText = entry
                           ? [
@@ -828,14 +832,15 @@ export function DetailScreen(props: DetailScreenProps) {
                             {connected ? (
                               <View style={{ flexDirection: "row", gap: 6 }}>
                                 <Popover
-                                  open={editingTrackerId() === id}
-                                  onOpenChange={(e) => editingTrackerId.set(e.open ? id : null)}
+                                  open={editor?.trackerId === id && editor.context === context}
+                                  onOpenChange={(e) => edit.set(e.open ? beginTrackerEdit(item, id) : null)}
                                   side="left"
                                   align="start"
                                   sideOffset={8}
                                   trigger={
                                     <Button
-                                      label="状态与评分"
+                                      label={detailTrackerSaving()[id] ? "提交中…" : "状态与评分"}
+                                      disabled={!ready || !boundId || detailTrackerLoading() || detailTrackerSaving()[id]}
                                       size="sm"
                                       variant="ghost"
                                     />
@@ -843,7 +848,7 @@ export function DetailScreen(props: DetailScreenProps) {
                                 >
                                   <PopoverContent style={{ width: 248, padding: 12, gap: 10 }}>
                                     <Text class="text-foreground font-semibold" style={{ fontSize: 12.5 }}>
-                                      {adapter.displayName} · 观看状态
+                                      {item.Name} · {adapter.displayName} #{boundId}
                                     </Text>
                                     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                                       {TRACKER_STATUS_OPTIONS.map((opt) => (
@@ -852,8 +857,8 @@ export function DetailScreen(props: DetailScreenProps) {
                                           size="sm"
                                           variant={entry?.status === opt.value ? "default" : "outline"}
                                           onPress={() => {
-                                            editingTrackerId.set(null);
-                                            void updateDetailTrackerStatus(item, id, {
+                                            edit.set(null);
+                                            void editor?.submit({
                                               status: opt.value as TrackerWatchStatus,
                                             });
                                           }}
@@ -875,8 +880,8 @@ export function DetailScreen(props: DetailScreenProps) {
                                               : "ghost"
                                           }
                                           onPress={() => {
-                                            editingTrackerId.set(null);
-                                            void updateDetailTrackerStatus(item, id, { score });
+                                            edit.set(null);
+                                            void editor?.submit({ score });
                                           }}
                                         />
                                       ))}
@@ -885,9 +890,10 @@ export function DetailScreen(props: DetailScreenProps) {
                                 </Popover>
 
                                 <Popover
-                                  open={bindingTrackerId() === id}
+                                  open={target?.id === id && target.context === context}
                                   onOpenChange={(e) => {
-                                    bindingTrackerId.set(e.open ? id : null);
+                                    binding.set(e.open ? { id, context } : null);
+                                    bindSearching.set(false);
                                     if (e.open) {
                                       bindSearchQuery.set(item.OriginalTitle || item.Name);
                                       bindSearchResults.set([]);
@@ -899,6 +905,7 @@ export function DetailScreen(props: DetailScreenProps) {
                                   trigger={
                                     <Button
                                       label={boundId ? "重绑" : "绑定"}
+                                      disabled={!ready}
                                       size="sm"
                                       variant="ghost"
                                     />
@@ -913,7 +920,12 @@ export function DetailScreen(props: DetailScreenProps) {
                                         <Input
                                           value={bindSearchQuery()}
                                           placeholder="输入片名或原名"
-                                          onChange={(e) => bindSearchQuery.set(e.value)}
+                                          onChange={(e) => {
+                                            searchVersion++;
+                                            bindSearchQuery.set(e.value);
+                                            bindSearchResults.set([]);
+                                            bindSearching.set(false);
+                                          }}
                                         />
                                       </View>
                                       <Button
@@ -938,8 +950,11 @@ export function DetailScreen(props: DetailScreenProps) {
                                             size="sm"
                                             variant="ghost"
                                             onPress={() => {
+                                              if (!target || target !== binding() || target.id !== id ||
+                                                  target.context !== detailTrackerContext() ||
+                                                  !bindSearchResults().includes(cand)) return;
+                                              binding.set(null);
                                               bindTrackerRemoteId(bKey, id, cand.remoteId);
-                                              bindingTrackerId.set(null);
                                               toast(`已绑定 ${adapter.displayName} · ${cand.title}`);
                                               void loadDetailTrackerStatuses(item);
                                             }}

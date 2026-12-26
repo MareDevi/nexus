@@ -28,6 +28,7 @@ import type { EmbyLibraryView, EmbyServerConfig } from "../../lib/emby/types";
 import {
   loadDetailTrackerStatuses,
   syncPlaybackProgressToTrackers,
+  resetDetailTrackers,
 } from "../../lib/trackers/store";
 import { LruSwrCache, parseJsonSafe } from "./cache";
 
@@ -93,6 +94,7 @@ export function resetMediaCaches(): void {
   favoritesRequest++;
   detailRequest++;
   cancelGlobalSearch();
+  resetDetailTrackers();
   detailItem.set(null);
   detailEpisodes.set([]);
   detailSimilar.set([]);
@@ -398,6 +400,7 @@ export async function loadMediaDetail(itemId: string, force = false): Promise<vo
   const request = ++detailRequest;
   const current = () => request === detailRequest && activeServer() === srv;
   showDetailSkeleton.set(false);
+  resetDetailTrackers();
   const session = currentSessionAuth();
   if (!srv || !session) {
     detailItem.set(null);
@@ -412,6 +415,7 @@ export async function loadMediaDetail(itemId: string, force = false): Promise<vo
   const mem = detailCache.get(cacheKey);
   if (mem) {
     detailItem.set(mem.data.item);
+    void loadDetailTrackerStatuses(mem.data.item);
     detailEpisodes.set(mem.data.episodes);
     detailSimilar.set(mem.data.similar);
     hasFullCache = true;

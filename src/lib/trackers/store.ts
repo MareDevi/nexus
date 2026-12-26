@@ -5,6 +5,7 @@ import type { FetchLike } from "../emby/client";
 import type { EmbyMediaItem } from "../emby/media";
 import {
   getTrackerAdapter,
+  pickProviderId,
   TRACKER_ORDER,
   createOAuthState,
   createPkceVerifier,
@@ -50,6 +51,16 @@ let authGeneration = 0;
 /** Live tracker entries for the currently viewed DetailScreen item. */
 export const detailTrackerEntries = signal<Partial<Record<TrackerId, TrackerEntryStatus>>>({});
 export const detailTrackerLoading = signal<boolean>(false);
+
+export const detailTrackerContext = signal<{ itemId: string; key: string } | null>(null);
+export const detailTrackerSaving = signal<Partial<Record<TrackerId, boolean>>>({});
+
+export function resetDetailTrackers(): void {
+  detailTrackerContext.set(null);
+  detailTrackerEntries.set({});
+  detailTrackerLoading.set(false);
+  detailTrackerSaving.set({});
+}
 
 let persistHook: (() => void) | null = null;
 
@@ -123,6 +134,7 @@ export function refreshTrackerAuthFlags(): void {
 }
 
 export function saveTrackerTokens(id: TrackerId, bundle: TrackerTokenBundle): void {
+  resetDetailTrackers();
   SecretStore.setSecret(accessTokenKey(id), bundle.accessToken.trim());
   if (bundle.refreshToken?.trim()) {
     SecretStore.setSecret(refreshTokenKey(id), bundle.refreshToken.trim());
@@ -139,6 +151,7 @@ export function saveTrackerManualToken(id: TrackerId, accessToken: string): bool
 }
 
 export function disconnectTracker(id: TrackerId): void {
+  resetDetailTrackers();
   try {
     SecretStore.deleteSecret(accessTokenKey(id));
     SecretStore.deleteSecret(refreshTokenKey(id));
@@ -153,6 +166,7 @@ export function updateTrackerAccountConfig(
   id: TrackerId,
   patch: Partial<Omit<TrackerAccountConfig, "id">>,
 ): void {
+  resetDetailTrackers();
   const current = trackerAccounts();
   trackerAccounts.set({
     ...current,
@@ -182,6 +196,7 @@ export function bindTrackerRemoteId(
 ): void {
   const clean = remoteId.trim();
   const current = trackerBindings();
+  if (detailTrackerContext()?.key === embyItemId) resetDetailTrackers();
   const existing = current[embyItemId] ?? {};
   const nextForItem = { ...existing };
   if (clean) {
@@ -207,6 +222,7 @@ export function snapshotTrackerPreferences(): TrackerPreferences {
 }
 
 export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | null): void {
+  resetDetailTrackers();
   const defaults = defaultAccounts();
   if (prefs) {
     if (typeof prefs.autoSyncEnabled === "boolean") {
@@ -310,57 +326,38 @@ export async function authorizeTrackerWithBrowser(
   }
 }
 
-export async function resolveItemTrackerRemoteId(
-  item: EmbyMediaItem,
-  trackerId: TrackerId,
-  token: string,
-  fetcher: FetchLike = fetch,
-): Promise<string | null> {
+export function resolveItemTrackerRemoteId(item: EmbyMediaItem, id: TrackerId): string | null {
   const key = trackerBindingKey(item);
-  const cached = trackerBindings()[key]?.[trackerId];
-  if (cached) return cached;
-
-  const adapter = getTrackerAdapter(trackerId);
-  const matched = await adapter.matchItem(item, token, fetcher);
-  if (!matched) return null;
-
-  bindTrackerRemoteId(key, trackerId, matched.remoteId);
-  return matched.remoteId;
+  const bound = trackerBindings()[key]?.[id];
+  const keys = id === "bangumi" ? ["Bangumi", "BangumiId", "Bgm"]
+    : id === "anilist" ? ["AniList", "AniListId"] : ["MyAnimeList", "Mal", "MalId"];
+  const remoteId = bound ?? pickProviderId(item, keys);
+  return remoteId && /^[1-9]\d*$/.test(remoteId) ? remoteId : null;
 }
 
 export async function loadDetailTrackerStatuses(
   item: EmbyMediaItem,
   fetcher: FetchLike = fetch,
 ): Promise<void> {
-  detailTrackerEntries.set({});
-  const accounts = trackerAccounts();
-  const activeIds = TRACKER_ORDER.filter(
-    (id) => accounts[id].enabled && Boolean(getTrackerAccessToken(id)),
-  );
-  if (activeIds.length === 0) return;
-
+  resetDetailTrackers();
+  const context = { itemId: item.Id, key: trackerBindingKey(item) };
+  detailTrackerContext.set(context);
   detailTrackerLoading.set(true);
   try {
-    const entries: Partial<Record<TrackerId, TrackerEntryStatus>> = {};
-    await Promise.all(
-      activeIds.map(async (id) => {
-        const token = getTrackerAccessToken(id);
-        if (!token) return;
-        try {
-          const remoteId = await resolveItemTrackerRemoteId(item, id, token, fetcher);
-          if (!remoteId) return;
-          const status = await getTrackerAdapter(id).pullStatus(remoteId, token, fetcher);
-          if (status) {
-            entries[id] = status;
-          }
-        } catch {
-          // Non-fatal: keep other trackers responsive
-        }
-      }),
-    );
-    detailTrackerEntries.set(entries);
+    await Promise.all(TRACKER_ORDER.map(async (id) => {
+      if (!trackerAccounts()[id].enabled) return;
+      const remoteId = resolveItemTrackerRemoteId(item, id);
+      if (!remoteId) return;
+      const token = getTrackerAccessToken(id);
+      if (!token) return;
+      const status = await getTrackerAdapter(id).pullStatus(remoteId, token, fetcher).catch(() => null);
+      if (detailTrackerContext() === context && status?.remoteId === remoteId &&
+          status.trackerId === id && token === getTrackerAccessToken(id)) {
+        detailTrackerEntries.set({ ...detailTrackerEntries(), [id]: status });
+      }
+    }));
   } finally {
-    detailTrackerLoading.set(false);
+    if (detailTrackerContext() === context) detailTrackerLoading.set(false);
   }
 }
 
@@ -373,29 +370,38 @@ export async function searchTrackerForItem(
   return getTrackerAdapter(trackerId).searchCandidates(query, token, fetcher);
 }
 
-/** Optimistically updates status/score/progress in Detail view; rolls back + toasts on error. */
-export async function updateDetailTrackerStatus(
+export function beginTrackerEdit(item: EmbyMediaItem, trackerId: TrackerId) {
+  const context = detailTrackerContext();
+  const remoteId = resolveItemTrackerRemoteId(item, trackerId);
+  const token = getTrackerAccessToken(trackerId);
+  if (!context || context.itemId !== item.Id || context.key !== trackerBindingKey(item) ||
+      !remoteId || !token || !trackerAccounts()[trackerId].enabled ||
+      detailTrackerLoading() || detailTrackerSaving()[trackerId]) return null;
+
+  const current = () => detailTrackerContext() === context &&
+    resolveItemTrackerRemoteId(item, trackerId) === remoteId &&
+    trackerAccounts()[trackerId].enabled && token === getTrackerAccessToken(trackerId);
+  return {
+    context, trackerId, remoteId,
+    submit: (update: TrackerProgressUpdate) =>
+      updateDetailTrackerStatus(item, trackerId, remoteId, token, current, update),
+  };
+}
+
+async function updateDetailTrackerStatus(
   item: EmbyMediaItem,
   trackerId: TrackerId,
+  remoteId: string,
+  token: string,
+  current: () => boolean,
   update: TrackerProgressUpdate,
-  fetcher: FetchLike = fetch,
-): Promise<boolean> {
-  const token = getTrackerAccessToken(trackerId);
+): Promise<void> {
+  if (!current() || detailTrackerSaving()[trackerId]) return;
   const adapter = getTrackerAdapter(trackerId);
-  if (!token) {
-    toast(`请先在设置中授权 ${adapter.displayName}`);
-    return false;
-  }
-
-  const key = trackerBindingKey(item);
   const prevEntries = detailTrackerEntries();
   const prev = prevEntries[trackerId];
-  const remoteId = prev?.remoteId ?? trackerBindings()[key]?.[trackerId];
-  if (!remoteId) {
-    toast(`尚未绑定 ${adapter.displayName} 条目，请先手动绑定`);
-    return false;
-  }
-
+  if (prev && prev.remoteId !== remoteId) return;
+  detailTrackerSaving.set({ ...detailTrackerSaving(), [trackerId]: true });
   const optimistic: TrackerEntryStatus = {
     trackerId,
     remoteId,
@@ -409,17 +415,21 @@ export async function updateDetailTrackerStatus(
   detailTrackerEntries.set({ ...prevEntries, [trackerId]: optimistic });
 
   try {
-    const saved = await adapter.pushProgress(remoteId, update, token, fetcher);
+    const saved = await adapter.pushProgress(remoteId, update, token, fetch);
+    if (!current()) return;
     detailTrackerEntries.set({
       ...detailTrackerEntries(),
-      [trackerId]: { ...optimistic, ...saved, title: optimistic.title },
+      [trackerId]: { ...optimistic, ...saved, remoteId, trackerId, title: optimistic.title },
     });
     toast(`${adapter.displayName} 已更新`);
-    return true;
   } catch (err) {
-    detailTrackerEntries.set(prevEntries);
+    if (!current()) return;
+    detailTrackerEntries.set({ ...detailTrackerEntries(), [trackerId]: prev });
     toast(err instanceof Error ? err.message : `${adapter.displayName} 更新失败，已还原`);
-    return false;
+  } finally {
+    if (detailTrackerEntries()[trackerId] === optimistic || current()) {
+      detailTrackerSaving.set({ ...detailTrackerSaving(), [trackerId]: false });
+    }
   }
 }
 
@@ -484,7 +494,7 @@ export async function syncPlaybackProgressToTrackers(
     if (!token) continue;
     let remoteId: string | null = null;
     try {
-      remoteId = await resolveItemTrackerRemoteId(item, id, token, fetcher);
+      remoteId = resolveItemTrackerRemoteId(item, id);
       if (!remoteId) continue;
       await getTrackerAdapter(id).pushProgress(remoteId, update, token, fetcher);
       succeeded.push(id);
