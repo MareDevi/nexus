@@ -36,6 +36,7 @@ fn definition(code: &str) -> Option<(&'static str, &'static str, &'static str)> 
         "mpv.started" => ("播放器", "info", "开始播放"),
         "mpv.buffer" => ("播放器", "info", "缓冲开始"),
         "mpv.resume" => ("播放器", "recovered", "缓冲结束"),
+        "mpv.backend_error" => ("播放器", "warn", "播放后端报告错误"),
         "mpv.error" => ("播放器", "error", "播放器出错"),
         "mpv.end" => ("播放器", "info", "结束播放"),
         "progress.start" => ("进度", "info", "开始上报成功"),

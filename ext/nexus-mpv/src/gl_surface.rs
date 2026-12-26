@@ -305,23 +305,9 @@ impl NativeComponent for MpvGlSurface {
                 if let Some(key) = args.get("key").and_then(|v| v.as_str())
                     && !key.trim().is_empty()
                 {
-                    let trimmed = key.trim().to_owned();
-                    let guard = self.inner.borrow();
-                    if let Some(live) = guard.live.as_ref() {
-                        let res = unsafe { mpv_ffi::run_command(live.handle.0, &["keypress", &trimmed]) };
-                        let shaders = unsafe { mpv_ffi::get_property_str(live.handle.0, "glsl-shaders") }
-                            .unwrap_or_default();
-                        guard.ctx.emit(
-                            "debug",
-                            json!({
-                                "kind": "keypress",
-                                "key": trimmed,
-                                "ok": res.is_ok(),
-                                "error": res.err(),
-                                "glslShaders": shaders,
-                            }),
-                        );
-                    }
+                    with_live_handle(&self.inner, |h| {
+                        let _ = unsafe { mpv_ffi::run_command(h, &["keypress", key.trim()]) };
+                    });
                 }
             }
             "stop" => {
@@ -616,21 +602,12 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         apply_load_request(&live, &req, &ctx);
     }
 
-    let actual_vo = unsafe { mpv_ffi::get_property_str(handle, "vo") }.unwrap_or_default();
-    let actual_shaders =
-        unsafe { mpv_ffi::get_property_str(handle, "glsl-shaders") }.unwrap_or_default();
-    let actual_osd = unsafe { mpv_ffi::get_property_str(handle, "osd-level") }.unwrap_or_default();
-
     inner.borrow_mut().live = Some(live);
     ctx.emit(
         "ready",
         json!({
             "apiVersion": mpv_ffi::client_api_version_string(),
-            "configDir": effective_mpv_config_dir,
-            "hasInputConf": has_input_conf,
-            "vo": actual_vo,
-            "osdLevel": actual_osd,
-            "glslShaders": actual_shaders,
+            "backend": "opengl",
         }),
     );
 }
@@ -812,34 +789,11 @@ pub(crate) fn run_mpv_event_loop(
             MPV_EVENT_NONE => {}
             MPV_EVENT_LOG_MESSAGE if !ev.data.is_null() => {
                 let msg = unsafe { &*(ev.data as *const mpv_event_log_message) };
-                let prefix = if msg.prefix.is_null() {
-                    "".to_owned()
-                } else {
-                    unsafe { CStr::from_ptr(msg.prefix) }.to_string_lossy().into_owned()
-                };
-                let level = if msg.level.is_null() {
-                    "".to_owned()
-                } else {
-                    unsafe { CStr::from_ptr(msg.level) }.to_string_lossy().into_owned()
-                };
-                let text = if msg.text.is_null() {
-                    "".to_owned()
-                } else {
-                    unsafe { CStr::from_ptr(msg.text) }
-                        .to_string_lossy()
-                        .trim()
-                        .to_owned()
-                };
-                if !text.is_empty() && (prefix.contains("vo") || prefix.contains("gl") || level == "error") {
-                    ctx.emit(
-                        "debug",
-                        json!({
-                            "kind": "mpv-log",
-                            "prefix": prefix,
-                            "level": level,
-                            "text": text,
-                        }),
-                    );
+                if !msg.level.is_null() {
+                    let level = unsafe { CStr::from_ptr(msg.level) }.to_bytes();
+                    if matches!(level, b"error" | b"fatal") {
+                        record(Event::new("mpv.backend_error", diagnostic_id));
+                    }
                 }
             }
             mpv_ffi::MPV_EVENT_START_FILE if !ev.data.is_null() => {

@@ -534,26 +534,9 @@ impl NativeComponent for MpvWaylandSurface {
                 if let Some(key) = args.get("key").and_then(|v| v.as_str())
                     && !key.trim().is_empty()
                 {
-                    let trimmed = key.trim().to_owned();
-                    let guard = self.inner.borrow();
-                    if let Some(live) = guard.live.as_ref() {
-                        let res = unsafe {
-                            mpv_ffi::run_command(live.handle.0, &["keypress", &trimmed])
-                        };
-                        let shaders =
-                            unsafe { mpv_ffi::get_property_str(live.handle.0, "glsl-shaders") }
-                                .unwrap_or_default();
-                        guard.ctx.emit(
-                            "debug",
-                            json!({
-                                "kind": "keypress",
-                                "key": trimmed,
-                                "ok": res.is_ok(),
-                                "error": res.err(),
-                                "glslShaders": shaders,
-                            }),
-                        );
-                    }
+                    with_live_handle(&self.inner, |h| {
+                        let _ = unsafe { mpv_ffi::run_command(h, &["keypress", key.trim()]) };
+                    });
                 }
             }
             "stop" => {
@@ -754,22 +737,12 @@ fn init_wayland_mpv_on_realize(
         );
     }
 
-    let actual_vo = unsafe { mpv_ffi::get_property_str(handle, "vo") }.unwrap_or_default();
-    let actual_shaders =
-        unsafe { mpv_ffi::get_property_str(handle, "glsl-shaders") }.unwrap_or_default();
-    let actual_osd = unsafe { mpv_ffi::get_property_str(handle, "osd-level") }.unwrap_or_default();
-
     inner.borrow_mut().live = Some(live);
     ctx.emit(
         "ready",
         json!({
             "apiVersion": mpv_ffi::client_api_version_string(),
             "backend": "wayland-gpu-next",
-            "configDir": effective_mpv_config_dir,
-            "hasInputConf": has_input_conf,
-            "vo": actual_vo,
-            "osdLevel": actual_osd,
-            "glslShaders": actual_shaders,
         }),
     );
 }
