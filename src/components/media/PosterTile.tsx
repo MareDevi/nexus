@@ -1,3 +1,4 @@
+import { mediaLayout, posterHeight } from "../../theme/media";
 import { Image, Text, View } from "nsh";
 import { buildEmbyImageUrl, type EmbyMediaItem } from "../../lib/emby/media";
 
@@ -10,9 +11,10 @@ export interface PosterTileProps {
 }
 
 export function PosterTile(props: PosterTileProps) {
+  const { poster, progress: bar } = mediaLayout;
   const isLandscape = props.variant === "landscape";
-  const width = props.width ?? (isLandscape ? 288 : 180);
-  const height = isLandscape ? Math.round(width * (9 / 16)) : Math.round(width * 1.5);
+  const width = props.width ?? (isLandscape ? poster.landscape : poster.portrait);
+  const height = posterHeight(width, isLandscape);
 
   const backdropTag = props.item.BackdropImageTags?.[0];
   const primaryTag = props.item.ImageTags?.Primary;
@@ -40,7 +42,7 @@ export function PosterTile(props: PosterTileProps) {
   }
 
   return (
-    <View onPress={() => props.onOpen(props.item.Id)} style={{ width, gap: 9 }}>
+    <View onPress={() => props.onOpen(props.item.Id)} style={{ width, gap: poster.gap }}>
       <View
         class="rounded-md bg-card overflow-hidden"
         style={{ width, height, position: "relative" }}
@@ -48,8 +50,8 @@ export function PosterTile(props: PosterTileProps) {
         {imageUrl ? (
           <Image src={imageUrl} class="object-cover" style={{ width, height }} />
         ) : (
-          <View style={{ flex: 1, padding: 14, justifyContent: "flex-end" }}>
-            <Text class="text-muted-foreground font-medium line-clamp-2" style={{ fontSize: 13 }}>
+          <View style={{ flex: 1, padding: poster.fallbackInset, justifyContent: "flex-end" }}>
+            <Text class="text-muted-foreground font-medium line-clamp-2" style={{ fontSize: poster.title }}>
               {props.item.Name}
             </Text>
           </View>
@@ -59,31 +61,31 @@ export function PosterTile(props: PosterTileProps) {
           <View
             style={{
               position: "absolute",
-              left: 10,
-              right: 10,
-              bottom: 10,
-              height: 3,
-              backgroundColor: "rgba(255,255,255,0.25)",
-              borderRadius: 99,
+              left: bar.inset,
+              right: bar.inset,
+              bottom: bar.inset,
+              height: bar.height,
+              backgroundColor: bar.track,
+              borderRadius: bar.radius,
             }}
           >
             <View
               style={{
                 width: `${progress}%`,
-                height: 3,
-                backgroundColor: "#f4f4f5",
-                borderRadius: 99,
+                height: bar.height,
+                backgroundColor: bar.fill,
+                borderRadius: bar.radius,
               }}
             />
           </View>
         ) : null}
       </View>
 
-      <View style={{ gap: 2 }}>
-        <Text class="text-foreground font-medium line-clamp-1" style={{ fontSize: 13 }}>
+      <View style={{ gap: poster.captionGap }}>
+        <Text class="text-foreground font-medium line-clamp-1" style={{ fontSize: poster.title }}>
           {props.item.SeriesName ? `${props.item.SeriesName}` : props.item.Name}
         </Text>
-        <Text class="text-muted-foreground line-clamp-1" style={{ fontSize: 11 }}>
+        <Text class="text-muted-foreground line-clamp-1" style={{ fontSize: poster.caption }}>
           {props.item.SeriesName && props.item.Type === "Episode"
             ? [subtitleParts[0], props.item.Name].filter(Boolean).join(" · ")
             : subtitleParts.join(" · ")}

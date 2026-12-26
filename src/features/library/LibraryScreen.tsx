@@ -1,4 +1,5 @@
-import { Scroll, Text, View, windowSize } from "nsh";
+import { mediaLayout, gridCardWidth, posterHeight } from "../../theme/media";
+import { Scroll, Text, View, signal, windowSize } from "nsh";
 import { Button, Select, Separator, Skeleton, Switch } from "nsh-shadcn";
 import { PosterTile } from "../../components/media/PosterTile";
 import type { LibrarySortKey } from "../../lib/emby/media";
@@ -31,16 +32,19 @@ export function LibraryScreen(props: LibraryScreenProps) {
   const serverUrl = srv?.url ?? "";
   const items = () => (props.mode === "favorites" ? favoriteItems() : libraryItems());
 
-  const gridGap = 20;
-  const tileWidth = () => {
-    const avail = Math.max(560, windowSize().width - 64);
-    const cols = Math.max(3, Math.floor((avail + gridGap) / 200));
-    return Math.floor((avail - (cols - 1) * gridGap) / cols);
-  };
+  const containerWidth = signal(windowSize().width);
+  const tileWidth = () => gridCardWidth(containerWidth());
+  const gridStyle = {
+    width: "100%", flexDirection: "row", flexWrap: "wrap", gap: mediaLayout.gap,
+  } as const;
 
   return (
     <Scroll style={{ flex: 1 }} contentStyle={{ width: "100%" }} smoothWheel>
-      <View class="px-8 py-6 bg-background" style={{ width: "100%", gap: 20 }}>
+      <View
+        class="py-6 bg-background"
+        onLayout={e => containerWidth.set(e.bounds.size.width)}
+        style={{ width: "100%", paddingHorizontal: mediaLayout.gutter, gap: mediaLayout.gap }}
+      >
         {props.mode === "library" ? (
           <View style={{ gap: 14 }}>
             <View
@@ -118,13 +122,10 @@ export function LibraryScreen(props: LibraryScreenProps) {
         )}
 
         {showLibrarySkeleton() ? (
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 18 }}>
-            <Skeleton style={{ width: 152, height: 224 }} />
-            <Skeleton style={{ width: 152, height: 224 }} />
-            <Skeleton style={{ width: 152, height: 224 }} />
-            <Skeleton style={{ width: 152, height: 224 }} />
-            <Skeleton style={{ width: 152, height: 224 }} />
-            <Skeleton style={{ width: 152, height: 224 }} />
+          <View style={gridStyle}>
+            {Array.from({ length: 6 }, () => (
+              <Skeleton style={{ width: tileWidth(), height: posterHeight(tileWidth()) }} />
+            ))}
           </View>
         ) : items().length === 0 ? (
           <View class="py-16" style={{ alignItems: "center", gap: 6 }}>
@@ -138,7 +139,7 @@ export function LibraryScreen(props: LibraryScreenProps) {
             </Text>
           </View>
         ) : (
-          <View style={{ width: "100%", flexDirection: "row", flexWrap: "wrap", gap: gridGap }}>
+          <View style={gridStyle}>
             {items().map((item) => (
               <PosterTile
                 item={item}
