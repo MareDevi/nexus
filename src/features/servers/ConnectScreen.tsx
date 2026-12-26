@@ -76,6 +76,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
   }
 
   async function handleConnect() {
+    if (connecting()) return;
     errorText.set(null);
     connecting.set(true);
     try {
@@ -92,10 +93,11 @@ export function ConnectScreen(props: ConnectScreenProps) {
   }
 
   async function handleSelectSaved(serverId: string) {
+    if (connecting()) return;
     errorText.set(null);
     connecting.set(true);
     try {
-      await activateSavedServer(serverId);
+      if (!await activateSavedServer(serverId)) return;
       props.onConnected();
     } catch (err) {
       toast(err instanceof Error ? err.message : "切换服务器失败");
@@ -230,6 +232,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                       size="icon-sm"
                       variant="ghost"
                       accessibilityLabel="移除服务器"
+                      disabled={connecting()}
                       onPress={() => removeSavedServer(srv.id)}
                     />
                   </View>

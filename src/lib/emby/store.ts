@@ -135,13 +135,6 @@ export async function connectAndSaveServer(
       lastLatencyMs: latencyMs,
     };
 
-    SecretStore.setSecret(secretKeyForServer(serverId), auth.AccessToken);
-
-    const others = savedServers().filter((s) => s.id !== serverId);
-    savedServers.set([server, ...others]);
-    activeServerId.set(serverId);
-    persistAppConfig();
-
     const views = await fetchUserViews(
       server.url,
       server.userId,
@@ -149,6 +142,14 @@ export async function connectAndSaveServer(
       deviceIdSignal(),
       deviceNameSignal(),
     );
+    if (!SecretStore.setSecret(secretKeyForServer(serverId), auth.AccessToken)) {
+      throw new Error("无法保存服务器凭证");
+    }
+    const others = savedServers().filter((s) => s.id !== serverId);
+    savedServers.set([server, ...others]);
+    activeServerId.set(serverId);
+    persistAppConfig();
+
     activeLibraryViews.set(views);
     return server;
   });
