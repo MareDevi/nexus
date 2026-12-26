@@ -38,6 +38,7 @@ export interface TrackerAccountConfig {
   clientId: string;
   clientSecret?: string;
   redirectPort: number;
+  expiresAt?: number;
   username?: string;
 }
 

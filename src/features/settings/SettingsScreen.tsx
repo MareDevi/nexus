@@ -40,6 +40,7 @@ import {
   setTrackerSyncThreshold,
   trackerAccounts,
   trackerAuthStatus,
+  trackerExpired,
   trackerAuthorizingId,
   trackerAutoSyncEnabled,
   trackerAutoSyncThreshold,
@@ -732,7 +733,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
                                 {adapter.displayName}
                               </Text>
                               <Badge
-                                label={connected ? "已连接" : "未授权"}
+                                label={connected ? "已连接" : trackerExpired(id) ? "已过期，请重新授权" : "未授权"}
                                 variant={connected ? "default" : "secondary"}
                               />
                             </View>
@@ -838,7 +839,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
                                 onPress={() => cancelTrackerAuthorization()}
                               />
                             ) : null}
-                            {connected ? (
+                            {connected || trackerExpired(id) ? (
                               <Button
                                 label="断开连接"
                                 size="sm"

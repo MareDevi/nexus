@@ -168,14 +168,11 @@ export function getTrackerClientSecret(id: TrackerId): string {
 
 export function saveTrackerClientSecret(id: TrackerId, secret: string): void {
   const clean = secret.trim();
-  try {
-    if (clean) {
-      SecretStore.setSecret(clientSecretKey(id), clean);
-    } else {
-      SecretStore.deleteSecret(clientSecretKey(id));
-    }
-  } catch {
-    // ignore missing secret backend
+  const key = clientSecretKey(id);
+  const ok = clean ? SecretStore.setSecret(key, clean) : SecretStore.deleteSecret(key);
+  if (!ok || getTrackerClientSecret(id) !== clean) {
+    toast("无法保存平台应用密钥，请检查系统密钥服务");
+    return;
   }
   trackerClientSecrets.set({ ...trackerClientSecrets(), [id]: clean });
 }
@@ -186,7 +183,13 @@ export function getTrackerRedirectUri(id: TrackerId): string {
   return `http://127.0.0.1:${port}/callback`;
 }
 
+export function trackerExpired(id: TrackerId): boolean {
+  const expiry = trackerAccounts()[id].expiresAt;
+  return expiry !== undefined && expiry <= Date.now();
+}
+
 export function getTrackerAccessToken(id: TrackerId): string {
+  if (trackerExpired(id)) return "";
   try {
     return SecretStore.getSecret(accessTokenKey(id)) || "";
   } catch {
@@ -194,7 +197,16 @@ export function getTrackerAccessToken(id: TrackerId): string {
   }
 }
 
+let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+
 export function refreshTrackerAuthFlags(): void {
+  clearTimeout(expiryTimer);
+  const now = Date.now();
+  const next = Math.min(...TRACKER_ORDER.map(id => trackerAccounts()[id].expiresAt ?? Infinity)
+    .filter(expiry => expiry > now));
+  if (Number.isFinite(next)) {
+    expiryTimer = setTimeout(refreshTrackerAuthFlags, Math.min(next - now, 2_147_483_647));
+  }
   trackerAuthStatus.set({
     bangumi: Boolean(getTrackerAccessToken("bangumi")),
     anilist: Boolean(getTrackerAccessToken("anilist")),
@@ -209,15 +221,17 @@ export function refreshTrackerAuthFlags(): void {
 
 export function saveTrackerTokens(id: TrackerId, bundle: TrackerTokenBundle): void {
   const token = bundle.accessToken.trim();
+  if (bundle.expiresAt !== undefined && bundle.expiresAt <= Date.now()) throw new Error("授权已过期，请重新授权");
   if (!token || !SecretStore.setSecret(accessTokenKey(id), token) ||
-      getTrackerAccessToken(id) !== token) throw new Error("无法保存追踪凭证");
+      SecretStore.getSecret(accessTokenKey(id)) !== token) throw new Error("无法保存追踪凭证");
   suspendTrackerData(id);
+  const refresh = bundle.refreshToken?.trim();
+  const saved = refresh ? SecretStore.setSecret(refreshTokenKey(id), refresh)
+    : SecretStore.deleteSecret(refreshTokenKey(id));
+  if (!saved) toast("刷新凭证未能更新，下次可能需要重新授权");
+  if (SecretStore.usesFallback(accessTokenKey(id))) toast("系统密钥服务不可用，授权凭证已保存在本地私有文件");
+  trackerAccounts.set({ ...trackerAccounts(), [id]: { ...trackerAccounts()[id], expiresAt: bundle.expiresAt } });
   notifyPersist();
-  if (bundle.refreshToken?.trim()) {
-    SecretStore.setSecret(refreshTokenKey(id), bundle.refreshToken.trim());
-  } else {
-    SecretStore.deleteSecret(refreshTokenKey(id));
-  }
   refreshTrackerAuthFlags();
 }
 
@@ -238,14 +252,17 @@ export function saveTrackerManualToken(id: TrackerId, accessToken: string): bool
 export function disconnectTracker(id: TrackerId): void {
   cancelTrackerAuthorization();
   suspendTrackerData(id);
-  notifyPersist();
-  try {
-    SecretStore.deleteSecret(accessTokenKey(id));
-    SecretStore.deleteSecret(refreshTokenKey(id));
-  } catch {
-    // ignore missing secret backend
+  const accessCleared = SecretStore.deleteSecret(accessTokenKey(id));
+  const refreshCleared = SecretStore.deleteSecret(refreshTokenKey(id));
+  if (accessCleared) {
+    trackerAccounts.set({ ...trackerAccounts(), [id]: { ...trackerAccounts()[id], expiresAt: undefined } });
   }
+  notifyPersist();
   refreshTrackerAuthFlags();
+  if (!accessCleared || !refreshCleared || trackerAuthStatus()[id]) {
+    toast("未能完全清除平台凭证，请检查系统密钥服务");
+    return;
+  }
   toast(`已断开 ${getTrackerAdapter(id).displayName}`);
 }
 
@@ -328,7 +345,6 @@ export function snapshotTrackerPreferences(): TrackerPreferences {
 export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | null): void {
   pending.set(Array.isArray(prefs?.pending) ? prefs.pending : []);
   cancelTrackerAuthorization();
-  suspendTrackerData(undefined, prefs ?? {});
   const defaults = defaultAccounts();
   if (prefs) {
     if (typeof prefs.autoSyncEnabled === "boolean") {
@@ -353,6 +369,7 @@ export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | 
   } else {
     trackerAccounts.set(defaults);
   }
+  suspendTrackerData(undefined, prefs ?? {});
   refreshTrackerAuthFlags();
 }
 
