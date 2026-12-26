@@ -86,7 +86,10 @@
     "favoriteHint": "Add favorites from a title’s details page to see them here.",
     "filterHint": "Try another library or turn off Unplayed only.",
     "left": "Scroll %{title} left",
-    "right": "Scroll %{title} right"
+    "right": "Scroll %{title} right",
+    "more": "Load more",
+    "loading": "Loading…",
+    "retry": "Loading failed. Retry this page"
   },
   "diagnostics": {
     "all": "All modules",

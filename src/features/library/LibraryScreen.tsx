@@ -12,6 +12,8 @@ import {
   libraryTotalCount,
   libraryUnwatchedOnly,
   loadLibraryFeed,
+  loadMore,
+  pages,
   selectedLibraryId,
   showLibrarySkeleton,
 } from "../media/store";
@@ -31,6 +33,7 @@ const sortOptions = () => [
 export function LibraryScreen(props: LibraryScreenProps) {
   const srv = activeServer();
   const serverUrl = srv?.url ?? "";
+  const page = () => pages[props.mode]();
   const items = () => (props.mode === "favorites" ? favoriteItems() : libraryItems());
 
   const containerWidth = signal(windowSize().width);
@@ -108,7 +111,8 @@ export function LibraryScreen(props: LibraryScreenProps) {
               }}
             >
               <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                {t(libraryTotalCount() === 1 ? "library.one" : "library.many", { count: libraryTotalCount() })}
+                {libraryTotalCount() === undefined ? null :
+                  t(libraryTotalCount() === 1 ? "library.one" : "library.many", { count: libraryTotalCount()! })}
               </Text>
             </View>
             <Separator />
@@ -122,13 +126,13 @@ export function LibraryScreen(props: LibraryScreenProps) {
           </View>
         )}
 
-        {showLibrarySkeleton() ? (
+        {props.mode === "library" && showLibrarySkeleton() ? (
           <View style={gridStyle}>
             {Array.from({ length: 6 }, () => (
               <Skeleton style={{ width: tileWidth(), height: posterHeight(tileWidth()) }} />
             ))}
           </View>
-        ) : items().length === 0 ? (
+        ) : !items().length && page().status === "idle" ? (
           <View class="py-16" style={{ alignItems: "center", gap: 6 }}>
             <Text class="text-foreground font-medium" style={{ fontSize: 15 }}>
               {props.mode === "favorites" ? t("library.noFavorites") : t("library.noMatches")}
@@ -151,6 +155,17 @@ export function LibraryScreen(props: LibraryScreenProps) {
             ))}
           </View>
         )}
+        {page().cursor || page().status !== "idle" ? (
+          <View style={{ alignItems: "center" }}>
+            <Button
+              label={page().status === "failed" ? t("library.retry")
+                : page().status === "loading" ? t("library.loading") : t("library.more")}
+              variant="outline"
+              disabled={page().status === "loading"}
+              onPress={() => void loadMore(props.mode)}
+            />
+          </View>
+        ) : null}
       </View>
     </Scroll>
   );

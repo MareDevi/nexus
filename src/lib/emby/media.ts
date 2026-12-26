@@ -1,3 +1,4 @@
+import type { CatalogPage } from "../catalog";
 import { buildEmbyAuthHeader, normalizeServerUrl, type FetchLike } from "./client";
 
 export interface EmbyMediaStream {
@@ -226,9 +227,13 @@ export async function fetchLibraryItems(
     favoritesOnly?: boolean;
     limit?: number;
     startIndex?: number;
+    cursor?: string;
   },
   fetcher: FetchLike = fetch,
-): Promise<{ items: EmbyMediaItem[]; totalCount: number }> {
+): Promise<CatalogPage<EmbyMediaItem>> {
+  const offset = options.cursor === undefined ? options.startIndex ?? 0 : Number(options.cursor);
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("无效的分页位置");
+  const limit = options.limit ?? 60;
   const baseUrl = normalizeServerUrl(session.url);
   const sortBy = options.sortBy ?? "DateCreated";
   const sortOrder = sortBy === "SortName" ? "Ascending" : "Descending";
@@ -237,8 +242,8 @@ export async function fetchLibraryItems(
     IncludeItemTypes: "Movie,Series",
     SortBy: sortBy,
     SortOrder: sortOrder,
-    Limit: String(options.limit ?? 60),
-    StartIndex: String(options.startIndex ?? 0),
+    Limit: String(limit),
+    StartIndex: String(offset),
     Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres",
   });
   if (options.parentId) {
@@ -257,10 +262,14 @@ export async function fetchLibraryItems(
   );
   if (!res.ok) throw new Error(`加载媒体库条目失败（HTTP ${res.status}）`);
   const data = (await res.json()) as { Items?: EmbyMediaItem[]; TotalRecordCount?: number };
-  return {
-    items: Array.isArray(data?.Items) ? data.Items : [],
-    totalCount: typeof data?.TotalRecordCount === "number" ? data.TotalRecordCount : 0,
-  };
+  if (!Array.isArray(data?.Items)) throw new Error("媒体列表响应无效");
+  const items = data.Items;
+  const total = data.TotalRecordCount;
+  const totalCount = typeof total === "number" && Number.isSafeInteger(total) && total >= 0
+    ? total : undefined;
+  const next = offset + items.length;
+  const more = totalCount === undefined ? items.length === limit : next < totalCount;
+  return { items, totalCount, nextCursor: items.length && more ? String(next) : null };
 }
 
 export async function fetchItemDetail(

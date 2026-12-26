@@ -86,7 +86,10 @@
     "favoriteHint": "在影片详情页点击收藏按钮后，会出现在这里。",
     "filterHint": "尝试切换媒体库或关闭「仅看未播」筛选。",
     "left": "向左滚动%{title}",
-    "right": "向右滚动%{title}"
+    "right": "向右滚动%{title}",
+    "more": "加载更多",
+    "loading": "加载中…",
+    "retry": "加载失败，重试本页"
   },
   "diagnostics": {
     "all": "全部模块",

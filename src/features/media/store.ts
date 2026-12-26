@@ -1,3 +1,4 @@
+import type { CatalogPage } from "../../lib/catalog";
 import { nextSession, record } from "../../lib/diagnostics";
 import { signal } from "nsh";
 import { CacheStore } from "nexus-native";
@@ -47,10 +48,14 @@ interface HomeSnapshot {
   shelves: LibraryShelf[];
 }
 
-interface LibrarySnapshot {
-  items: EmbyMediaItem[];
-  totalCount: number;
-}
+type LibrarySnapshot = CatalogPage<EmbyMediaItem>;
+type Feed = "library" | "favorites";
+type PageState = { cursor: string | null; status: "idle" | "loading" | "failed" };
+const initialPage: PageState = { cursor: null, status: "idle" };
+export const pages = {
+  library: signal<PageState>(initialPage),
+  favorites: signal<PageState>(initialPage),
+};
 
 interface DetailSnapshot {
   item: EmbyMediaItem;
@@ -63,7 +68,7 @@ export const nextUpItems = signal<EmbyMediaItem[]>([]);
 export const latestItems = signal<EmbyMediaItem[]>([]);
 export const homeShelves = signal<LibraryShelf[]>([]);
 export const libraryItems = signal<EmbyMediaItem[]>([]);
-export const libraryTotalCount = signal<number>(0);
+export const libraryTotalCount = signal<number | undefined>(undefined);
 export const selectedLibraryId = signal<string>("");
 export const librarySortBy = signal<LibrarySortKey>("DateCreated");
 export const libraryUnwatchedOnly = signal<boolean>(false);
@@ -81,19 +86,24 @@ export const searchResults = signal<{ query: string; items: EmbyMediaItem[] } | 
 // L1 in-memory SWR caches (stale thresholds: 30s home/detail/favorites, 60s library grids)
 const homeCache = new LruSwrCache<HomeSnapshot>(4, 30_000);
 const libraryCache = new LruSwrCache<LibrarySnapshot>(32, 60_000);
-const favoritesCache = new LruSwrCache<EmbyMediaItem[]>(4, 30_000);
+const favoritesCache = new LruSwrCache<LibrarySnapshot>(4, 30_000);
 const detailCache = new LruSwrCache<DetailSnapshot>(60, 30_000);
 
 let homeRequest = 0;
-let libraryRequest = 0;
-let favoritesRequest = 0;
+const requests = { library: 0, favorites: 0 };
+
+function resetPages(): void {
+  for (const feed of ["library", "favorites"] as const) {
+    requests[feed]++;
+    pages[feed].set(initialPage);
+  }
+}
 let detailRequest = 0;
 let searchRequest = 0;
 
 export function resetMediaCaches(): void {
   homeRequest++;
-  libraryRequest++;
-  favoritesRequest++;
+  resetPages();
   detailRequest++;
   cancelGlobalSearch();
   resetDetailTrackers();
@@ -101,7 +111,7 @@ export function resetMediaCaches(): void {
   detailEpisodes.set([]);
   detailSimilar.set([]);
   selectedLibraryId.set("");
-  libraryTotalCount.set(0);
+  libraryTotalCount.set(undefined);
   librarySortBy.set("DateCreated");
   libraryUnwatchedOnly.set(false);
   showHomeSkeleton.set(false);
@@ -175,8 +185,7 @@ function invalidateLists(server: EmbyServerConfig): void {
   invalidateSnapshots(server);
   if (activeServer() !== server) return;
   homeRequest++;
-  libraryRequest++;
-  favoritesRequest++;
+  resetPages();
   showHomeSkeleton.set(false);
   showLibrarySkeleton.set(false);
   homeCache.clear();
@@ -278,116 +287,83 @@ export async function loadHomeFeed(force = false): Promise<void> {
   }
 }
 
-export async function loadLibraryFeed(parentId?: string, force = false): Promise<void> {
-  const srv = activeServer();
-  const request = ++libraryRequest;
-  const current = () => request === libraryRequest && activeServer() === srv;
-  showLibrarySkeleton.set(false);
-  const session = currentSessionAuth();
-  if (!srv || !session) return;
-
-  const views = activeLibraryViews();
-  const resolvedParent = parentId ?? (selectedLibraryId() || views[0]?.Id || "");
-  if (resolvedParent !== selectedLibraryId()) {
-    selectedLibraryId.set(resolvedParent);
-  }
-
-  const sid = nextSession();
-  const begin = Date.now();
-  const cacheKey = snapshotKey(srv, "library", resolvedParent, librarySortBy(), String(libraryUnwatchedOnly()));
-  let hasCache = false;
-
-  const mem = libraryCache.get(cacheKey);
-  if (mem) {
-    record("cache.memory", sid);
-    libraryItems.set(mem.data.items);
-    libraryTotalCount.set(mem.data.totalCount);
-    hasCache = true;
-    if (!force && !libraryCache.isStale(cacheKey)) {
-      return;
-    }
-  } else {
-    const disk = readSnapshot<LibrarySnapshot>(cacheKey);
-    if (disk) {
-      record("cache.disk", sid);
-      libraryItems.set(disk.items);
-      libraryTotalCount.set(disk.totalCount);
-      libraryCache.set(cacheKey, disk, 0);
-      hasCache = true;
-    }
-  }
-
-  if (!hasCache) {
-    libraryItems.set([]);
-    libraryTotalCount.set(0);
-  }
-  try {
-    await withDelayedSkeleton(showLibrarySkeleton, !hasCache, current, async () => {
-      const res = await fetchLibraryItems(session, {
-        parentId: resolvedParent || undefined,
-        sortBy: librarySortBy(),
-        unwatchedOnly: libraryUnwatchedOnly(),
-        limit: 60,
-      });
-      if (!current()) return;
-      libraryItems.set(res.items);
-      libraryTotalCount.set(res.totalCount);
-      libraryCache.set(cacheKey, res);
-      record("library.refresh", sid, { ms: Date.now() - begin });
-      writeSnapshot(cacheKey, res);
-    });
-  } catch (err) {
-    if (!current()) return;
-    record("library.failed", sid, { ms: Date.now() - begin });
-    if (!hasCache) {
-      toast(err instanceof Error ? err.message : "加载媒体库失败");
-    }
-  }
+export function loadLibraryFeed(parentId?: string, force = false): Promise<void> {
+  const parent = parentId ?? (selectedLibraryId() || activeLibraryViews()[0]?.Id || "");
+  if (parent !== selectedLibraryId()) selectedLibraryId.set(parent);
+  return loadPage("library", force);
 }
 
-export async function loadFavoritesFeed(force = false): Promise<void> {
+export function loadFavoritesFeed(force = false): Promise<void> {
+  return loadPage("favorites", force);
+}
+
+export async function loadMore(feed: Feed): Promise<void> {
+  const page = pages[feed]();
+  if (page.status === "loading" || (!page.cursor && page.status !== "failed")) return;
+  await loadPage(feed, true, page.cursor);
+}
+
+async function loadPage(feed: Feed, force: boolean, cursor: string | null = null): Promise<void> {
   const srv = activeServer();
-  const request = ++favoritesRequest;
-  const current = () => request === favoritesRequest && activeServer() === srv;
+  const request = ++requests[feed];
+  const current = () => request === requests[feed] && activeServer() === srv;
+  const state = pages[feed];
+  const library = feed === "library";
+  const items = library ? libraryItems : favoriteItems;
+  const cache = library ? libraryCache : favoritesCache;
+  if (library) showLibrarySkeleton.set(false);
   const session = currentSessionAuth();
-  if (!srv || !session) return;
+  if (!srv || !session) {
+    state.set({ cursor, status: "failed" });
+    return;
+  }
 
   const sid = nextSession();
   const begin = Date.now();
-  const cacheKey = snapshotKey(srv, "favorites");
-  let hasCache = false;
+  const parentId = selectedLibraryId() || undefined;
+  const sortBy = librarySortBy();
+  const unwatchedOnly = libraryUnwatchedOnly();
+  const key = library
+    ? snapshotKey(srv, feed, "pages", parentId ?? "", sortBy, String(unwatchedOnly))
+    : snapshotKey(srv, feed, "pages");
 
-  const mem = favoritesCache.get(cacheKey);
-  if (mem) {
-    record("cache.memory", sid);
-    favoriteItems.set(mem.data);
-    hasCache = true;
-    if (!force && !favoritesCache.isStale(cacheKey)) {
-      return;
+  if (!cursor) {
+    const mem = cache.get(key);
+    const cached = mem?.data ?? readSnapshot<LibrarySnapshot>(key);
+    if (cached) {
+      record(mem ? "cache.memory" : "cache.disk", sid);
+      if (!mem) cache.set(key, cached, 0);
     }
-  } else {
-    const disk = readSnapshot<EmbyMediaItem[]>(cacheKey);
-    if (disk) {
-      record("cache.disk", sid);
-      favoriteItems.set(disk);
-      favoritesCache.set(cacheKey, disk, 0);
-      hasCache = true;
+    items.set(cached?.items ?? []);
+    if (library) libraryTotalCount.set(cached?.totalCount);
+    if (mem && !force && !cache.isStale(key)) {
+      state.set({ cursor: mem.data.nextCursor, status: "idle" });
+      return;
     }
   }
 
+  state.set({ cursor, status: "loading" });
   try {
-    const res = await fetchLibraryItems(session, { favoritesOnly: true, limit: 60 });
+    await withDelayedSkeleton(showLibrarySkeleton, library && !items().length, current, async () => {
+      const page = await fetchLibraryItems(session, {
+        ...(library ? { parentId, sortBy, unwatchedOnly } : { favoritesOnly: true }),
+        cursor: cursor ?? undefined,
+      });
+      if (!current()) return;
+      const merged = new Map((cursor ? items() : []).map(item => [item.Id, item]));
+      for (const item of page.items) merged.set(item.Id, item);
+      const snapshot = { ...page, items: [...merged.values()] };
+      items.set(snapshot.items);
+      if (library) libraryTotalCount.set(page.totalCount);
+      cache.set(key, snapshot);
+      state.set({ cursor: page.nextCursor, status: "idle" });
+      record("library.refresh", sid, { ms: Date.now() - begin, count: page.items.length });
+      if (!cursor) writeSnapshot(key, snapshot);
+    });
+  } catch {
     if (!current()) return;
-    favoriteItems.set(res.items);
-    favoritesCache.set(cacheKey, res.items);
-    record("library.refresh", sid, { ms: Date.now() - begin });
-    writeSnapshot(cacheKey, res.items);
-  } catch (err) {
-    if (!current()) return;
+    state.set({ cursor, status: "failed" });
     record("library.failed", sid, { ms: Date.now() - begin });
-    if (!hasCache) {
-      toast(err instanceof Error ? err.message : "加载收藏失败");
-    }
   }
 }
 
