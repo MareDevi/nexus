@@ -1,3 +1,4 @@
+import type { FetchLike } from "../http";
 import type {
   DiscoveredEmbyServer,
   EmbyAuthResponse,
@@ -6,7 +7,7 @@ import type {
   EmbyPublicSystemInfo,
 } from "./types";
 
-export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+export type { FetchLike } from "../http";
 
 const CLIENT_NAME = "Nexus";
 const CLIENT_VERSION = "1.0.0";

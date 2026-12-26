@@ -28,3 +28,21 @@ export interface Collection {
   title: string;
   cover: string | null;
 }
+
+export interface SourceAccount {
+  id: string;
+  userId: string;
+}
+
+export interface WorkMetadata {
+  Id: string;
+  Name: string;
+  OriginalTitle?: string;
+  Type: "Movie" | "Series" | "Episode" | "BoxSet" | string;
+  SeriesId?: string;
+  SeriesName?: string;
+  ParentIndexNumber?: number;
+  IndexNumber?: number;
+  ProductionYear?: number;
+  ProviderIds?: Record<string, string>;
+}

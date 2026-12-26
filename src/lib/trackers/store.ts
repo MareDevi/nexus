@@ -1,9 +1,8 @@
 import { signal } from "nsh";
 import { OAuthCallback, SecretStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
-import type { FetchLike } from "../emby/client";
-import type { EmbyServerConfig } from "../emby/types";
-import type { EmbyMediaItem } from "../emby/media";
+import type { FetchLike } from "../http";
+import type { SourceAccount, WorkMetadata } from "../../sources/catalog";
 import {
   getTrackerAdapter,
   pickProviderId,
@@ -154,9 +153,9 @@ export function resetDetailTrackers(): void {
 
 let persistHook: (() => boolean) | null = null;
 
-let currentServer: (() => EmbyServerConfig | null) | undefined;
+let currentServer: (() => SourceAccount | null) | undefined;
 
-export function registerTrackerPersistHook(hook: () => boolean, server: () => EmbyServerConfig | null): void {
+export function registerTrackerPersistHook(hook: () => boolean, server: () => SourceAccount | null): void {
   currentServer = server;
   persistHook = hook;
 }
@@ -308,7 +307,7 @@ export function setTrackerSyncThreshold(percent: number): void {
   notifyPersist();
 }
 
-export function trackerBindingKey(item: Pick<EmbyMediaItem, "Id" | "SeriesId" | "Type">): string {
+export function trackerBindingKey(item: Pick<WorkMetadata, "Id" | "SeriesId" | "Type">): string {
   return item.Type === "Episode" && item.SeriesId ? item.SeriesId : item.Id;
 }
 
@@ -488,7 +487,7 @@ export async function authorizeTrackerWithBrowser(
   }
 }
 
-export function resolveItemTrackerRemoteId(item: EmbyMediaItem, id: TrackerId): string | null {
+export function resolveItemTrackerRemoteId(item: WorkMetadata, id: TrackerId): string | null {
   const key = trackerBindingKey(item);
   const bound = trackerBindings()[key]?.[id];
   if (bound && currentServer && (!bindingOwners[id] || bindingOwners[id] !== bindingOwner(id))) return null;
@@ -500,7 +499,7 @@ export function resolveItemTrackerRemoteId(item: EmbyMediaItem, id: TrackerId): 
 }
 
 export async function loadDetailTrackerStatuses(
-  item: EmbyMediaItem,
+  item: WorkMetadata,
   fetcher: FetchLike = fetch,
 ): Promise<void> {
   resetDetailTrackers();
@@ -534,7 +533,7 @@ export async function searchTrackerForItem(
   return getTrackerAdapter(trackerId).searchCandidates(query, token, fetcher);
 }
 
-export function beginTrackerEdit(item: EmbyMediaItem, trackerId: TrackerId) {
+export function beginTrackerEdit(item: WorkMetadata, trackerId: TrackerId) {
   const context = detailTrackerContext();
   const remoteId = resolveItemTrackerRemoteId(item, trackerId);
   const token = getTrackerAccessToken(trackerId);
@@ -553,7 +552,7 @@ export function beginTrackerEdit(item: EmbyMediaItem, trackerId: TrackerId) {
 }
 
 async function updateDetailTrackerStatus(
-  item: EmbyMediaItem,
+  item: WorkMetadata,
   trackerId: TrackerId,
   remoteId: string,
   token: string,
@@ -627,7 +626,7 @@ export interface TrackerSyncSummary {
  * Automatically syncs playback progress when progress reaches the configured threshold (default >= 85%).
  */
 export async function syncPlaybackProgressToTrackers(
-  item: EmbyMediaItem,
+  item: WorkMetadata,
   progressRatio: number,
   options?: { fetcher?: FetchLike; silent?: boolean },
 ): Promise<TrackerSyncSummary> {

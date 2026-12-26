@@ -1,3 +1,4 @@
+import type { WorkMetadata } from "../../sources/catalog";
 import type { CatalogPage, LibrarySortKey } from "../../sources/catalog";
 export type { LibrarySortKey } from "../../sources/catalog";
 import { buildEmbyAuthHeader, normalizeServerUrl, type FetchLike } from "./client";
@@ -53,16 +54,7 @@ export interface EmbyChapterInfo {
   Name?: string;
 }
 
-export interface EmbyMediaItem {
-  Id: string;
-  Name: string;
-  OriginalTitle?: string;
-  Type: "Movie" | "Series" | "Episode" | "BoxSet" | string;
-  SeriesId?: string;
-  SeriesName?: string;
-  ParentIndexNumber?: number;
-  IndexNumber?: number;
-  ProductionYear?: number;
+export interface EmbyMediaItem extends WorkMetadata {
   PremiereDate?: string;
   DateCreated?: string;
   RunTimeTicks?: number;
@@ -75,7 +67,6 @@ export interface EmbyMediaItem {
   MediaSources?: EmbyMediaSource[];
   Chapters?: EmbyChapterInfo[];
   ExternalUrls?: Array<{ Name: string; Url: string }>;
-  ProviderIds?: Record<string, string>;
   UserData?: EmbyUserData;
   ImageTags?: Record<string, string>;
   BackdropImageTags?: string[];

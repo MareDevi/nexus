@@ -1,5 +1,5 @@
-import type { FetchLike } from "../emby/client";
-import type { EmbyMediaItem } from "../emby/media";
+import type { FetchLike } from "../http";
+import type { WorkMetadata } from "../../sources/catalog";
 
 export type TrackerId = "anilist" | "bangumi" | "mal";
 
@@ -105,7 +105,7 @@ export interface MediaTracker {
     fetcher?: FetchLike,
   ): Promise<TrackerTokenBundle>;
   matchItem(
-    item: EmbyMediaItem,
+    item: WorkMetadata,
     token: string,
     fetcher?: FetchLike,
   ): Promise<TrackerMatchResult | null>;
@@ -127,9 +127,9 @@ export interface MediaTracker {
   ): Promise<TrackerEntryStatus>;
 }
 
-/** Extracts a case-insensitive ProviderId from an Emby item. */
+/** Extracts a case-insensitive ProviderId from a work. */
 export function pickProviderId(
-  item: Pick<EmbyMediaItem, "ProviderIds">,
+  item: Pick<WorkMetadata, "ProviderIds">,
   keys: string[],
 ): string | null {
   const map = item.ProviderIds;
@@ -147,8 +147,8 @@ export function pickProviderId(
   return null;
 }
 
-/** Returns the best search query string for an Emby Movie/Series/Episode. */
-export function resolveTrackerSearchQuery(item: EmbyMediaItem): string {
+/** Returns the best search query string for a movie, series or episode. */
+export function resolveTrackerSearchQuery(item: WorkMetadata): string {
   if (item.Type === "Episode" && item.SeriesName?.trim()) {
     return item.SeriesName.trim();
   }

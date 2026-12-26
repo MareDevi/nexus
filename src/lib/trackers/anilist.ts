@@ -1,5 +1,5 @@
-import type { FetchLike } from "../emby/client";
-import type { EmbyMediaItem } from "../emby/media";
+import type { FetchLike } from "../http";
+import type { WorkMetadata } from "../../sources/catalog";
 import {
   pickProviderId,
   resolveTrackerSearchQuery,
@@ -166,7 +166,7 @@ export const anilistTracker: MediaTracker = {
   },
 
   async matchItem(
-    item: EmbyMediaItem,
+    item: WorkMetadata,
     token: string,
     fetcher: FetchLike = fetch,
   ): Promise<TrackerMatchResult | null> {
