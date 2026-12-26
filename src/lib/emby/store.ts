@@ -18,6 +18,12 @@ import type { DiscoveredEmbyServer, EmbyLibraryView, EmbyServerConfig } from "./
 export const activeLibraryViews = signal<EmbyLibraryView[]>([]);
 export const discoveredServers = signal<DiscoveredEmbyServer[]>([]);
 
+let endSourceSession: (() => void) | undefined;
+
+export function registerSourceTeardown(teardown: () => void): void {
+  endSourceSession = teardown;
+}
+
 function secretKeyForServer(server: EmbyServerConfig): string {
   return server.credentialId ? `source-emby-${server.credentialId}` : `emby:${server.id}`;
 }
@@ -40,6 +46,7 @@ function commitSelection(servers: EmbyServerConfig[], target: EmbyServerConfig |
     trackers.retryQueue = [];
   }
   if (!writeProfile(servers, target?.id ?? null, trackers)) return false;
+  if (previous !== target) endSourceSession?.();
   if (changed) changeTrackerSource();
   savedServers.set(servers);
   activeServerId.set(target?.id ?? null);
@@ -133,6 +140,7 @@ export async function activateSavedServer(serverId: string): Promise<boolean> {
       deviceIdSignal(),
       deviceNameSignal(),
     );
+    if (!savedServers().includes(target)) return false;
     if (!commitSelection(savedServers(), target, views)) {
       throw new Error("无法保存当前服务器，已保留原连接");
     }

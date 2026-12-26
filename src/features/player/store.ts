@@ -464,10 +464,8 @@ async function clearPlaybackSession(generation: number): Promise<void> {
   clearNextEpisodeTimer();
   const reporter = activeReporter;
   activeReporter = null;
-  if (reporter) {
-    await reporter.stop();
-  }
-  if (generation !== playbackGeneration) return;
+  const stopped = reporter?.stop();
+  if (generation !== playbackGeneration) return stopped;
   playerLoading.set(false);
   playerCurrentItem.set(null);
   playerPlan.set(null);
@@ -481,6 +479,7 @@ async function clearPlaybackSession(generation: number): Promise<void> {
   playerNextCountdown.set(null);
   playerNextDismissed.set(false);
   trackerSyncedForSession = false;
+  return stopped;
 }
 
 export type PlayerShortcutAction =

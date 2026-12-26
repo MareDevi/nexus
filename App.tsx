@@ -1,3 +1,4 @@
+import { registerSourceTeardown } from "./src/lib/emby/store";
 import { featuredItem } from "./src/features/media/catalog";
 import { Diagnostics } from "nexus-native";
 import { record } from "./src/lib/diagnostics";
@@ -29,6 +30,10 @@ import { activeServer, bootstrapAppState } from "./src/lib/config";
 record("app.start", 0);
 Application.on("quit", async () => {
   await Diagnostics.query('{"quit":true}').catch(() => undefined);
+});
+registerSourceTeardown(() => {
+  void stopPlaybackSession();
+  resetMediaCaches();
 });
 bootstrapAppState();
 if (activeServer()) void loadHomeFeed();
@@ -105,7 +110,6 @@ function App() {
       {screen() === "connect" ? (
         <ConnectScreen
           onConnected={() => {
-            resetMediaCaches();
             route.set("home");
             screen.set("shell");
             void loadHomeFeed(true);
