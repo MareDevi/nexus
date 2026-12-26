@@ -822,6 +822,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                 trigger={
                   <Button
                     label={`${playerSpeed().toFixed(2).replace(/\.00$/, ".0")}×`}
+                    onPress={() => setActivePlayerPopover("speed")}
                     variant={playerActivePopover() === "speed" ? "secondary" : "ghost"}
                     size="sm"
                   />
@@ -855,6 +856,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                   <Button
                     label="音轨与字幕"
                     icon="file-text"
+                    onPress={() => setActivePlayerPopover("tracks")}
                     variant={playerActivePopover() === "tracks" ? "secondary" : "ghost"}
                     size="sm"
                   />
