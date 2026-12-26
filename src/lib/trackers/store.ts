@@ -520,7 +520,13 @@ async function updateDetailTrackerStatus(
     if (!current()) return;
     detailTrackerEntries.set({
       ...detailTrackerEntries(),
-      [trackerId]: { ...optimistic, ...saved, remoteId, trackerId, title: optimistic.title },
+      [trackerId]: {
+        ...optimistic,
+        status: update.status === undefined ? optimistic.status : saved.status,
+        progress: update.progress === undefined ? optimistic.progress : saved.progress,
+        score: update.score === undefined ? optimistic.score : saved.score,
+        updatedAt: saved.updatedAt ?? optimistic.updatedAt,
+      },
     });
     toast(`${adapter.displayName} 已更新`);
   } catch (err) {
