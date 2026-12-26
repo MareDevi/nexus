@@ -54,6 +54,20 @@ export function hasPendingTrackerData(): boolean {
 }
 let sourceGeneration = 0;
 const accountGeneration = { anilist: 0, bangumi: 0, mal: 0 };
+let sequence = 0;
+const latestIntent = new Map<string, number>();
+const writes = new Map<string, Promise<void>>();
+
+async function orderedWrite(key: string, action: () => Promise<void>): Promise<void> {
+  const previous = writes.get(key) ?? Promise.resolve();
+  const next = previous.then(action, action);
+  writes.set(key, next);
+  try {
+    await next;
+  } finally {
+    if (writes.get(key) === next) writes.delete(key);
+  }
+}
 
 function suspendTrackerData(platform?: TrackerId): void {
   resetDetailTrackers();
@@ -247,6 +261,8 @@ export function bindTrackerRemoteId(
     j => j.trackerId !== trackerId || j.embyItemId !== embyItemId,
   ));
   const existing = current[embyItemId] ?? {};
+  const previous = existing[trackerId];
+  if (previous) latestIntent.delete(`${trackerId}:${previous}`);
   const nextForItem = { ...existing };
   if (clean) {
     nextForItem[trackerId] = clean;
@@ -487,7 +503,7 @@ function enqueueRetryJob(job: Omit<TrackerRetryJob, "id" | "attempts" | "created
   const filtered = queue.filter((j) => `${j.trackerId}:${j.remoteId}` !== dedupKey);
   const next: TrackerRetryJob = {
     ...job,
-    id: `${job.trackerId}-${Date.now().toString(36)}`,
+    id: `${job.trackerId}-${Date.now().toString(36)}-${++sequence}`,
     attempts: 1,
     createdAt: Date.now(),
   };
@@ -535,29 +551,46 @@ export async function syncPlaybackProgressToTrackers(
   const queuedForRetry: TrackerId[] = [];
   const key = trackerBindingKey(item);
 
-  for (const id of activeIds) {
+  const source = sourceGeneration;
+  await Promise.all(activeIds.map(async (id) => {
+    const remoteId = resolveItemTrackerRemoteId(item, id);
+    if (!remoteId) return;
+    const account = accountGeneration[id];
+    const binding = trackerBindings()[key];
     const token = getTrackerAccessToken(id);
-    if (!token) continue;
-    let remoteId: string | null = null;
-    try {
-      remoteId = resolveItemTrackerRemoteId(item, id);
-      if (!remoteId) continue;
-      await getTrackerAdapter(id).pushProgress(remoteId, update, token, fetcher);
-      succeeded.push(id);
-    } catch (err) {
-      if (remoteId) {
-        enqueueRetryJob({
-          trackerId: id,
-          embyItemId: key,
-          remoteId,
-          title: item.SeriesName ?? item.Name,
-          update,
-          lastError: err instanceof Error ? err.message : "网络异常",
-        });
-        queuedForRetry.push(id);
-      }
+    const current = () => source === sourceGeneration && account === accountGeneration[id] &&
+      trackerBindings()[key] === binding && trackerAutoSyncEnabled() && trackerAccounts()[id].enabled &&
+      resolveItemTrackerRemoteId(item, id) === remoteId && token === getTrackerAccessToken(id);
+    const queue = trackerRetryQueue();
+    const retained = queue.filter(j => j.trackerId !== id || j.remoteId !== remoteId);
+    if (queue.length !== retained.length) {
+      trackerRetryQueue.set(retained);
+      notifyPersist();
     }
-  }
+    const target = `${id}:${remoteId}`;
+    const intent = ++sequence;
+    latestIntent.set(target, intent);
+    try {
+      await orderedWrite(target, async () => {
+        if (!token || latestIntent.get(target) !== intent || !current()) return;
+        try {
+          await getTrackerAdapter(id).pushProgress(remoteId, update, token, fetcher);
+          if (latestIntent.get(target) === intent && current()) succeeded.push(id);
+        } catch (err) {
+          if (latestIntent.get(target) !== intent || !current()) return;
+          enqueueRetryJob({
+            trackerId: id, embyItemId: key, remoteId,
+            title: item.SeriesName ?? item.Name,
+            update,
+            lastError: err instanceof Error ? err.message : "网络异常",
+          });
+          queuedForRetry.push(id);
+        }
+      });
+    } finally {
+      if (latestIntent.get(target) === intent) latestIntent.delete(target);
+    }
+  }));
 
   if (!options?.silent) {
     if (succeeded.length > 0 && queuedForRetry.length === 0) {
@@ -578,28 +611,27 @@ export async function flushTrackerRetryQueue(
   const queue = trackerRetryQueue();
   if (queue.length === 0) return { succeeded: 0, remaining: 0 };
 
-  const remaining: TrackerRetryJob[] = [];
   let succeeded = 0;
-
   for (const job of queue) {
-    const token = getTrackerAccessToken(job.trackerId);
-    if (!token) {
-      remaining.push({ ...job, attempts: job.attempts + 1, lastError: "未授权" });
-      continue;
-    }
-    try {
-      await getTrackerAdapter(job.trackerId).pushProgress(job.remoteId, job.update, token, fetcher);
-      succeeded += 1;
-    } catch (err) {
-      remaining.push({
-        ...job,
-        attempts: job.attempts + 1,
-        lastError: err instanceof Error ? err.message : "重试失败",
-      });
-    }
+    const id = job.trackerId;
+    await orderedWrite(`${id}:${job.remoteId}`, async () => {
+      if (!trackerRetryQueue().includes(job) || !trackerAccounts()[id].enabled) return;
+      const token = getTrackerAccessToken(id);
+      if (!token) return;
+      try {
+        await getTrackerAdapter(id).pushProgress(job.remoteId, job.update, token, fetcher);
+        if (!trackerRetryQueue().includes(job)) return;
+        trackerRetryQueue.set(trackerRetryQueue().filter(j => j.id !== job.id));
+        succeeded++;
+      } catch (err) {
+        if (!trackerRetryQueue().includes(job)) return;
+        trackerRetryQueue.set(trackerRetryQueue().map(j => j.id !== job.id ? j : {
+          ...job, attempts: job.attempts + 1,
+          lastError: err instanceof Error ? err.message : "重试失败",
+        }));
+      }
+      notifyPersist();
+    });
   }
-
-  trackerRetryQueue.set(remaining);
-  notifyPersist();
-  return { succeeded, remaining: remaining.length };
+  return { succeeded, remaining: trackerRetryQueue().length };
 }
