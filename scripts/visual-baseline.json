@@ -1,0 +1,112 @@
+{
+  "App.tsx": {},
+  "src/components/CommandSearch.tsx": {},
+  "src/components/FloatingNav.tsx": {
+    "fontSize": 1,
+    "gap": 3
+  },
+  "src/components/media/HorizontalShelf.tsx": {
+    "fontSize": 1,
+    "gap": 3,
+    "paddingLeft": 1,
+    "paddingRight": 1
+  },
+  "src/components/media/PosterTile.tsx": {
+    "borderRadius": 2,
+    "bottom": 1,
+    "color": 2,
+    "fontSize": 3,
+    "gap": 2,
+    "height": 2,
+    "left": 1,
+    "padding": 1,
+    "right": 1
+  },
+  "src/features/detail/DetailScreen.tsx": {
+    "borderRadius": 2,
+    "bottom": 1,
+    "color": 12,
+    "fontSize": 45,
+    "gap": 45,
+    "height": 12,
+    "left": 1,
+    "lineHeight": 2,
+    "marginRight": 1,
+    "marginTop": 1,
+    "maxWidth": 2,
+    "minHeight": 1,
+    "opacity": 1,
+    "padding": 4,
+    "paddingBottom": 1,
+    "right": 1,
+    "width": 14
+  },
+  "src/features/diagnostics/DiagnosticsScreen.tsx": {
+    "color": 4,
+    "fontSize": 17,
+    "gap": 8,
+    "maxWidth": 1,
+    "minWidth": 1,
+    "padding": 3,
+    "paddingBottom": 2,
+    "paddingHorizontal": 1,
+    "paddingVertical": 2,
+    "width": 7
+  },
+  "src/features/home/HomeScreen.tsx": {
+    "color": 10,
+    "fontSize": 8,
+    "gap": 9,
+    "height": 7,
+    "lineHeight": 2,
+    "marginTop": 1,
+    "maxWidth": 1,
+    "opacity": 1,
+    "padding": 1,
+    "paddingBottom": 1,
+    "width": 8
+  },
+  "src/features/library/LibraryScreen.tsx": {
+    "fontSize": 5,
+    "gap": 9,
+    "height": 6,
+    "width": 7
+  },
+  "src/features/player/MpvSurface.tsx": {},
+  "src/features/player/PlayerScreen.tsx": {
+    "borderRadius": 6,
+    "borderWidth": 5,
+    "bottom": 1,
+    "color": 30,
+    "fontSize": 15,
+    "gap": 18,
+    "height": 3,
+    "marginLeft": 1,
+    "maxHeight": 1,
+    "maxWidth": 1,
+    "minWidth": 2,
+    "padding": 4,
+    "paddingBottom": 5,
+    "paddingLeft": 5,
+    "paddingRight": 5,
+    "paddingTop": 5,
+    "right": 2,
+    "top": 1,
+    "width": 5
+  },
+  "src/features/servers/ConnectScreen.tsx": {
+    "fontSize": 10,
+    "gap": 12,
+    "maxWidth": 1,
+    "paddingBottom": 1,
+    "paddingTop": 1,
+    "width": 2
+  },
+  "src/features/settings/SettingsScreen.tsx": {
+    "fontSize": 30,
+    "gap": 47,
+    "maxWidth": 1,
+    "padding": 1,
+    "width": 1
+  }
+}
