@@ -439,13 +439,18 @@ export async function loadMediaDetail(itemId: string, force = false): Promise<vo
     detailSimilar.set([]);
   }
 
+  const sid = nextSession();
+  const started = Date.now();
+  record("library.detail_start", sid);
+  let loaded = false;
   try {
     await withDelayedSkeleton(showDetailSkeleton, !hasFullCache && !detailItem(), current, async () => {
       const [item, similar] = await Promise.all([
         fetchItemDetail(session, itemId),
         fetchSimilarItems(session, itemId, 14),
       ]);
-      if (!current() || item.Id !== itemId) return;
+      if (!current()) return;
+      if (item.Id !== itemId) throw new Error("影片详情与请求不符");
       const episodes = item.Type === "Series" ? await fetchSeriesEpisodes(session, item.Id) : [];
       if (!current()) return;
       detailItem.set(item);
@@ -453,19 +458,30 @@ export async function loadMediaDetail(itemId: string, force = false): Promise<vo
       detailSimilar.set(similar);
       detailCache.set(cacheKey, { item, episodes, similar });
       void loadDetailTrackerStatuses(item);
+      loaded = true;
     });
   } catch (err) {
     if (!current()) return;
     if (!hasFullCache) {
       toast(err instanceof Error ? err.message : "加载影片详情失败");
     }
+  } finally {
+    record(!current() ? "library.detail_stale" : loaded ? "library.detail_ready" : "library.detail_failed",
+      sid, { ms: Date.now() - started });
   }
 }
 
 export const searchState = signal<"idle" | "loading" | "empty" | "failed" | "ready">("idle");
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
+let cancelledThrough = 0;
+
 export function cancelGlobalSearch(): void {
+  cancelledThrough = searchRequest;
+  clearSearch();
+}
+
+function clearSearch(): void {
   searchRequest++;
   clearTimeout(searchTimer);
   searchResults.set(null);
@@ -473,7 +489,7 @@ export function cancelGlobalSearch(): void {
 }
 
 export function runGlobalSearch(query: string): void {
-  cancelGlobalSearch();
+  clearSearch();
   const srv = activeServer();
   if (!query.trim() || !srv) return;
   const request = searchRequest;
@@ -481,6 +497,10 @@ export function runGlobalSearch(query: string): void {
   searchState.set("loading");
   searchTimer = setTimeout(async () => {
     if (!current()) return;
+    const sid = nextSession();
+    const started = Date.now();
+    record("library.search_start", sid);
+    let count: number | undefined;
     try {
       const session = currentSessionAuth();
       if (!session) {
@@ -489,10 +509,16 @@ export function runGlobalSearch(query: string): void {
       }
       const items = await searchEmbyItems(session, query.trim(), 16);
       if (!current()) return;
+      count = items.length;
       searchResults.set({ query, items });
       searchState.set(items.length ? "ready" : "empty");
     } catch {
       if (current()) searchState.set("failed");
+    } finally {
+      const result = request <= cancelledThrough ? "library.search_cancelled"
+        : !current() ? "library.search_stale"
+        : count === undefined ? "library.search_failed" : "library.search_ready";
+      record(result, sid, { ms: Date.now() - started, count });
     }
   }, 180);
 }
