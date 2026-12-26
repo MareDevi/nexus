@@ -1,6 +1,6 @@
 import { View } from "nsh";
 import { Command, Dialog, DialogContent, type CommandItem } from "nsh-shadcn";
-import { runGlobalSearch, searchResults } from "../features/media/store";
+import { cancelGlobalSearch, runGlobalSearch, searchResults, searchState } from "../features/media/store";
 
 export interface CommandSearchProps {
   open: boolean;
@@ -11,13 +11,9 @@ export interface CommandSearchProps {
 }
 
 export function CommandSearch(props: CommandSearchProps) {
-  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-
-  function handleQueryChange(query: string) {
-    if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
-      void runGlobalSearch(query);
-    }, 180);
+  function changeOpen(open: boolean) {
+    if (!open) cancelGlobalSearch();
+    props.onOpenChange(open);
   }
 
   const items = (): CommandItem[] => {
@@ -47,17 +43,21 @@ export function CommandSearch(props: CommandSearchProps) {
   };
 
   return (
-    <Dialog open={props.open} onOpenChange={(e) => props.onOpenChange(e.open)}>
+    <Dialog open={props.open} onOpenChange={(e) => changeOpen(e.open)}>
       <DialogContent class="p-0 overflow-hidden text-foreground sm:max-w-xl" showCloseButton={false}>
         <View style={{ width: "100%" }}>
           <Command
             items={items()}
             placeholder="搜索影片、剧集或输入快捷操作…"
-            empty="未找到匹配的影片或操作"
+            empty={searchState() === "loading" ? "正在搜索…" :
+              searchState() === "failed" ? "搜索失败，请检查连接后重试" :
+              "未找到匹配的影片或操作"}
             autoFocus
-            onQueryChange={(e) => handleQueryChange(e.query)}
+            onQueryChange={(e) => runGlobalSearch(e.query)}
             onSelect={(e) => {
-              props.onOpenChange(false);
+              if (e.id.startsWith("media:") &&
+                  !searchResults().some((item) => e.id === `media:${item.Id}`)) return;
+              changeOpen(false);
               if (e.id === "action:settings") {
                 props.onOpenSettings();
               } else if (e.id === "action:connect") {

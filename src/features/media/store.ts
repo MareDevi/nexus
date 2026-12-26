@@ -81,11 +81,28 @@ const libraryCache = new LruSwrCache<LibrarySnapshot>(32, 60_000);
 const favoritesCache = new LruSwrCache<EmbyMediaItem[]>(4, 30_000);
 const detailCache = new LruSwrCache<DetailSnapshot>(60, 30_000);
 
-const inflightHome = new Set<string>();
-const inflightLibrary = new Set<string>();
-const inflightDetail = new Set<string>();
+let homeRequest = 0;
+let libraryRequest = 0;
+let favoritesRequest = 0;
+let detailRequest = 0;
+let searchRequest = 0;
 
 export function resetMediaCaches(): void {
+  homeRequest++;
+  libraryRequest++;
+  favoritesRequest++;
+  detailRequest++;
+  cancelGlobalSearch();
+  detailItem.set(null);
+  detailEpisodes.set([]);
+  detailSimilar.set([]);
+  selectedLibraryId.set("");
+  libraryTotalCount.set(0);
+  librarySortBy.set("DateCreated");
+  libraryUnwatchedOnly.set(false);
+  showHomeSkeleton.set(false);
+  showLibrarySkeleton.set(false);
+  showDetailSkeleton.set(false);
   homeCache.clear();
   libraryCache.clear();
   favoritesCache.clear();
@@ -119,6 +136,7 @@ export function currentSessionAuth(): EmbySessionAuth | null {
 async function withDelayedSkeleton<T>(
   skeletonSignal: { set(v: boolean): void },
   showSkeletonIfSlow: boolean,
+  current: () => boolean,
   task: () => Promise<T>,
 ): Promise<T> {
   if (!showSkeletonIfSlow) {
@@ -126,6 +144,7 @@ async function withDelayedSkeleton<T>(
   }
   let shown = false;
   const timer = setTimeout(() => {
+    if (!current()) return;
     shown = true;
     skeletonSignal.set(true);
   }, 300);
@@ -134,7 +153,7 @@ async function withDelayedSkeleton<T>(
     return await task();
   } finally {
     clearTimeout(timer);
-    if (shown) {
+    if (shown && current()) {
       skeletonSignal.set(false);
     }
   }
@@ -148,13 +167,11 @@ function applyHomeSnapshot(snap: HomeSnapshot): void {
   homeShelves.set(snap.shelves);
 }
 
-/**
- * Stale-While-Revalidate Home Loader:
- * 1. Paints immediately from L1 memory or L2 disk cache (`~/.cache/nexus/home_<id>.json`)
- * 2. Silently revalidates in the background when stale, updating signals in place without flicker.
- */
 export async function loadHomeFeed(force = false): Promise<void> {
   const srv = activeServer();
+  const request = ++homeRequest;
+  const current = () => request === homeRequest && activeServer() === srv;
+  showHomeSkeleton.set(false);
   const session = currentSessionAuth();
   if (!srv || !session) return;
 
@@ -182,11 +199,8 @@ export async function loadHomeFeed(force = false): Promise<void> {
     }
   }
 
-  if (inflightHome.has(cacheKey)) return;
-  inflightHome.add(cacheKey);
-
   try {
-    await withDelayedSkeleton(showHomeSkeleton, !hasCache, async () => {
+    await withDelayedSkeleton(showHomeSkeleton, !hasCache, current, async () => {
       let views = activeLibraryViews();
       if (views.length === 0 || force) {
         views = await fetchUserViews(
@@ -196,6 +210,7 @@ export async function loadHomeFeed(force = false): Promise<void> {
           session.deviceId,
           session.deviceName,
         );
+        if (!current()) return;
         activeLibraryViews.set(views);
       }
 
@@ -215,6 +230,7 @@ export async function loadHomeFeed(force = false): Promise<void> {
         ),
       ]);
 
+      if (!current()) return;
       const snap: HomeSnapshot = {
         views,
         resume,
@@ -228,17 +244,19 @@ export async function loadHomeFeed(force = false): Promise<void> {
       CacheStore.writeCache(cacheKey, JSON.stringify(snap));
     });
   } catch (err) {
+    if (!current()) return;
     record("library.failed", sid, { ms: Date.now() - begin });
     if (!hasCache) {
       toast(err instanceof Error ? err.message : "加载首页内容失败");
     }
-  } finally {
-    inflightHome.delete(cacheKey);
   }
 }
 
 export async function loadLibraryFeed(parentId?: string, force = false): Promise<void> {
   const srv = activeServer();
+  const request = ++libraryRequest;
+  const current = () => request === libraryRequest && activeServer() === srv;
+  showLibrarySkeleton.set(false);
   const session = currentSessionAuth();
   if (!srv || !session) return;
 
@@ -273,17 +291,19 @@ export async function loadLibraryFeed(parentId?: string, force = false): Promise
     }
   }
 
-  if (inflightLibrary.has(cacheKey)) return;
-  inflightLibrary.add(cacheKey);
-
+  if (!hasCache) {
+    libraryItems.set([]);
+    libraryTotalCount.set(0);
+  }
   try {
-    await withDelayedSkeleton(showLibrarySkeleton, !hasCache, async () => {
+    await withDelayedSkeleton(showLibrarySkeleton, !hasCache, current, async () => {
       const res = await fetchLibraryItems(session, {
         parentId: resolvedParent || undefined,
         sortBy: librarySortBy(),
         unwatchedOnly: libraryUnwatchedOnly(),
         limit: 60,
       });
+      if (!current()) return;
       libraryItems.set(res.items);
       libraryTotalCount.set(res.totalCount);
       libraryCache.set(cacheKey, res);
@@ -291,17 +311,18 @@ export async function loadLibraryFeed(parentId?: string, force = false): Promise
       CacheStore.writeCache(cacheKey, JSON.stringify(res));
     });
   } catch (err) {
+    if (!current()) return;
     record("library.failed", sid, { ms: Date.now() - begin });
     if (!hasCache) {
       toast(err instanceof Error ? err.message : "加载媒体库失败");
     }
-  } finally {
-    inflightLibrary.delete(cacheKey);
   }
 }
 
 export async function loadFavoritesFeed(force = false): Promise<void> {
   const srv = activeServer();
+  const request = ++favoritesRequest;
+  const current = () => request === favoritesRequest && activeServer() === srv;
   const session = currentSessionAuth();
   if (!srv || !session) return;
 
@@ -330,11 +351,13 @@ export async function loadFavoritesFeed(force = false): Promise<void> {
 
   try {
     const res = await fetchLibraryItems(session, { favoritesOnly: true, limit: 60 });
+    if (!current()) return;
     favoriteItems.set(res.items);
     favoritesCache.set(cacheKey, res.items);
     record("library.refresh", sid, { ms: Date.now() - begin });
     CacheStore.writeCache(cacheKey, JSON.stringify(res.items));
   } catch (err) {
+    if (!current()) return;
     record("library.failed", sid, { ms: Date.now() - begin });
     if (!hasCache) {
       toast(err instanceof Error ? err.message : "加载收藏失败");
@@ -357,10 +380,18 @@ function findItemInLoadedLists(itemId: string): EmbyMediaItem | null {
 
 export async function loadMediaDetail(itemId: string, force = false): Promise<void> {
   const srv = activeServer();
+  const request = ++detailRequest;
+  const current = () => request === detailRequest && activeServer() === srv;
+  showDetailSkeleton.set(false);
   const session = currentSessionAuth();
-  if (!srv || !session) return;
+  if (!srv || !session) {
+    detailItem.set(null);
+    detailEpisodes.set([]);
+    detailSimilar.set([]);
+    return;
+  }
 
-  const cacheKey = `detail_${srv.id}_${itemId}`;
+  const cacheKey = JSON.stringify([srv.id, srv.userId, itemId]);
   let hasFullCache = false;
 
   const mem = detailCache.get(cacheKey);
@@ -380,16 +411,15 @@ export async function loadMediaDetail(itemId: string, force = false): Promise<vo
     detailSimilar.set([]);
   }
 
-  if (inflightDetail.has(cacheKey)) return;
-  inflightDetail.add(cacheKey);
-
   try {
-    await withDelayedSkeleton(showDetailSkeleton, !hasFullCache && !detailItem(), async () => {
+    await withDelayedSkeleton(showDetailSkeleton, !hasFullCache && !detailItem(), current, async () => {
       const [item, similar] = await Promise.all([
         fetchItemDetail(session, itemId),
         fetchSimilarItems(session, itemId, 14),
       ]);
+      if (!current() || item.Id !== itemId) return;
       const episodes = item.Type === "Series" ? await fetchSeriesEpisodes(session, item.Id) : [];
+      if (!current()) return;
       detailItem.set(item);
       detailEpisodes.set(episodes);
       detailSimilar.set(similar);
@@ -397,26 +427,46 @@ export async function loadMediaDetail(itemId: string, force = false): Promise<vo
       void loadDetailTrackerStatuses(item);
     });
   } catch (err) {
+    if (!current()) return;
     if (!hasFullCache) {
       toast(err instanceof Error ? err.message : "加载影片详情失败");
     }
-  } finally {
-    inflightDetail.delete(cacheKey);
   }
 }
 
-export async function runGlobalSearch(query: string): Promise<void> {
-  const session = currentSessionAuth();
-  if (!session || !query.trim()) {
-    searchResults.set([]);
-    return;
-  }
-  try {
-    const items = await searchEmbyItems(session, query, 16);
-    searchResults.set(items);
-  } catch {
-    searchResults.set([]);
-  }
+export const searchState = signal<"idle" | "loading" | "empty" | "failed" | "ready">("idle");
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
+
+export function cancelGlobalSearch(): void {
+  searchRequest++;
+  clearTimeout(searchTimer);
+  searchResults.set([]);
+  searchState.set("idle");
+}
+
+export function runGlobalSearch(query: string): void {
+  cancelGlobalSearch();
+  const srv = activeServer();
+  if (!query.trim() || !srv) return;
+  const request = searchRequest;
+  const current = () => request === searchRequest && activeServer() === srv;
+  searchState.set("loading");
+  searchTimer = setTimeout(async () => {
+    if (!current()) return;
+    try {
+      const session = currentSessionAuth();
+      if (!session) {
+        searchState.set("failed");
+        return;
+      }
+      const items = await searchEmbyItems(session, query.trim(), 16);
+      if (!current()) return;
+      searchResults.set(items);
+      searchState.set(items.length ? "ready" : "empty");
+    } catch {
+      if (current()) searchState.set("failed");
+    }
+  }, 180);
 }
 
 /** Optimistic favorite toggle (Vibe Design Tips 017) with rollback on error. */
@@ -426,6 +476,7 @@ export async function toggleDetailFavorite(): Promise<void> {
   const current = detailItem();
   if (!srv || !session || !current) return;
 
+  const request = detailRequest;
   const prevFav = Boolean(current.UserData?.IsFavorite);
   const nextFav = !prevFav;
   const updated = {
@@ -436,7 +487,8 @@ export async function toggleDetailFavorite(): Promise<void> {
 
   try {
     await setItemFavorite(session, current.Id, nextFav);
-    const cacheKey = `detail_${srv.id}_${current.Id}`;
+    if (request !== detailRequest || activeServer() !== srv) return;
+    const cacheKey = JSON.stringify([srv.id, srv.userId, current.Id]);
     const existing = detailCache.get(cacheKey);
     if (existing) {
       detailCache.set(cacheKey, { ...existing.data, item: updated });
@@ -444,6 +496,7 @@ export async function toggleDetailFavorite(): Promise<void> {
     favoritesCache.clear();
     toast(nextFav ? "已加入收藏" : "已取消收藏");
   } catch (err) {
+    if (detailItem() !== updated || activeServer() !== srv) return;
     detailItem.set({
       ...current,
       UserData: { ...(current.UserData ?? {}), IsFavorite: prevFav },
@@ -459,6 +512,7 @@ export async function toggleDetailPlayed(): Promise<void> {
   const current = detailItem();
   if (!srv || !session || !current) return;
 
+  const request = detailRequest;
   const prevPlayed = Boolean(current.UserData?.Played);
   const nextPlayed = !prevPlayed;
   const updated = {
@@ -469,7 +523,8 @@ export async function toggleDetailPlayed(): Promise<void> {
 
   try {
     await setItemPlayed(session, current.Id, nextPlayed);
-    const cacheKey = `detail_${srv.id}_${current.Id}`;
+    if (request !== detailRequest || activeServer() !== srv) return;
+    const cacheKey = JSON.stringify([srv.id, srv.userId, current.Id]);
     const existing = detailCache.get(cacheKey);
     if (existing) {
       detailCache.set(cacheKey, { ...existing.data, item: updated });
@@ -479,6 +534,7 @@ export async function toggleDetailPlayed(): Promise<void> {
       void syncPlaybackProgressToTrackers(current, 1, { force: true });
     }
   } catch (err) {
+    if (detailItem() !== updated || activeServer() !== srv) return;
     detailItem.set({
       ...current,
       UserData: { ...(current.UserData ?? {}), Played: prevPlayed },
