@@ -418,7 +418,9 @@ async fn run_listener(
     event_rx: flume::Receiver<ProxyEvent>,
     viewport_rx: flume::Receiver<(i32, i32, f64)>,
 ) {
-    let poll_fd = match tokio::io::unix::AsyncFd::new(Rc::clone(state.poll_fd())) {
+    // SAFETY: AsyncFd holds an Rc<OwnedFd> so the same descriptor stays open until deregistration.
+    let registered = unsafe { tokio::io::unix::AsyncFd::register(Rc::clone(state.poll_fd())) };
+    let poll_fd = match registered {
         Ok(fd) => fd,
         Err(_) => {
             record(Event::new("mpv.proxy_poll_failed", sid));
