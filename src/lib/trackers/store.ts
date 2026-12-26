@@ -24,9 +24,9 @@ export const DEFAULT_SYNC_THRESHOLD_OPTIONS = [75, 80, 85, 90, 95] as const;
 
 function defaultAccounts(): Record<TrackerId, TrackerAccountConfig> {
   return {
-    bangumi: { id: "bangumi", enabled: true, clientId: "", clientSecret: "", redirectPort: 43822 },
-    anilist: { id: "anilist", enabled: true, clientId: "", clientSecret: "", redirectPort: 43821 },
-    mal: { id: "mal", enabled: true, clientId: "", clientSecret: "", redirectPort: 43823 },
+    bangumi: { id: "bangumi", enabled: true, clientId: "", redirectPort: 43822 },
+    anilist: { id: "anilist", enabled: true, clientId: "", redirectPort: 43821 },
+    mal: { id: "mal", enabled: true, clientId: "", redirectPort: 43823 },
   };
 }
 
@@ -287,7 +287,7 @@ export function disconnectTracker(id: TrackerId): void {
 
 export function updateTrackerAccountConfig(
   id: TrackerId,
-  patch: Partial<Omit<TrackerAccountConfig, "id">>,
+  patch: Partial<Omit<TrackerAccountConfig, "id" | "clientSecret">>,
 ): void {
   resetDetailTrackers();
   const current = trackerAccounts();
@@ -361,7 +361,8 @@ export function snapshotTrackerPreferences(): TrackerPreferences {
   };
 }
 
-export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | null): void {
+export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | null): boolean {
+  let migrated = false;
   pending.set(Array.isArray(prefs?.pending) ? prefs.pending : []);
   cancelTrackerAuthorization();
   const defaults = defaultAccounts();
@@ -378,7 +379,22 @@ export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | 
       const merged: Record<TrackerId, TrackerAccountConfig> = { ...defaults };
       for (const id of TRACKER_ORDER) {
         if (prefs.accounts[id]) {
-          merged[id] = { ...defaults[id], ...prefs.accounts[id], id };
+          const account = prefs.accounts[id];
+          const secret = account.clientSecret?.trim();
+          if (secret && !SecretStore.getSecret(clientSecretKey(id))) {
+            if (!SecretStore.setSecret(clientSecretKey(id), secret) || getTrackerClientSecret(id) !== secret) {
+              throw new Error("平台密钥迁移失败");
+            }
+          }
+          if (account.clientSecret !== undefined) migrated = true;
+          merged[id] = {
+            id,
+            enabled: account.enabled ?? defaults[id].enabled,
+            clientId: account.clientId ?? "",
+            redirectPort: account.redirectPort ?? defaults[id].redirectPort,
+            expiresAt: account.expiresAt,
+            username: account.username,
+          };
         }
       }
       trackerAccounts.set(merged);
@@ -390,6 +406,7 @@ export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | 
   }
   suspendTrackerData(undefined, prefs ?? {});
   refreshTrackerAuthFlags();
+  return migrated;
 }
 
 export function cancelTrackerAuthorization(): void {
@@ -405,7 +422,7 @@ export async function authorizeTrackerWithBrowser(
 ): Promise<boolean> {
   const adapter = getTrackerAdapter(id);
   const baseConfig = trackerAccounts()[id];
-  const secret = getTrackerClientSecret(id) || baseConfig.clientSecret?.trim() || "";
+  const secret = getTrackerClientSecret(id);
   const config: TrackerAccountConfig = { ...baseConfig, clientSecret: secret };
 
   if (!config.clientId.trim()) {

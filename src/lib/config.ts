@@ -100,6 +100,10 @@ function decodeProfile(raw: string, legacy: boolean): Partial<PersistedNexusConf
   for (const server of servers) {
     if (![server?.id, server?.url, server?.userId].every(v => typeof v === "string" && v.trim()) ||
         ids.has(server.id)) throw new Error("来源身份错误");
+    if (server.credentialId !== undefined && (typeof server.credentialId !== "string" ||
+        !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(server.credentialId))) {
+      throw new Error("凭证引用错误");
+    }
     ids.add(server.id);
   }
   if (activeId != null && !ids.has(activeId)) throw new Error("当前来源不存在");
@@ -120,8 +124,8 @@ export function bootstrapAppState(): void {
     activeServerId.set(parsed.activeServerId ?? null);
     hydrateThemePreferences(parsed.theme);
     hydratePlaybackPreferences(parsed.playback);
-    hydrateTrackerPreferences(parsed.trackers);
-    if (!profile && raw) persistAppConfig();
+    const migratedSecrets = hydrateTrackerPreferences(parsed.trackers);
+    if (migratedSecrets || (!profile && raw)) persistAppConfig();
   } catch {
     writable = false;
     savedServers.set([]);
