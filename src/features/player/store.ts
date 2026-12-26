@@ -257,7 +257,7 @@ function currentSession(): EmbySessionAuth | null {
 }
 
 export function applyMpvState(ev: MpvStateEvent): void {
-  if (endingSession || !playerPlan() || playerError()) return;
+  if (endingSession || !playerPlan() || playerError() || ev.diagnosticId !== playbackDiagnosticId()) return;
   const wasEof = playerEof();
   playerPosition.set(ev.position);
   if (ev.duration > 0) {

@@ -1,6 +1,7 @@
 import { nativeComponent } from "nsh";
 
 export interface MpvStateEvent {
+  diagnosticId: number;
   position: number;
   duration: number;
   paused: boolean;

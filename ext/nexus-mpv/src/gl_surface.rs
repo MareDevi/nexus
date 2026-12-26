@@ -846,6 +846,12 @@ pub(crate) fn run_mpv_event_loop(
                 // mpv_event_start_file contains a single int64 playlist_entry_id.
                 let id = unsafe { *ev.data.cast::<i64>() };
                 current = Some(id);
+                state.position = 0.0;
+                state.duration = 0.0;
+                state.eof = false;
+                state.cache_duration = 0.0;
+                state.buffer_percent = 0;
+                state_dirty = false;
                 diagnostic_id = sessions.lock().ok().and_then(|map| map.get(&id).copied()).unwrap_or(0);
                 loaded = false;
                 initial_position = None;
@@ -984,7 +990,7 @@ pub(crate) fn run_mpv_event_loop(
                 if state_dirty
                     && (immediate || last_state_emit.elapsed() >= Duration::from_millis(200))
                 {
-                    emit_state(&state, &ctx);
+                    emit_state(&state, diagnostic_id, &ctx);
                     last_state_emit = Instant::now();
                     state_dirty = false;
                 }
@@ -993,7 +999,7 @@ pub(crate) fn run_mpv_event_loop(
         }
 
         if state_dirty && last_state_emit.elapsed() >= Duration::from_millis(250) {
-            emit_state(&state, &ctx);
+            emit_state(&state, diagnostic_id, &ctx);
             last_state_emit = Instant::now();
             state_dirty = false;
         }
@@ -1004,10 +1010,11 @@ pub(crate) fn run_mpv_event_loop(
     }
 }
 
-fn emit_state(state: &PlaybackSnapshot, ctx: &ComponentContext) {
+fn emit_state(state: &PlaybackSnapshot, diagnostic_id: u32, ctx: &ComponentContext) {
     ctx.emit(
         "state",
         json!({
+            "diagnosticId": diagnostic_id,
             "position": state.position,
             "duration": state.duration,
             "paused": state.paused,
