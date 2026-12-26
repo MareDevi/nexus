@@ -48,6 +48,7 @@ export const trackerClientSecrets = signal<Record<TrackerId, string>>({
 export const trackerAuthorizingId = signal<TrackerId | null>(null);
 
 let authGeneration = 0;
+let callbackState: string | null = null;
 const pending = signal<NonNullable<TrackerPreferences["pending"]>>([]);
 
 export function hasPendingTrackerData(): boolean {
@@ -357,6 +358,8 @@ export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | 
 
 export function cancelTrackerAuthorization(): void {
   authGeneration += 1;
+  if (callbackState) OAuthCallback.cancel(callbackState);
+  callbackState = null;
   trackerAuthorizingId.set(null);
 }
 
@@ -378,22 +381,27 @@ export async function authorizeTrackerWithBrowser(
     return false;
   }
 
-  const gen = ++authGeneration;
+  cancelTrackerAuthorization();
+  const gen = authGeneration;
+  const state = createOAuthState();
   trackerAuthorizingId.set(id);
   try {
-    const state = createOAuthState();
     const verifier = id === "mal" ? createPkceVerifier(64) : undefined;
     const auth = adapter.buildAuthorizeUrl(config, state, verifier);
     const port = config.redirectPort || adapter.defaultRedirectPort;
 
-    const callbackPromise = OAuthCallback.awaitCallback(port, state, 120);
+    if (!OAuthCallback.listen(port, state)) {
+      toast(`无法监听本地回调端口 ${port}，请检查端口是否被占用`);
+      return false;
+    }
+    callbackState = state;
     const opened = OAuthCallback.openBrowser(auth.url);
     if (!opened) {
       toast("无法拉起系统浏览器，请检查桌面环境配置");
       return false;
     }
 
-    const rawResult = await callbackPromise;
+    const rawResult = await OAuthCallback.awaitCallback(state, 120);
     if (gen !== authGeneration) return false;
 
     const parsed = JSON.parse(rawResult) as { ok?: boolean; code?: string; error?: string };
@@ -419,6 +427,8 @@ export async function authorizeTrackerWithBrowser(
     }
     return false;
   } finally {
+    OAuthCallback.cancel(state);
+    if (callbackState === state) callbackState = null;
     if (gen === authGeneration && trackerAuthorizingId() === id) {
       trackerAuthorizingId.set(null);
     }

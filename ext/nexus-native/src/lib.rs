@@ -550,6 +550,8 @@ fn dedup_discovery_packets(packets: &[String]) -> String {
     format!("[{}]", valid_objects.join(","))
 }
 
+static OAUTH_LISTENER: Mutex<Option<(String, TcpListener)>> = Mutex::new(None);
+
 /// Localhost OAuth2 callback listener and system browser launcher for third-party trackers.
 #[module]
 pub struct OAuthCallback;
@@ -571,13 +573,41 @@ impl OAuthCallback {
             .is_ok()
     }
 
-    /// Listens on `127.0.0.1:<port>` for a single OAuth2 redirect callback and returns a JSON result.
-    pub async fn await_callback(port: u16, expected_state: String, timeout_secs: u32) -> String {
-        let clamped_timeout = u64::from(timeout_secs.clamp(5, 300));
+    /// Reserve the loopback port before launching the browser.
+    pub fn listen(port: u16, state: String) -> bool {
+        let Ok(mut slot) = OAUTH_LISTENER.lock() else { return false };
+        if slot.is_some() || state.is_empty() || port == 0 {
+            return false;
+        }
+        let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) else { return false };
+        if listener.set_nonblocking(true).is_err() {
+            return false;
+        }
+        *slot = Some((state, listener));
+        true
+    }
+
+    /// Release only the listener owned by this authorization.
+    pub fn cancel(state: String) {
+        if let Ok(mut slot) = OAUTH_LISTENER.lock()
+            && slot.as_ref().is_some_and(|(current, _)| current == &state)
+        {
+            *slot = None;
+        }
+    }
+
+    /// Poll the reserved port without keeping it alive after cancellation.
+    pub async fn await_callback(expected_state: String, timeout_secs: u32) -> String {
+        let timeout = Duration::from_secs(u64::from(timeout_secs.clamp(5, 300)));
         run_on_thread(move || {
-            accept_oauth_callback_sync(port, &expected_state, Duration::from_secs(clamped_timeout))
-        })
-        .await
+            let result = wait_for_redirect(&expected_state, timeout, || {
+                let slot = OAUTH_LISTENER.lock().ok()?;
+                let (state, listener) = slot.as_ref()?;
+                (state == &expected_state).then(|| listener.accept())
+            });
+            Self::cancel(expected_state);
+            result
+        }).await
     }
 }
 
@@ -719,24 +749,26 @@ fn parse_oauth_query_from_request(request: &str, expected_state: &str) -> Result
     }
 }
 
-fn accept_oauth_callback_sync(port: u16, expected_state: &str, timeout: Duration) -> String {
-    let listener = match TcpListener::bind(("127.0.0.1", port)) {
-        Ok(l) => l,
-        Err(err) => return oauth_error_json(&format!("无法监听本地回调端口 {port}: {err}")),
-    };
-    accept_oauth_on_listener(&listener, expected_state, timeout)
-}
-
+#[cfg(test)]
 fn accept_oauth_on_listener(
     listener: &TcpListener,
     expected_state: &str,
     timeout: Duration,
 ) -> String {
     let _ = listener.set_nonblocking(true);
+    wait_for_redirect(expected_state, timeout, || Some(listener.accept()))
+}
+
+fn wait_for_redirect(
+    expected_state: &str,
+    timeout: Duration,
+    accept: impl Fn() -> Option<std::io::Result<(std::net::TcpStream, std::net::SocketAddr)>>,
+) -> String {
     let deadline = Instant::now() + timeout;
 
     while Instant::now() < deadline {
-        match listener.accept() {
+        let Some(incoming) = accept() else { return oauth_error_json("授权已取消") };
+        match incoming {
             Ok((mut stream, _addr)) => {
                 let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
