@@ -1,27 +1,12 @@
-import { sources } from "../../sources";
+import { currentCatalog } from "../../app/catalog";
 import type { CatalogPage, MediaCard } from "../../sources/catalog";
 import { nextSession, record } from "../../lib/diagnostics";
 import { signal } from "nsh";
 import { CacheStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
 import { snapshotKey, invalidateSnapshots } from "../../lib/emby/snapshots";
-import {
-  activeLibraryViews,
-  activeServer,
-  serverToken,
-  deviceIdSignal,
-  deviceNameSignal,
-} from "../../lib/emby/store";
-import {
-  fetchItemDetail,
-  fetchSeriesEpisodes,
-  fetchSimilarItems,
-  setItemFavorite,
-  setItemPlayed,
-  type EmbyMediaItem,
-  type EmbySessionAuth,
-  type LibrarySortKey,
-} from "../../lib/emby/media";
+import { activeLibraryViews, activeServer } from "../../lib/emby/store";
+import type { EmbyMediaItem, LibrarySortKey } from "../../lib/emby/media";
 import type { EmbyLibraryView, EmbyServerConfig } from "../../lib/emby/types";
 import {
   loadDetailTrackerStatuses,
@@ -69,6 +54,7 @@ export const librarySortBy = signal<LibrarySortKey>("DateCreated");
 export const libraryUnwatchedOnly = signal<boolean>(false);
 
 export const favoriteItems = signal<EmbyMediaItem[]>([]);
+export const detailActions = signal({ favorite: false, played: false });
 export const detailItem = signal<EmbyMediaItem | null>(null);
 export const detailEpisodes = signal<EmbyMediaItem[]>([]);
 export const detailSimilar = signal<EmbyMediaItem[]>([]);
@@ -102,6 +88,7 @@ export function resetMediaCaches(): void {
   detailRequest++;
   cancelGlobalSearch();
   resetDetailTrackers();
+  detailActions.set({ favorite: false, played: false });
   detailItem.set(null);
   detailEpisodes.set([]);
   detailSimilar.set([]);
@@ -122,20 +109,6 @@ export function resetMediaCaches(): void {
   homeShelves.set([]);
   libraryItems.set([]);
   favoriteItems.set([]);
-}
-
-export function currentSessionAuth(): EmbySessionAuth | null {
-  const srv = activeServer();
-  if (!srv) return null;
-  const token = serverToken(srv);
-  if (!token) return null;
-  return {
-    url: srv.url,
-    userId: srv.userId,
-    token,
-    deviceId: deviceIdSignal(),
-    deviceName: deviceNameSignal(),
-  };
 }
 
 /**
@@ -202,8 +175,8 @@ export async function loadHomeFeed(force = false): Promise<void> {
   const request = ++homeRequest;
   const current = () => request === homeRequest && activeServer() === srv;
   showHomeSkeleton.set(false);
-  const session = currentSessionAuth();
-  if (!srv || !session) return;
+  const catalog = currentCatalog();
+  if (!srv || !catalog) return;
 
   const sid = nextSession();
   const begin = Date.now();
@@ -231,7 +204,6 @@ export async function loadHomeFeed(force = false): Promise<void> {
 
   try {
     await withDelayedSkeleton(showHomeSkeleton, !hasCache, current, async () => {
-      const catalog = sources.emby.openCatalog(session);
       let views = activeLibraryViews();
       if (views.length === 0 || force) {
         views = await catalog.collections();
@@ -280,8 +252,8 @@ async function loadPage(feed: Feed, force: boolean, cursor: string | null = null
   const items = library ? libraryItems : favoriteItems;
   const cache = library ? libraryCache : favoritesCache;
   if (library) showLibrarySkeleton.set(false);
-  const session = currentSessionAuth();
-  if (!srv || !session) {
+  const catalog = currentCatalog();
+  if (!srv || !catalog) {
     state.set({ cursor, status: "failed" });
     return;
   }
@@ -313,7 +285,7 @@ async function loadPage(feed: Feed, force: boolean, cursor: string | null = null
   state.set({ cursor, status: "loading" });
   try {
     await withDelayedSkeleton(showLibrarySkeleton, library && !items().length, current, async () => {
-      const page = await sources.emby.openCatalog(session).list({
+      const page = await catalog.list({
         ...(library ? { parentId, sortBy, unwatchedOnly } : { favoritesOnly: true }),
         cursor: cursor ?? undefined,
       });
@@ -354,8 +326,9 @@ export async function loadMediaDetail(itemId: string, force = false): Promise<vo
   const current = () => request === detailRequest && activeServer() === srv;
   showDetailSkeleton.set(false);
   resetDetailTrackers();
-  const session = currentSessionAuth();
-  if (!srv || !session) {
+  const catalog = currentCatalog();
+  detailActions.set({ favorite: !!catalog?.setFavorite, played: !!catalog?.setPlayed });
+  if (!srv || !catalog) {
     detailItem.set(null);
     detailEpisodes.set([]);
     detailSimilar.set([]);
@@ -390,12 +363,12 @@ export async function loadMediaDetail(itemId: string, force = false): Promise<vo
   try {
     await withDelayedSkeleton(showDetailSkeleton, !hasFullCache && !detailItem(), current, async () => {
       const [item, similar] = await Promise.all([
-        fetchItemDetail(session, itemId),
-        fetchSimilarItems(session, itemId, 14),
+        catalog.detail(itemId),
+        catalog.similar(itemId),
       ]);
       if (!current()) return;
       if (item.Id !== itemId) throw new Error("影片详情与请求不符");
-      const episodes = item.Type === "Series" ? await fetchSeriesEpisodes(session, item.Id) : [];
+      const episodes = await catalog.episodes(item);
       if (!current()) return;
       detailItem.set(item);
       detailEpisodes.set(episodes);
@@ -446,12 +419,12 @@ export function runGlobalSearch(query: string): void {
     record("library.search_start", sid);
     let count: number | undefined;
     try {
-      const session = currentSessionAuth();
-      if (!session) {
+      const catalog = currentCatalog();
+      if (!catalog) {
         searchState.set("failed");
         return;
       }
-      const items = await sources.emby.openCatalog(session).search(query.trim());
+      const items = await catalog.search(query.trim());
       if (!current()) return;
       count = items.length;
       searchResults.set({ query, items });
@@ -470,9 +443,9 @@ export function runGlobalSearch(query: string): void {
 /** Optimistic favorite toggle (Vibe Design Tips 017) with rollback on error. */
 export async function toggleDetailFavorite(): Promise<void> {
   const srv = activeServer();
-  const session = currentSessionAuth();
+  const catalog = currentCatalog();
   const current = detailItem();
-  if (!srv || !session || !current) return;
+  if (!srv || !catalog?.setFavorite || !current) return;
 
   const request = detailRequest;
   const prevFav = Boolean(current.UserData?.IsFavorite);
@@ -484,7 +457,7 @@ export async function toggleDetailFavorite(): Promise<void> {
   detailItem.set(updated);
 
   try {
-    await setItemFavorite(session, current.Id, nextFav);
+    await catalog.setFavorite(current.Id, nextFav);
     invalidateLists(srv);
     if (request !== detailRequest || activeServer() !== srv) return;
     const cacheKey = JSON.stringify([srv.id, srv.userId, current.Id]);
@@ -507,9 +480,9 @@ export async function toggleDetailFavorite(): Promise<void> {
 /** Optimistic played toggle (Vibe Design Tips 017) with rollback on error. */
 export async function toggleDetailPlayed(): Promise<void> {
   const srv = activeServer();
-  const session = currentSessionAuth();
+  const catalog = currentCatalog();
   const current = detailItem();
-  if (!srv || !session || !current) return;
+  if (!srv || !catalog?.setPlayed || !current) return;
 
   const request = detailRequest;
   const prevPlayed = Boolean(current.UserData?.Played);
@@ -521,7 +494,7 @@ export async function toggleDetailPlayed(): Promise<void> {
   detailItem.set(updated);
 
   try {
-    await setItemPlayed(session, current.Id, nextPlayed);
+    await catalog.setPlayed(current.Id, nextPlayed);
     invalidateLists(srv);
     if (request !== detailRequest || activeServer() !== srv) return;
     const cacheKey = JSON.stringify([srv.id, srv.userId, current.Id]);

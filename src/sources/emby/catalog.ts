@@ -1,6 +1,7 @@
 import { fetchUserViews } from "../../lib/emby/client";
 import {
   buildEmbyImageUrl, fetchLatestItems, fetchLibraryItems, fetchNextUpItems, fetchResumeItems,
+  fetchItemDetail, fetchSimilarItems, fetchSeriesEpisodes, setItemFavorite, setItemPlayed,
   searchEmbyItems, type EmbyMediaItem, type EmbySessionAuth,
 } from "../../lib/emby/media";
 import type { EmbyLibraryView } from "../../lib/emby/types";
@@ -66,6 +67,11 @@ export function openEmbyCatalog(session: EmbySessionAuth): Catalog<EmbyMediaItem
       return { resume, nextUp, latest, shelves: shelves.filter(shelf => shelf.items.length > 0) };
     },
     list: query => fetchLibraryItems(session, query),
+    detail: id => fetchItemDetail(session, id),
+    similar: id => fetchSimilarItems(session, id, 14).catch(() => []),
+    episodes: async item => item.Type === "Series" ? fetchSeriesEpisodes(session, item.Id) : [],
+    setFavorite: (id, value) => setItemFavorite(session, id, value),
+    setPlayed: (id, value) => setItemPlayed(session, id, value),
     async search(query) {
       const items = await searchEmbyItems(session, query, 16);
       return items.map(item => toMediaCard(session.url, item));

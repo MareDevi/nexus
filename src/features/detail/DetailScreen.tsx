@@ -44,6 +44,7 @@ import {
   resolveItemTrackerRemoteId,
 } from "../../lib/trackers/store";
 import {
+  detailActions,
   detailEpisodes,
   detailItem,
   showDetailSkeleton,
@@ -340,20 +341,24 @@ export function DetailScreen(props: DetailScreenProps) {
                               onPress={() => props.onPlayItem(playableTarget, buildPlaySelection(true))}
                             />
                           ) : null}
-                          <Button
-                            label={isFav ? "已收藏" : "收藏"}
-                            icon="heart"
-                            variant={isFav ? "secondary" : "ghost"}
-                            size="sm"
-                            onPress={() => void toggleDetailFavorite()}
-                          />
-                          <Button
-                            label={isPlayed ? "已看" : "标为已看"}
-                            icon="check"
-                            variant={isPlayed ? "secondary" : "ghost"}
-                            size="sm"
-                            onPress={() => void toggleDetailPlayed()}
-                          />
+                          {detailActions().favorite ? (
+                            <Button
+                              label={isFav ? "已收藏" : "收藏"}
+                              icon="heart"
+                              variant={isFav ? "secondary" : "ghost"}
+                              size="sm"
+                              onPress={() => void toggleDetailFavorite()}
+                            />
+                          ) : null}
+                          {detailActions().played ? (
+                            <Button
+                              label={isPlayed ? "已看" : "标为已看"}
+                              icon="check"
+                              variant={isPlayed ? "secondary" : "ghost"}
+                              size="sm"
+                              onPress={() => void toggleDetailPlayed()}
+                            />
+                          ) : null}
                         </View>
                       </View>
                     </View>

@@ -65,4 +65,9 @@ export interface Catalog<T extends WorkMetadata, V> {
   }>;
   list(query: CatalogQuery): Promise<CatalogPage<T>>;
   search(query: string): Promise<MediaCard[]>;
+  detail(id: string): Promise<T>;
+  similar(id: string): Promise<T[]>;
+  episodes(item: T): Promise<T[]>;
+  setFavorite?(id: string, value: boolean): Promise<void>;
+  setPlayed?(id: string, value: boolean): Promise<void>;
 }
