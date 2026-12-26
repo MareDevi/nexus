@@ -1,3 +1,4 @@
+import type { SourceKind } from "../sources";
 import { setLocale } from "nsh/i18n";
 import { signal } from "nsh";
 import { ConfigStore, DeviceInfo } from "nexus-native";
@@ -55,7 +56,7 @@ export function activeServer(): EmbyServerConfig | null {
 interface Profile {
   version: 2;
   app: Omit<PersistedNexusConfig, "servers" | "activeServerId">;
-  sources: { emby: EmbyServerConfig[]; active: { kind: "emby"; id: string } | null };
+  sources: { emby: EmbyServerConfig[]; active: { kind: SourceKind; id: string } | null };
 }
 
 let writable = true;

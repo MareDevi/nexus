@@ -1,6 +1,10 @@
-import { buildEmbyImageUrl, type EmbyMediaItem } from "../../lib/emby/media";
+import { fetchUserViews } from "../../lib/emby/client";
+import {
+  buildEmbyImageUrl, fetchLatestItems, fetchLibraryItems, fetchNextUpItems, fetchResumeItems,
+  searchEmbyItems, type EmbyMediaItem, type EmbySessionAuth,
+} from "../../lib/emby/media";
 import type { EmbyLibraryView } from "../../lib/emby/types";
-import type { Collection, MediaCard } from "../catalog";
+import type { Catalog, Collection, MediaCard } from "../catalog";
 
 function seconds(ticks?: number): number | undefined {
   return ticks && ticks > 0 ? ticks / 10_000_000 : undefined;
@@ -40,6 +44,31 @@ export function toMediaCard(url: string, item: EmbyMediaItem): MediaCard {
       }
       const width = size === "hero" ? 1600 : size === "landscape" ? 640 : 480;
       return primary ? buildEmbyImageUrl(url, item.Id, "Primary", primary, width) : null;
+    },
+  };
+}
+
+export function openEmbyCatalog(session: EmbySessionAuth): Catalog<EmbyMediaItem, EmbyLibraryView> {
+  return {
+    collections: () => fetchUserViews(
+      session.url, session.userId, session.token, session.deviceId, session.deviceName,
+    ),
+    async home(views) {
+      const [resume, nextUp, latest, shelves] = await Promise.all([
+        fetchResumeItems(session, 12),
+        fetchNextUpItems(session, 12),
+        fetchLatestItems(session, 16),
+        Promise.all(views.slice(0, 8).map(async view => {
+          const items = await fetchLatestItems(session, 16, view.Id).catch(() => []);
+          return { view, items };
+        })),
+      ]);
+      return { resume, nextUp, latest, shelves: shelves.filter(shelf => shelf.items.length > 0) };
+    },
+    list: query => fetchLibraryItems(session, query),
+    async search(query) {
+      const items = await searchEmbyItems(session, query, 16);
+      return items.map(item => toMediaCard(session.url, item));
     },
   };
 }

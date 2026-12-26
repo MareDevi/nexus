@@ -1,24 +1,24 @@
 import { computed } from "nsh";
 import { activeLibraryViews, activeServer } from "../../lib/emby/store";
-import { toCollection, toMediaCard } from "../../sources/emby/catalog";
+import { sources } from "../../sources";
 import {
   libraryItems, favoriteItems, resumeItems, latestItems, nextUpItems, homeShelves, detailSimilar,
 } from "./store";
 
 function cards(items: ReturnType<typeof libraryItems>) {
   const url = activeServer()?.url ?? "";
-  return items.map(item => toMediaCard(url, item));
+  return items.map(item => sources.emby.card(url, item));
 }
 
 export const collections = computed(() => {
   const url = activeServer()?.url ?? "";
-  return activeLibraryViews().map(view => toCollection(url, view));
+  return activeLibraryViews().map(view => sources.emby.collection(url, view));
 });
 
 export const shelves = computed(() => {
   const url = activeServer()?.url ?? "";
   return homeShelves().map(shelf => ({
-    view: toCollection(url, shelf.view),
+    view: sources.emby.collection(url, shelf.view),
     items: cards(shelf.items),
   }));
 });

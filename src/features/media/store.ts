@@ -1,11 +1,10 @@
-import { toMediaCard } from "../../sources/emby/catalog";
+import { sources } from "../../sources";
 import type { CatalogPage, MediaCard } from "../../sources/catalog";
 import { nextSession, record } from "../../lib/diagnostics";
 import { signal } from "nsh";
 import { CacheStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
 import { snapshotKey, invalidateSnapshots } from "../../lib/emby/snapshots";
-import { fetchUserViews } from "../../lib/emby/client";
 import {
   activeLibraryViews,
   activeServer,
@@ -15,13 +14,8 @@ import {
 } from "../../lib/emby/store";
 import {
   fetchItemDetail,
-  fetchLatestItems,
-  fetchLibraryItems,
-  fetchNextUpItems,
-  fetchResumeItems,
   fetchSeriesEpisodes,
   fetchSimilarItems,
-  searchEmbyItems,
   setItemFavorite,
   setItemPlayed,
   type EmbyMediaItem,
@@ -237,43 +231,16 @@ export async function loadHomeFeed(force = false): Promise<void> {
 
   try {
     await withDelayedSkeleton(showHomeSkeleton, !hasCache, current, async () => {
+      const catalog = sources.emby.openCatalog(session);
       let views = activeLibraryViews();
       if (views.length === 0 || force) {
-        views = await fetchUserViews(
-          session.url,
-          session.userId,
-          session.token,
-          session.deviceId,
-          session.deviceName,
-        );
+        views = await catalog.collections();
         if (!current()) return;
         activeLibraryViews.set(views);
       }
 
-      const [resume, nextUp, latest, shelvesRaw] = await Promise.all([
-        fetchResumeItems(session, 12),
-        fetchNextUpItems(session, 12),
-        fetchLatestItems(session, 16),
-        Promise.all(
-          views.slice(0, 8).map(async (view) => {
-            try {
-              const items = await fetchLatestItems(session, 16, view.Id);
-              return { view, items };
-            } catch {
-              return { view, items: [] };
-            }
-          }),
-        ),
-      ]);
-
+      const snap = { views, ...await catalog.home(views) };
       if (!current()) return;
-      const snap: HomeSnapshot = {
-        views,
-        resume,
-        nextUp,
-        latest,
-        shelves: shelvesRaw.filter((s) => s.items.length > 0),
-      };
       applyHomeSnapshot(snap);
       homeCache.set(cacheKey, snap);
       record("library.refresh", sid, { ms: Date.now() - begin });
@@ -346,7 +313,7 @@ async function loadPage(feed: Feed, force: boolean, cursor: string | null = null
   state.set({ cursor, status: "loading" });
   try {
     await withDelayedSkeleton(showLibrarySkeleton, library && !items().length, current, async () => {
-      const page = await fetchLibraryItems(session, {
+      const page = await sources.emby.openCatalog(session).list({
         ...(library ? { parentId, sortBy, unwatchedOnly } : { favoritesOnly: true }),
         cursor: cursor ?? undefined,
       });
@@ -484,10 +451,10 @@ export function runGlobalSearch(query: string): void {
         searchState.set("failed");
         return;
       }
-      const items = await searchEmbyItems(session, query.trim(), 16);
+      const items = await sources.emby.openCatalog(session).search(query.trim());
       if (!current()) return;
       count = items.length;
-      searchResults.set({ query, items: items.map(item => toMediaCard(srv.url, item)) });
+      searchResults.set({ query, items });
       searchState.set(items.length ? "ready" : "empty");
     } catch {
       if (current()) searchState.set("failed");

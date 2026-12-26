@@ -46,3 +46,23 @@ export interface WorkMetadata {
   ProductionYear?: number;
   ProviderIds?: Record<string, string>;
 }
+
+export interface CatalogQuery {
+  parentId?: string;
+  sortBy?: LibrarySortKey;
+  unwatchedOnly?: boolean;
+  favoritesOnly?: boolean;
+  cursor?: string;
+}
+
+export interface Catalog<T extends WorkMetadata, V> {
+  collections(): Promise<V[]>;
+  home(views: V[]): Promise<{
+    resume: T[];
+    nextUp: T[];
+    latest: T[];
+    shelves: { view: V; items: T[] }[];
+  }>;
+  list(query: CatalogQuery): Promise<CatalogPage<T>>;
+  search(query: string): Promise<MediaCard[]>;
+}
