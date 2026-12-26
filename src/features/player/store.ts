@@ -47,6 +47,7 @@ export const playerNextEpisode = signal<EmbyMediaItem | null>(null);
 export const playerNextCountdown = signal<number | null>(null);
 export const playerNextDismissed = signal<boolean>(false);
 
+export const playerScrubPreview = signal<number | null>(null);
 export const playerPosition = signal<number>(0);
 export const playerDuration = signal<number>(0);
 export const playerPaused = signal<boolean>(false);
@@ -73,6 +74,11 @@ let activeReporter: PlaybackReporter | null = null;
 let osdHideTimer: ReturnType<typeof setTimeout> | null = null;
 let nextEpisodeTimer: ReturnType<typeof setInterval> | null = null;
 let trackerSyncedForSession = false;
+let lastSample: { position: number; time: number } | null = null;
+
+export function notePlayerSeek(): void {
+  lastSample = null;
+}
 
 export function skipSegmentKey(seg: SkipSegment): string {
   return `${seg.kind}:${Math.round(seg.startSeconds)}-${Math.round(seg.endSeconds)}`;
@@ -190,7 +196,7 @@ export function pokePlayerOsd(delayMs = 2500): void {
   clearOsdHideTimer();
   osdHideTimer = setTimeout(() => {
     osdHideTimer = null;
-    if (playerPointerInOsd() || playerActivePopover() !== null || playerPaused()) {
+    if (playerPointerInOsd() || playerActivePopover() !== null || playerPaused() || playerScrubPreview() !== null) {
       return;
     }
     playerOsdVisible.set(false);
@@ -256,13 +262,18 @@ export function applyMpvState(ev: MpvStateEvent): void {
     }
   }
 
-  // Trigger third-party tracker auto-sync once playback crosses configured threshold (default >=85%)
   const item = playerCurrentItem();
-  if (item && !trackerSyncedForSession && ev.duration > 0) {
-    const ratio = ev.position / ev.duration;
-    if (ratio >= trackerAutoSyncThreshold() / 100) {
+  const now = Date.now();
+  const held = ev.paused || ev.buffering || playerScrubPreview() !== null;
+  const previous = lastSample;
+  lastSample = held ? null : { position: ev.position, time: now };
+  if (!held && previous && item && !trackerSyncedForSession && ev.duration > 0) {
+    const threshold = ev.duration * trackerAutoSyncThreshold() / 100;
+    const elapsed = Math.max(0, now - previous.time) / 1000;
+    if (previous.position < threshold && ev.position >= threshold &&
+        ev.position - previous.position <= elapsed * ev.speed + 1) {
       trackerSyncedForSession = true;
-      void syncPlaybackProgressToTrackers(item, ratio);
+      void syncPlaybackProgressToTrackers(item, ev.position / ev.duration);
     }
   }
 
@@ -423,6 +434,8 @@ export function stopPlaybackSession(): Promise<void> {
 }
 
 async function clearPlaybackSession(generation: number): Promise<void> {
+  lastSample = null;
+  playerScrubPreview.set(null);
   clearOsdHideTimer();
   clearNextEpisodeTimer();
   const reporter = activeReporter;

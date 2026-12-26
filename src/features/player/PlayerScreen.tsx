@@ -49,6 +49,8 @@ import {
   playbackDiagnosticId,
   playerPlan,
   playerPosition,
+  playerScrubPreview,
+  notePlayerSeek,
   playerSelectedAudioId,
   playerSelectedSubId,
   playerSpeed,
@@ -81,7 +83,6 @@ export function PlayerScreen(props: PlayerScreenProps) {
   }
 
   const isFullscreen = signal<boolean>(false);
-  const scrubbingValue = signal<number | null>(null);
 
   const win = (() => {
     try {
@@ -137,6 +138,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
     const dur = playerDuration();
     const clamped = Math.max(0, dur > 0 ? Math.min(dur, seconds) : seconds);
     playerPosition.set(clamped);
+    notePlayerSeek();
     sendCommand("seek", { seconds: clamped });
     reportDiscretePlayerEvent("TimeUpdate");
     pokePlayerOsd();
@@ -146,6 +148,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
     const next = Math.max(0, playerPosition() + delta);
     const dur = playerDuration();
     playerPosition.set(dur > 0 ? Math.min(dur, next) : next);
+    notePlayerSeek();
     sendCommand("seekRelative", { seconds: delta });
     reportDiscretePlayerEvent("TimeUpdate");
     pokePlayerOsd();
@@ -249,7 +252,8 @@ export function PlayerScreen(props: PlayerScreenProps) {
         pokePlayerOsd();
         break;
       case "skipActiveSegment": {
-        const seg = activeVisibleSkipSegment(playerPosition());
+        if (playerActivePopover() !== null || playerNextCountdown() !== null) break;
+        const seg = activeSkipSeg();
         if (seg) {
           handleSeekAbsolute(seg.endSeconds);
           dismissSkipSegment(seg);
@@ -268,8 +272,8 @@ export function PlayerScreen(props: PlayerScreenProps) {
     }
   }
 
-  const displayPos = computed(() => scrubbingValue() ?? playerPosition());
-  const activeSkipSeg = computed(() => activeVisibleSkipSegment(displayPos()));
+  const displayPos = computed(() => playerScrubPreview() ?? playerPosition());
+  const activeSkipSeg = computed(() => playerScrubPreview() === null ? activeVisibleSkipSegment(playerPosition()) : null);
 
   effect(() => {
     const seg = activeSkipSeg();
@@ -718,15 +722,15 @@ export function PlayerScreen(props: PlayerScreenProps) {
                 onValueChange={(e) => {
                   const val = e.value[0];
                   if (typeof val === "number") {
-                    scrubbingValue.set(val);
+                    playerScrubPreview.set(val);
                   }
                 }}
                 onValueCommit={(e) => {
                   const val = e.value[0];
-                  scrubbingValue.set(null);
                   if (typeof val === "number") {
                     handleSeekAbsolute(val);
                   }
+                  playerScrubPreview.set(null);
                 }}
               />
             </View>
