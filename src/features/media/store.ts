@@ -550,7 +550,7 @@ export async function toggleDetailPlayed(): Promise<void> {
     }
     toast(nextPlayed ? "已标记为看过" : "已标记为未看");
     if (nextPlayed) {
-      void syncPlaybackProgressToTrackers(current, 1, { force: true });
+      void syncPlaybackProgressToTrackers(current, 1);
     }
   } catch (err) {
     if (detailItem() !== updated || activeServer() !== srv) return;

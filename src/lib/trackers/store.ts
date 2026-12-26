@@ -502,19 +502,17 @@ export interface TrackerSyncSummary {
 }
 
 /**
- * Automatically syncs playback progress when progress reaches the configured threshold (default >= 85%)
- * or when force=true (e.g. marking an item as watched).
+ * Automatically syncs playback progress when progress reaches the configured threshold (default >= 85%).
  */
 export async function syncPlaybackProgressToTrackers(
   item: EmbyMediaItem,
   progressRatio: number,
-  options?: { force?: boolean; fetcher?: FetchLike; silent?: boolean },
+  options?: { fetcher?: FetchLike; silent?: boolean },
 ): Promise<TrackerSyncSummary> {
-  const force = Boolean(options?.force);
   const fetcher = options?.fetcher ?? fetch;
   const threshold = trackerAutoSyncThreshold() / 100;
 
-  if (!force && (!trackerAutoSyncEnabled() || progressRatio < threshold)) {
+  if (!trackerAutoSyncEnabled() || progressRatio < threshold) {
     return { triggered: false, succeeded: [], queuedForRetry: [] };
   }
 
