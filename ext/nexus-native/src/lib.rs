@@ -200,18 +200,16 @@ impl ConfigStore {
         fs::read_to_string(path).unwrap_or_default()
     }
 
-    /// Writes `~/.config/nexus/config.json`, creating parent directories if needed.
-    pub fn write_config(json: String) -> bool {
-        let dir = resolve_config_dir();
-        if fs::create_dir_all(&dir).is_err() {
-            return false;
+    pub fn read_profile() -> String {
+        match fs::read_to_string(resolve_config_dir().join("config-v2.json")) {
+            Ok(raw) if !raw.trim().is_empty() => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            _ => "null".to_owned(),
         }
-        let target = dir.join("config.json");
-        let tmp = dir.join("config.json.tmp");
-        if fs::write(&tmp, json.as_bytes()).is_err() {
-            return false;
-        }
-        fs::rename(&tmp, &target).is_ok()
+    }
+
+    pub fn write_profile(json: String) -> bool {
+        write_private_file(&resolve_config_dir().join("config-v2.json"), &json)
     }
 
     /// Reads all `*.json` custom theme files inside `~/.config/nexus/themes/`.

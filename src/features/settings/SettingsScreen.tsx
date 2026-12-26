@@ -68,9 +68,10 @@ import {
 import {
   activeServer,
   disconnectActiveServer,
-  persistAppConfig,
   savedServers,
 } from "../../lib/emby/store";
+
+import { persistAppConfig } from "../../lib/config";
 
 type SettingsSection = "appearance" | "playback" | "servers" | "trackers";
 

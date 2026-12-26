@@ -23,7 +23,7 @@ import { DiagnosticsScreen } from "./src/features/diagnostics/DiagnosticsScreen"
 import { SettingsScreen } from "./src/features/settings/SettingsScreen";
 import type { EmbyMediaItem } from "./src/lib/emby/media";
 import type { PlaybackSelection } from "./src/lib/emby/playback";
-import { activeServer, bootstrapAppState } from "./src/lib/emby/store";
+import { activeServer, bootstrapAppState } from "./src/lib/config";
 
 record("app.start", 0);
 Application.on("quit", async () => {

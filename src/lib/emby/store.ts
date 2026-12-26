@@ -1,24 +1,9 @@
 import { traceConnection } from "../diagnostics";
 import { signal } from "nsh";
-import { ConfigStore, DeviceInfo, LanDiscovery, SecretStore } from "nexus-native";
-import {
-  hydratePlaybackPreferences,
-  snapshotPlaybackPreferences,
-  type PlaybackPreferences,
-} from "../../features/player/preferences";
-import {
-  hydrateThemePreferences,
-  loadCustomThemesFromJsonList,
-  snapshotThemePreferences,
-  type ThemePreferences,
-} from "../../theme/store";
-import {
-  changeTrackerSource,
-  hydrateTrackerPreferences,
-  registerTrackerPersistHook,
-  snapshotTrackerPreferences,
-} from "../trackers/store";
-import type { TrackerPreferences } from "../trackers/types";
+import { LanDiscovery, SecretStore } from "nexus-native";
+import { activeServer, activeServerId, savedServers, deviceIdSignal, deviceNameSignal, persistAppConfig } from "../config";
+import { changeTrackerSource } from "../trackers/store";
+export { activeServer, activeServerId, savedServers, deviceIdSignal, deviceNameSignal } from "../config";
 import {
   authenticateByName,
   fetchUserViews,
@@ -28,76 +13,10 @@ import {
 } from "./client";
 import type { DiscoveredEmbyServer, EmbyLibraryView, EmbyServerConfig } from "./types";
 
-interface PersistedNexusConfig {
-  deviceId: string;
-  activeServerId: string | null;
-  servers: EmbyServerConfig[];
-  theme: ThemePreferences;
-  playback?: PlaybackPreferences;
-  trackers?: TrackerPreferences;
-}
-
-export const savedServers = signal<EmbyServerConfig[]>([]);
-export const activeServerId = signal<string | null>(null);
 export const activeLibraryViews = signal<EmbyLibraryView[]>([]);
 export const discoveredServers = signal<DiscoveredEmbyServer[]>([]);
-export const deviceIdSignal = signal<string>(DeviceInfo.generateDeviceId());
-export const deviceNameSignal = signal<string>(DeviceInfo.deviceName());
-
 function secretKeyForServer(serverId: string): string {
   return `emby:${serverId}`;
-}
-
-export function activeServer(): EmbyServerConfig | null {
-  const id = activeServerId();
-  if (!id) return null;
-  return savedServers().find((s) => s.id === id) ?? null;
-}
-
-export function persistAppConfig(): void {
-  const payload: PersistedNexusConfig = {
-    deviceId: deviceIdSignal(),
-    activeServerId: activeServerId(),
-    servers: savedServers(),
-    theme: snapshotThemePreferences(),
-    playback: snapshotPlaybackPreferences(),
-    trackers: snapshotTrackerPreferences(),
-  };
-  ConfigStore.writeConfig(JSON.stringify(payload, null, 2));
-}
-
-registerTrackerPersistHook(persistAppConfig, activeServer);
-
-export function bootstrapAppState(): void {
-  loadCustomThemesFromJsonList(ConfigStore.listCustomThemes());
-
-  const raw = ConfigStore.readConfig();
-  if (!raw.trim()) {
-    hydrateThemePreferences(null);
-    hydratePlaybackPreferences(null);
-    hydrateTrackerPreferences(null);
-    return;
-  }
-
-  try {
-    const parsed = JSON.parse(raw) as Partial<PersistedNexusConfig>;
-    if (typeof parsed.deviceId === "string" && parsed.deviceId.trim()) {
-      deviceIdSignal.set(parsed.deviceId);
-    }
-    if (Array.isArray(parsed.servers)) {
-      savedServers.set(parsed.servers);
-    }
-    if (typeof parsed.activeServerId === "string") {
-      activeServerId.set(parsed.activeServerId);
-    }
-    hydrateThemePreferences(parsed.theme);
-    hydratePlaybackPreferences(parsed.playback);
-    hydrateTrackerPreferences(parsed.trackers);
-  } catch {
-    hydrateThemePreferences(null);
-    hydratePlaybackPreferences(null);
-    hydrateTrackerPreferences(null);
-  }
 }
 
 export function scanLanEmbyServers(timeoutMs = 800): DiscoveredEmbyServer[] {
