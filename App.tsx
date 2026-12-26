@@ -30,6 +30,7 @@ Application.on("quit", async () => {
   await Diagnostics.query('{"quit":true}').catch(() => undefined);
 });
 bootstrapAppState();
+if (activeServer()) void loadHomeFeed();
 
 type AppScreen = "connect" | "shell" | "detail" | "settings" | "diagnostics" | "player";
 
@@ -38,10 +39,6 @@ function App() {
   const returnScreen = signal<Exclude<AppScreen, "player">>("shell");
   const route = signal<TopRoute>("home");
   const searchOpen = signal<boolean>(false);
-
-  if (activeServer()) {
-    void loadHomeFeed();
-  }
 
   function openMediaDetail(itemId: string) {
     screen.set("detail");
