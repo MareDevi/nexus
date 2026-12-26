@@ -24,7 +24,7 @@ import {
   type EmbySessionAuth,
   type LibrarySortKey,
 } from "../../lib/emby/media";
-import type { EmbyLibraryView } from "../../lib/emby/types";
+import type { EmbyLibraryView, EmbyServerConfig } from "../../lib/emby/types";
 import {
   loadDetailTrackerStatuses,
   syncPlaybackProgressToTrackers,
@@ -167,6 +167,21 @@ function applyHomeSnapshot(snap: HomeSnapshot): void {
   homeShelves.set(snap.shelves);
 }
 
+function snapshotKey(server: EmbyServerConfig, ...parts: string[]): string {
+  return ["v2", "emby", server.id, server.userId, ...parts]
+    .map(part => part.replace(/[^a-zA-Z0-9]/g, ch => "_" + ch.charCodeAt(0).toString(16) + "_"))
+    .join("-");
+}
+
+function readSnapshot<T>(key: string): T | null {
+  const snapshot = parseJsonSafe<{ key: string; data: T }>(CacheStore.readCache(key));
+  return snapshot?.key === key ? snapshot.data : null;
+}
+
+function writeSnapshot<T>(key: string, data: T): void {
+  CacheStore.writeCache(key, JSON.stringify({ key, data }));
+}
+
 export async function loadHomeFeed(force = false): Promise<void> {
   const srv = activeServer();
   const request = ++homeRequest;
@@ -177,7 +192,7 @@ export async function loadHomeFeed(force = false): Promise<void> {
 
   const sid = nextSession();
   const begin = Date.now();
-  const cacheKey = `home_${srv.id}`;
+  const cacheKey = snapshotKey(srv, "home");
   let hasCache = false;
 
   const mem = homeCache.get(cacheKey);
@@ -189,7 +204,7 @@ export async function loadHomeFeed(force = false): Promise<void> {
       return;
     }
   } else {
-    const disk = parseJsonSafe<HomeSnapshot>(CacheStore.readCache(cacheKey));
+    const disk = readSnapshot<HomeSnapshot>(cacheKey);
     if (disk) {
       record("cache.disk", sid);
       applyHomeSnapshot(disk);
@@ -241,7 +256,7 @@ export async function loadHomeFeed(force = false): Promise<void> {
       applyHomeSnapshot(snap);
       homeCache.set(cacheKey, snap);
       record("library.refresh", sid, { ms: Date.now() - begin });
-      CacheStore.writeCache(cacheKey, JSON.stringify(snap));
+      writeSnapshot(cacheKey, snap);
     });
   } catch (err) {
     if (!current()) return;
@@ -268,7 +283,7 @@ export async function loadLibraryFeed(parentId?: string, force = false): Promise
 
   const sid = nextSession();
   const begin = Date.now();
-  const cacheKey = `lib_${srv.id}_${resolvedParent}_${librarySortBy()}_${libraryUnwatchedOnly()}`;
+  const cacheKey = snapshotKey(srv, "library", resolvedParent, librarySortBy(), String(libraryUnwatchedOnly()));
   let hasCache = false;
 
   const mem = libraryCache.get(cacheKey);
@@ -281,7 +296,7 @@ export async function loadLibraryFeed(parentId?: string, force = false): Promise
       return;
     }
   } else {
-    const disk = parseJsonSafe<LibrarySnapshot>(CacheStore.readCache(cacheKey));
+    const disk = readSnapshot<LibrarySnapshot>(cacheKey);
     if (disk) {
       record("cache.disk", sid);
       libraryItems.set(disk.items);
@@ -308,7 +323,7 @@ export async function loadLibraryFeed(parentId?: string, force = false): Promise
       libraryTotalCount.set(res.totalCount);
       libraryCache.set(cacheKey, res);
       record("library.refresh", sid, { ms: Date.now() - begin });
-      CacheStore.writeCache(cacheKey, JSON.stringify(res));
+      writeSnapshot(cacheKey, res);
     });
   } catch (err) {
     if (!current()) return;
@@ -328,7 +343,7 @@ export async function loadFavoritesFeed(force = false): Promise<void> {
 
   const sid = nextSession();
   const begin = Date.now();
-  const cacheKey = `fav_${srv.id}`;
+  const cacheKey = snapshotKey(srv, "favorites");
   let hasCache = false;
 
   const mem = favoritesCache.get(cacheKey);
@@ -340,7 +355,7 @@ export async function loadFavoritesFeed(force = false): Promise<void> {
       return;
     }
   } else {
-    const disk = parseJsonSafe<EmbyMediaItem[]>(CacheStore.readCache(cacheKey));
+    const disk = readSnapshot<EmbyMediaItem[]>(cacheKey);
     if (disk) {
       record("cache.disk", sid);
       favoriteItems.set(disk);
@@ -355,7 +370,7 @@ export async function loadFavoritesFeed(force = false): Promise<void> {
     favoriteItems.set(res.items);
     favoritesCache.set(cacheKey, res.items);
     record("library.refresh", sid, { ms: Date.now() - begin });
-    CacheStore.writeCache(cacheKey, JSON.stringify(res.items));
+    writeSnapshot(cacheKey, res.items);
   } catch (err) {
     if (!current()) return;
     record("library.failed", sid, { ms: Date.now() - begin });
