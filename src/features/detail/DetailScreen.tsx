@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { similarCards } from "../media/catalog";
 import { mediaLayout } from "../../theme/media";
 import { Image, Scroll, Text, View, signal } from "nsh";
@@ -25,11 +26,9 @@ import { activeServer } from "../../lib/emby/store";
 import {
   getTrackerAdapter,
   TRACKER_ORDER,
-  TRACKER_STATUS_LABELS,
-  TRACKER_STATUS_OPTIONS,
+  TRACKER_STATUSES,
   type TrackerId,
   type TrackerSearchCandidate,
-  type TrackerWatchStatus,
 } from "../../lib/trackers/index";
 import {
   bindTrackerRemoteId,
@@ -802,11 +801,11 @@ export function DetailScreen(props: DetailScreenProps) {
 
                         const summaryText = entry
                           ? [
-                              TRACKER_STATUS_LABELS[entry.status],
+                              t(`tracker.${entry.status}`),
                               entry.totalEpisodes
-                                ? `${entry.progress}/${entry.totalEpisodes} 集`
+                                ? t("tracker.progress", { count: entry.progress, total: entry.totalEpisodes })
                                 : entry.progress > 0
-                                  ? `第 ${entry.progress} 集`
+                                  ? t("tracker.episode", { count: entry.progress })
                                   : "",
                               entry.score > 0 ? `★ ${entry.score}` : "",
                             ]
@@ -815,8 +814,8 @@ export function DetailScreen(props: DetailScreenProps) {
                           : boundId
                             ? `#${boundId}`
                             : connected
-                              ? "待匹配"
-                              : "未授权";
+                              ? t("tracker.unmatched")
+                              : t("tracker.unauthorized");
 
                         return (
                           <View style={{ gap: 6 }}>
@@ -859,15 +858,15 @@ export function DetailScreen(props: DetailScreenProps) {
                                       {item.Name} · {adapter.displayName} #{boundId}
                                     </Text>
                                     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                                      {TRACKER_STATUS_OPTIONS.map((opt) => (
+                                      {TRACKER_STATUSES.map((status) => (
                                         <Button
-                                          label={opt.label}
+                                          label={t(`tracker.${status}`)}
                                           size="sm"
-                                          variant={entry?.status === opt.value ? "default" : "outline"}
+                                          variant={entry?.status === status ? "default" : "outline"}
                                           onPress={() => {
                                             edit.set(null);
                                             void editor?.submit({
-                                              status: opt.value as TrackerWatchStatus,
+                                              status,
                                             });
                                           }}
                                         />

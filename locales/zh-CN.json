@@ -115,5 +115,16 @@
     "mpv": "播放器",
     "progress": "进度",
     "session": "%{kind}会话  ·  %{time}"
+  },
+  "tracker": {
+    "planning": "想看",
+    "watching": "在看",
+    "completed": "看过",
+    "paused": "搁置",
+    "dropped": "抛弃",
+    "progress": "%{count}/%{total} 集",
+    "episode": "第 %{count} 集",
+    "unmatched": "待匹配",
+    "unauthorized": "未授权"
   }
 }

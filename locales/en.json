@@ -115,5 +115,16 @@
     "mpv": "Player",
     "progress": "Progress",
     "session": "%{kind} session  ·  %{time}"
+  },
+  "tracker": {
+    "planning": "Plan to watch",
+    "watching": "Watching",
+    "completed": "Completed",
+    "paused": "On hold",
+    "dropped": "Dropped",
+    "progress": "Episodes watched %{count}/%{total}",
+    "episode": "Episode %{count}",
+    "unmatched": "Not matched",
+    "unauthorized": "Not connected"
   }
 }

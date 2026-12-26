@@ -3,28 +3,8 @@ import type { EmbyMediaItem } from "../emby/media";
 
 export type TrackerId = "anilist" | "bangumi" | "mal";
 
-export type TrackerWatchStatus =
-  | "planning"
-  | "watching"
-  | "completed"
-  | "paused"
-  | "dropped";
-
-export const TRACKER_STATUS_OPTIONS: Array<{ value: TrackerWatchStatus; label: string }> = [
-  { value: "planning", label: "想看" },
-  { value: "watching", label: "在看" },
-  { value: "completed", label: "看过" },
-  { value: "paused", label: "搁置" },
-  { value: "dropped", label: "抛弃" },
-];
-
-export const TRACKER_STATUS_LABELS: Record<TrackerWatchStatus, string> = {
-  planning: "想看",
-  watching: "在看",
-  completed: "看过",
-  paused: "搁置",
-  dropped: "抛弃",
-};
+export const TRACKER_STATUSES = ["planning", "watching", "completed", "paused", "dropped"] as const;
+export type TrackerWatchStatus = typeof TRACKER_STATUSES[number];
 
 export interface TrackerTokenBundle {
   accessToken: string;
