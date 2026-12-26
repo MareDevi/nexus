@@ -87,5 +87,16 @@
     "filterHint": "尝试切换媒体库或关闭「仅看未播」筛选。",
     "left": "向左滚动%{title}",
     "right": "向右滚动%{title}"
+  },
+  "diagnostics": {
+    "all": "全部模块",
+    "app": "应用",
+    "auth": "连接",
+    "library": "媒体库",
+    "cache": "缓存",
+    "playback": "播放",
+    "mpv": "播放器",
+    "progress": "进度",
+    "session": "%{kind}会话  ·  %{time}"
   }
 }

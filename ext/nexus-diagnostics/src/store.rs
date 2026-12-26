@@ -80,9 +80,9 @@ fn insert(db: &Connection, r: &Record) -> Result<()> {
     let sid = format!("{}-{}", r.run, e.sid);
     let (module, level, _) = definition(&e.code).ok_or(rusqlite::Error::InvalidQuery)?;
     let kind = if e.sid == 0 {
-        "应用"
-    } else if matches!(module, "进度" | "播放器" | "播放") {
-        "播放"
+        "app"
+    } else if matches!(module, "progress" | "mpv" | "playback") {
+        "playback"
     } else {
         module
     };
@@ -234,17 +234,34 @@ impl Storage {
     }
 }
 
+const LEGACY_MODULES: &[(&str, &str)] = &[
+    ("app", "应用"),
+    ("auth", "连接"),
+    ("library", "媒体库"),
+    ("cache", "缓存"),
+    ("playback", "播放"),
+    ("mpv", "播放器"),
+    ("progress", "进度"),
+];
+
 fn read(db: &Connection, f: &Filter) -> Result<Value> {
+    let legacy = LEGACY_MODULES.iter()
+        .find(|(key, _)| *key == f.module)
+        .map(|(_, label)| *label);
     if f.sessions {
         let mut s = db.prepare_cached(
             "SELECT sid,kind,started,last,rowid FROM sessions
-          WHERE last>=?1 AND (?2='' OR kind=?2) AND (?3=0 OR rowid<?3)
+          WHERE last>=?1 AND (?2='' OR kind IN (?2,?5)) AND (?3=0 OR rowid<?3)
           AND (?4='' OR sid=?4) ORDER BY rowid DESC LIMIT 101",
         )?;
         let items = s
-            .query_map(params![f.since, f.module, f.before, f.sid], |r| {
+            .query_map(params![f.since, f.module, f.before, f.sid, legacy], |r| {
+                let kind: String = r.get(1)?;
+                let kind = LEGACY_MODULES.iter()
+                    .find(|(_, label)| *label == kind)
+                    .map_or(kind.as_str(), |(code, _)| *code);
                 Ok(json!({
-                    "sid":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,
+                    "sid":r.get::<_,String>(0)?,"kind":kind,
                     "at":r.get::<_,i64>(2)?,"last":r.get::<_,i64>(3)?,"id":r.get::<_,i64>(4)?
                 }))
             })?
@@ -257,12 +274,12 @@ fn read(db: &Connection, f: &Filter) -> Result<Value> {
     let limit: i64 = if f.export { 1001 } else { 101 };
     let mut s = db.prepare_cached(
         "SELECT id,sid,at,module,level,summary,data,elapsed,seq FROM events
-      WHERE (?1='' OR sid=?1) AND (?2='' OR module=?2)
+      WHERE (?1='' OR sid=?1) AND (?2='' OR module IN (?2,?8))
        AND (?3='' OR level=?3 OR (?3='issues' AND level IN ('warn','error','recovered')))
        AND (?4='' OR instr(lower(summary||' '||sid||' '||code),lower(?4))>0)
        AND (?5=0 OR id<?5) AND at>=?6 ORDER BY id DESC LIMIT ?7",
     )?;
-    let mut rows=s.query_map(params![f.sid,f.module,f.level,f.search,f.before,f.since,limit],|r|{
+    let mut rows=s.query_map(params![f.sid,f.module,f.level,f.search,f.before,f.since,limit,legacy],|r|{
         let raw:String=r.get(6)?;
         let event:Event=serde_json::from_str(&raw).map_err(|_|rusqlite::Error::InvalidQuery)?;
         let (module,level,_)=definition(&event.code).ok_or(rusqlite::Error::InvalidQuery)?;

@@ -87,5 +87,16 @@
     "filterHint": "Try another library or turn off Unplayed only.",
     "left": "Scroll %{title} left",
     "right": "Scroll %{title} right"
+  },
+  "diagnostics": {
+    "all": "All modules",
+    "app": "App",
+    "auth": "Connection",
+    "library": "Library",
+    "cache": "Cache",
+    "playback": "Playback",
+    "mpv": "Player",
+    "progress": "Progress",
+    "session": "%{kind} session  ·  %{time}"
   }
 }

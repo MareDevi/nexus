@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { appInfo, cleanup, Clipboard, computed, Scroll, signal, Text, View } from "nsh";
 import { FileDialog } from "nsh/desktop";
 import { writeFile } from "fs/promises";
@@ -33,7 +34,11 @@ interface HostLine {
 }
 
 const tabs = ["按会话", "全部事件", "运行日志"];
-const modules = ["全部模块", "应用", "连接", "媒体库", "缓存", "播放", "播放器", "进度"];
+const moduleCodes = ["", "app", "auth", "library", "cache", "playback", "mpv", "progress"] as const;
+function moduleLabel(code: string) {
+  const known = moduleCodes.find(value => value === code);
+  return known ? t(`diagnostics.${known}`) : t("diagnostics.all");
+}
 const levels = ["全部级别", "异常与恢复", "错误", "警告", "信息", "调试"];
 const levelKeys = ["", "issues", "error", "warn", "info", "debug"];
 const ranges = ["近 7 天", "近 24 小时", "近 1 小时"];
@@ -83,7 +88,7 @@ function Detail(props: { row: Entry; open: () => void; stream: boolean }) {
       <Text class="text-foreground font-semibold" style={{ fontSize: 18 }}>{row().label}</Text>
       {explanation(row()) ? <Text class={muted} style={{ fontSize: 13 }}>{explanation(row())}</Text> : null}
       {[
-        ["来源", row().module],
+        ["来源", moduleLabel(row().module)],
         ["运行时间", "+" + row().elapsed + " ms"],
         ["响应", e().http == null ? "" : "HTTP " + e().http],
         ["请求序号", e().request == null ? "" : "#" + e().request],
@@ -180,7 +185,7 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
         }
         sessions.set(list.rows.slice(0, 100));
         if (!sessions().some((s) => s.sid === session())) {
-          session.set((!sessionCursor && sessions().find((s) => s.kind === "播放")?.sid) || sessions()[0]?.sid || "");
+          session.set((!sessionCursor && sessions().find((s) => s.kind === "playback")?.sid) || sessions()[0]?.sid || "");
         }
         if (!session()) return;
       }
@@ -188,7 +193,7 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
         sid: tab() === 0 ? session() : "",
         level: tab() === 0 ? (issues() ? "issues" : "") : levelKeys[level()],
         search: tab() === 1 ? search().trim() : "",
-        module: tab() === 1 && source() ? modules[source()] : "",
+        module: tab() === 1 && source() ? moduleCodes[source()] : "",
         since: tab() === 1 && range() ? Date.now() - (range() === 1 ? 24 : 1) * 3600000 : 0,
         before: older ? entries().at(-1)?.id : 0,
         revision: older || range() ? "" : revision,
@@ -367,7 +372,7 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
               <View style={{ width: 262 }}>
                 {active() ? (
                   <Select accessibilityLabel="选择会话" value={session()}
-                    items={sessions().map((s) => ({ value: s.sid, title: s.kind + "会话  ·  " + clock(s.at, true) }))}
+                    items={sessions().map((s) => ({ value: s.sid, title: t("diagnostics.session", { kind: moduleLabel(s.kind), time: clock(s.at, true) }) }))}
                     onValueChange={(e) => { if (e.value) { session.set(e.value); reset(); } }} />
                 ) : <Text class={muted}>暂无会话</Text>}
               </View>
@@ -396,8 +401,8 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
               {tab() === 1 ? (
                 <View style={horizontal}>
                   <View style={{ width: 120 }}>
-                    <Select accessibilityLabel={modules[0]} value={String(source())}
-                      items={modules.map((title, i) => ({ title, value: String(i) }))}
+                    <Select accessibilityLabel={moduleLabel("")} value={String(source())}
+                      items={moduleCodes.map((code, i) => ({ title: moduleLabel(code), value: String(i) }))}
                       onValueChange={(e) => { source.set(Number(e.value)); reset(); }} />
                   </View>
                   <View style={{ width: 120 }}>
@@ -451,7 +456,7 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
                       <Text style={{ width: 20, fontSize: 15, color: r.level === "error" ? "#ef4444" : r.level === "warn" ? "#d99b16" : r.level === "recovered" ? "#10b981" : "#92929e" }}>
                         {r.level === "error" ? "⊗" : r.level === "warn" ? "△" : r.level === "recovered" ? "✓" : "●"}
                       </Text>
-                      <Text class={muted} style={{ fontSize: 12, width: 45 }}>{r.module}</Text>
+                      <Text class={muted} style={{ fontSize: 12 }}>{moduleLabel(r.module)}</Text>
                       <Text class="text-foreground" style={{ flex: 1, fontSize: 14 }}>{r.label}</Text>
                       {!narrow() && tab() === 1 ? <Text class={muted} style={{ fontSize: 11 }}>{r.sid}</Text> : null}
                     </View>
