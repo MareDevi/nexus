@@ -83,6 +83,22 @@ function resetPages(): void {
 let detailRequest = 0;
 let searchRequest = 0;
 
+export interface FavoriteToggleResult {
+  status: "confirmed" | "failed" | "stale" | "noop";
+  itemId?: string;
+  favorite?: boolean;
+}
+
+interface FavoriteQueueEntry {
+  confirmed: boolean;
+  desired: boolean;
+  inFlight: boolean;
+  revision: number;
+  waiters: Array<{ revision: number; resolve: (result: FavoriteToggleResult) => void }>;
+}
+
+const favoriteQueues = new Map<string, FavoriteQueueEntry>();
+
 export const browsePosition = {
   home: 0,
   library: 0,
@@ -94,6 +110,10 @@ export const browsePosition = {
 export function resetMediaCaches(): void {
   browsePosition.home = browsePosition.library = browsePosition.favorites = browsePosition.hero = 0;
   browsePosition.shelves.clear();
+  for (const entry of favoriteQueues.values()) {
+    for (const waiter of entry.waiters) waiter.resolve({ status: "stale" });
+  }
+  favoriteQueues.clear();
   homeRequest++;
   resetPages();
   detailRequest++;
@@ -451,41 +471,128 @@ export function runGlobalSearch(query: string): void {
   }, 180);
 }
 
-/** Optimistic favorite toggle (Vibe Design Tips 017) with rollback on error. */
-export async function toggleDetailFavorite(): Promise<void> {
+/** Optimistic favorite toggle with per-item serialization and latest-intent coalescing. */
+export async function toggleDetailFavorite(): Promise<FavoriteToggleResult> {
   const srv = activeServer();
   const catalog = currentCatalog();
   const current = detailItem();
-  if (!srv || !catalog?.setFavorite || !current) return;
+  if (!srv || !catalog?.setFavorite || !current) return { status: "noop" };
 
-  const request = detailRequest;
+  const itemId = current.Id;
+  const queueKey = JSON.stringify([srv.id, srv.userId, itemId]);
   const prevFav = Boolean(current.UserData?.IsFavorite);
   const nextFav = !prevFav;
-  const updated = {
+
+  const updated: EmbyMediaItem = {
     ...current,
     UserData: { ...(current.UserData ?? {}), IsFavorite: nextFav },
   };
   detailItem.set(updated);
 
-  try {
-    await catalog.setFavorite(current.Id, nextFav);
-    invalidateLists(srv);
-    if (request !== detailRequest || activeServer() !== srv) return;
-    const cacheKey = JSON.stringify([srv.id, srv.userId, current.Id]);
-    const existing = detailCache.get(cacheKey);
-    if (existing) {
-      detailCache.set(cacheKey, { ...existing.data, item: updated });
-    }
-    if (!nextFav) favoriteItems.set(favoriteItems().filter(item => item.Id !== current.Id));
-    toast(nextFav ? t("library.favoriteAdded") : t("library.favoriteRemoved"));
-  } catch (err) {
-    if (detailItem() !== updated || activeServer() !== srv) return;
-    detailItem.set({
-      ...current,
-      UserData: { ...(current.UserData ?? {}), IsFavorite: prevFav },
-    });
-    toast(err instanceof Error ? err.message : t("library.favoriteFailed"));
+  let entry = favoriteQueues.get(queueKey);
+  if (!entry) {
+    entry = {
+      confirmed: prevFav,
+      desired: nextFav,
+      inFlight: false,
+      revision: 0,
+      waiters: [],
+    };
+    favoriteQueues.set(queueKey, entry);
+  } else {
+    entry.desired = nextFav;
   }
+
+  const myRevision = ++entry.revision;
+  const resultPromise = new Promise<FavoriteToggleResult>((resolve) => {
+    entry!.waiters.push({ revision: myRevision, resolve });
+  });
+
+  if (entry.inFlight) {
+    return resultPromise;
+  }
+
+  entry.inFlight = true;
+  const setFavorite = catalog.setFavorite;
+
+  const flushWaiters = (status: "confirmed" | "failed", favorite: boolean) => {
+    const waiters = entry!.waiters.splice(0);
+    for (const waiter of waiters) {
+      const waiterStatus =
+        status === "confirmed" && waiter.revision !== entry!.revision ? "stale" : status;
+      waiter.resolve({ status: waiterStatus, itemId, favorite });
+    }
+  };
+
+  void (async () => {
+    try {
+      while (favoriteQueues.get(queueKey) === entry && entry.desired !== entry.confirmed) {
+        const target = entry.desired;
+        const attemptRevision = entry.revision;
+        try {
+          await setFavorite(itemId, target);
+          if (favoriteQueues.get(queueKey) !== entry || activeServer() !== srv) {
+            flushWaiters("failed", entry.confirmed);
+            return;
+          }
+          entry.confirmed = target;
+          invalidateLists(srv);
+
+          const cacheKey = JSON.stringify([srv.id, srv.userId, itemId]);
+          const existing = detailCache.get(cacheKey);
+          const liveDetail = detailItem();
+          if (existing) {
+            detailCache.set(cacheKey, {
+              ...existing.data,
+              item: {
+                ...existing.data.item,
+                UserData: { ...(existing.data.item.UserData ?? {}), IsFavorite: target },
+              },
+            });
+          }
+          if (!target) {
+            favoriteItems.set(favoriteItems().filter((item) => item.Id !== itemId));
+          }
+          if (entry.desired === entry.confirmed) {
+            if (liveDetail?.Id === itemId) {
+              toast(target ? t("library.favoriteAdded") : t("library.favoriteRemoved"));
+            }
+            flushWaiters("confirmed", target);
+          }
+        } catch (err) {
+          if (favoriteQueues.get(queueKey) !== entry || activeServer() !== srv) {
+            flushWaiters("failed", entry.confirmed);
+            return;
+          }
+          if (entry.revision !== attemptRevision) {
+            // User issued a newer intent while this attempt was in flight; continue loop.
+            continue;
+          }
+          entry.desired = entry.confirmed;
+          const liveDetail = detailItem();
+          if (liveDetail?.Id === itemId) {
+            detailItem.set({
+              ...liveDetail,
+              UserData: { ...(liveDetail.UserData ?? {}), IsFavorite: entry.confirmed },
+            });
+            toast(err instanceof Error ? err.message : t("library.favoriteFailed"));
+          }
+          flushWaiters("failed", entry.confirmed);
+          return;
+        }
+      }
+      if (entry.waiters.length > 0) {
+        flushWaiters("confirmed", entry.confirmed);
+      }
+    } finally {
+      entry.inFlight = false;
+      if (favoriteQueues.get(queueKey) === entry && entry.waiters.length === 0) {
+        favoriteQueues.delete(queueKey);
+      }
+    }
+  })();
+
+  return resultPromise;
 }
 
 /** Optimistic played toggle (Vibe Design Tips 017) with rollback on error. */
