@@ -4,6 +4,7 @@
 #![allow(non_camel_case_types, dead_code)]
 
 use std::ffi::{CStr, CString, c_char, c_double, c_int, c_ulong, c_void};
+#[cfg(any(target_os = "linux", windows))]
 use std::ptr;
 
 pub enum mpv_handle {}
@@ -119,7 +120,8 @@ pub struct mpv_opengl_fbo {
     pub internal_format: c_int,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
+#[cfg_attr(windows, link(name = "libmpv-2", kind = "raw-dylib"))]
 unsafe extern "C" {
     pub fn mpv_client_api_version() -> c_ulong;
     pub fn mpv_error_string(error: c_int) -> *const c_char;
@@ -184,7 +186,10 @@ unsafe extern "C" {
         params: *mut mpv_render_param,
     ) -> c_int;
     pub fn mpv_render_context_free(ctx: *mut mpv_render_context);
+}
 
+#[cfg(target_os = "linux")]
+unsafe extern "C" {
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn setlocale(category: c_int, locale: *const c_char) -> *const c_char;
@@ -219,21 +224,21 @@ pub fn format_api_version(raw: u64) -> String {
     format!("{major}.{minor}")
 }
 
-/// Returns the linked `libmpv` client API version string on Linux.
-#[cfg(target_os = "linux")]
+/// Returns the linked `libmpv` client API version string.
+#[cfg(any(target_os = "linux", windows))]
 pub fn client_api_version_string() -> String {
     // SAFETY: `mpv_client_api_version` is a pure function with no preconditions.
     let raw = unsafe { mpv_client_api_version() } as u64;
     format_api_version(raw)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn client_api_version_string() -> String {
     "unsupported".to_owned()
 }
 
 /// Converts a libmpv error code into a human-readable string.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub fn error_message(code: c_int) -> String {
     // SAFETY: `mpv_error_string` always returns a valid static C string.
     unsafe {
@@ -247,7 +252,7 @@ pub fn error_message(code: c_int) -> String {
 }
 
 /// Safe helper for `mpv_set_option_string`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub unsafe fn set_option_str(handle: *mut mpv_handle, name: &str, value: &str) -> Result<(), String> {
     let c_name = CString::new(name).map_err(|_| format!("invalid option name: {name}"))?;
     let c_val = CString::new(value).map_err(|_| format!("invalid option value for {name}"))?;
@@ -260,7 +265,7 @@ pub unsafe fn set_option_str(handle: *mut mpv_handle, name: &str, value: &str) -
 }
 
 /// Safe helper for `mpv_load_config_file`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub unsafe fn load_config_file(handle: *mut mpv_handle, path: &std::path::Path) -> Result<(), String> {
     let raw = path.to_string_lossy();
     let c_path = CString::new(raw.as_ref()).map_err(|_| format!("invalid config path: {raw}"))?;
@@ -323,7 +328,7 @@ pub const BUILTIN_QUALITY_BASELINE: &[(&str, &str)] = &[
 ];
 
 /// Applies Nexus's built-in high-quality scaling and debanding baseline before `mpv_initialize()`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub unsafe fn apply_builtin_quality_baseline(handle: *mut mpv_handle) {
     for &(name, value) in BUILTIN_QUALITY_BASELINE {
         let _ = unsafe { set_option_str(handle, name, value) };
@@ -380,6 +385,16 @@ pub fn materialize_embedded_shaders_to(target_dir: &std::path::Path) -> Result<s
     Ok(target_dir.to_path_buf())
 }
 
+#[cfg(windows)]
+fn default_materialized_shaders_dir() -> std::path::PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(std::env::temp_dir)
+        .join("nexus/shaders/builtin")
+}
+
+#[cfg(not(windows))]
 fn default_materialized_shaders_dir() -> std::path::PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
         && !xdg.trim().is_empty()
@@ -446,7 +461,7 @@ pub fn resolve_builtin_shader_paths(
 
 /// Atomically replaces `glsl-shaders` on a live `mpv_handle` using `MPV_FORMAT_NODE_ARRAY`.
 /// Atomic and immune to `:` characters inside filesystem paths.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub unsafe fn apply_builtin_shaders(
     handle: *mut mpv_handle,
     shaders_dir: &std::path::Path,
@@ -505,7 +520,7 @@ pub unsafe fn apply_builtin_shaders(
 /// Sets `http-header-fields` as a libmpv string array (`MPV_FORMAT_NODE_ARRAY`) so
 /// header values containing commas (such as `Authorization: MediaBrowser Client=..., Token=...`)
 /// are preserved intact instead of split by mpv's string-list parser.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub unsafe fn set_http_header_fields(
     handle: *mut mpv_handle,
     headers: &[(String, String)],
@@ -561,7 +576,7 @@ pub unsafe fn set_http_header_fields(
 }
 
 /// Safe helper for `mpv_set_property_string`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub unsafe fn set_property_str(handle: *mut mpv_handle, name: &str, value: &str) -> Result<(), String> {
     let c_name = CString::new(name).map_err(|_| format!("invalid property name: {name}"))?;
     let c_val = CString::new(value).map_err(|_| format!("invalid property value for {name}"))?;
@@ -574,7 +589,7 @@ pub unsafe fn set_property_str(handle: *mut mpv_handle, name: &str, value: &str)
 }
 
 /// Safe helper for `mpv_get_property_string`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub unsafe fn get_property_str(handle: *mut mpv_handle, name: &str) -> Option<String> {
     let c_name = CString::new(name).ok()?;
     let raw = unsafe { mpv_get_property_string(handle, c_name.as_ptr()) };
@@ -587,7 +602,7 @@ pub unsafe fn get_property_str(handle: *mut mpv_handle, name: &str) -> Option<St
 }
 
 /// Safe helper for `mpv_command` with string arguments.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub unsafe fn run_command(handle: *mut mpv_handle, args: &[&str]) -> Result<(), String> {
     let mut c_strings = Vec::with_capacity(args.len());
     for arg in args {
@@ -608,7 +623,7 @@ pub unsafe fn run_command(handle: *mut mpv_handle, args: &[&str]) -> Result<(), 
 }
 
 /// Safe helper for `mpv_request_log_messages`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub unsafe fn request_log_messages(handle: *mut mpv_handle, min_level: &str) {
     if let Ok(c_lvl) = CString::new(min_level) {
         unsafe {
@@ -618,7 +633,7 @@ pub unsafe fn request_log_messages(handle: *mut mpv_handle, min_level: &str) {
 }
 
 /// Safe helper for `mpv_observe_property`.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub unsafe fn observe_property(handle: *mut mpv_handle, id: u64, name: &str, format: c_int) {
     if let Ok(c_name) = CString::new(name) {
         unsafe {
@@ -747,7 +762,7 @@ mod tests {
         assert_eq!(format_api_version((2 << 16) | 3), "2.3");
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn libmpv_preserves_commas_in_jellyfin_authorization_header() {
         unsafe {
@@ -808,14 +823,14 @@ mod tests {
         assert_eq!(paths.input_conf, std::path::PathBuf::from("/home/u/.config/mpv/input.conf"));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn linked_libmpv_reports_valid_api_version() {
         let ver = client_api_version_string();
         assert!(ver.starts_with("2."), "unexpected libmpv version: {ver}");
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn libmpv_loads_input_conf_and_executes_keypress_while_keeping_vo_libmpv() {
         use std::fs;
@@ -831,6 +846,7 @@ mod tests {
         )
         .unwrap();
 
+        #[cfg(target_os = "linux")]
         ensure_c_numeric_locale();
         let handle = unsafe { mpv_create() };
         assert!(!handle.is_null());
@@ -920,10 +936,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn libmpv_applies_builtin_quality_baseline_and_hot_switches_shaders() {
         let dir = resolve_builtin_shaders_dir().expect("assets/shaders should resolve");
+        #[cfg(target_os = "linux")]
         ensure_c_numeric_locale();
         let handle = unsafe { mpv_create() };
         assert!(!handle.is_null());

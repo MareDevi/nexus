@@ -28,7 +28,7 @@ pub struct MpvInfo;
 
 #[module]
 impl MpvInfo {
-    /// Returns the linked libmpv client API version (e.g. `"2.6"`), or `"unsupported"` off Linux.
+    /// Returns the linked libmpv client API version, or "unsupported" if unavailable.
     pub fn api_version() -> String {
         mpv_ffi::client_api_version_string()
     }
