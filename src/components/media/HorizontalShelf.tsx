@@ -6,6 +6,8 @@ import { Button } from "nsh-shadcn";
 
 export interface HorizontalShelfProps {
   title: string;
+  initialX?: number;
+  onOffset?: (x: number) => void;
   action?: JSX.Element;
   cardWidth?: number;
   children: JSX.Element;
@@ -13,7 +15,7 @@ export interface HorizontalShelfProps {
 
 export function HorizontalShelf(props: HorizontalShelfProps) {
   let scrollRef: ScrollRef | null = null;
-  let currentX = 0;
+  let currentX = props.initialX ?? 0;
   let viewport = 0;
   const cardWidth = props.cardWidth ?? mediaLayout.poster.portrait;
   const step = () => visibleCards(viewport, cardWidth) * (cardWidth + mediaLayout.gap);
@@ -68,6 +70,8 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
           scrollRef = r;
         }}
         horizontal
+        contentOffset={{ x: currentX }}
+        onScroll={e => props.onOffset?.(e.offset.x)}
         scrollbar={false}
         smoothWheel
         fadingEdgeLength={{ end: mediaLayout.fade }}

@@ -82,7 +82,17 @@ function resetPages(): void {
 let detailRequest = 0;
 let searchRequest = 0;
 
+export const browsePosition = {
+  home: 0,
+  library: 0,
+  favorites: 0,
+  hero: 0,
+  shelves: new Map<string, number>(),
+};
+
 export function resetMediaCaches(): void {
+  browsePosition.home = browsePosition.library = browsePosition.favorites = browsePosition.hero = 0;
+  browsePosition.shelves.clear();
   homeRequest++;
   resetPages();
   detailRequest++;

@@ -7,6 +7,7 @@ import { PosterTile } from "../../components/media/PosterTile";
 import type { LibrarySortKey } from "../../sources/catalog";
 import { collections, favoriteCards, libraryCards } from "../media/catalog";
 import {
+  browsePosition,
   librarySortBy,
   libraryTotalCount,
   libraryUnwatchedOnly,
@@ -44,7 +45,13 @@ export function LibraryScreen(props: LibraryScreenProps) {
   } as const;
 
   return (
-    <Scroll style={{ flex: 1 }} contentStyle={{ width: "100%" }} smoothWheel>
+    <Scroll
+      style={{ flex: 1 }}
+      contentStyle={{ width: "100%" }}
+      smoothWheel
+      contentOffset={{ y: browsePosition[props.mode] }}
+      onScroll={e => { browsePosition[props.mode] = e.offset.y; }}
+    >
       <View
         class="py-6 bg-background"
         onLayout={e => containerWidth.set(e.bounds.size.width)}

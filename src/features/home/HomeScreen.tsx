@@ -7,7 +7,7 @@ import { HorizontalShelf } from "../../components/media/HorizontalShelf";
 import { PosterTile } from "../../components/media/PosterTile";
 import type { MediaCard } from "../../sources/catalog";
 import { collections, shelves, latestCards, resumeCards, nextUpCards } from "../media/catalog";
-import { showHomeSkeleton } from "../media/store";
+import { browsePosition, showHomeSkeleton } from "../media/store";
 import { formatPlaybackClock } from "../player/store";
 
 function runtimeLabel(seconds?: number): string {
@@ -26,7 +26,18 @@ export interface HomeScreenProps {
 }
 
 export function HomeScreen(props: HomeScreenProps) {
-  const heroIndex = signal(0);
+  const heroIndex = signal(browsePosition.hero);
+  function selectHero(index: number) {
+    browsePosition.hero = index;
+    heroIndex.set(index);
+  }
+
+  function shelfPosition(key: string) {
+    return {
+      initialX: browsePosition.shelves.get(key),
+      onOffset: (x: number) => browsePosition.shelves.set(key, x),
+    };
+  }
   const heroMotion = contentMotion(heroIndex);
 
   const heroHeight = () => Math.max(580, Math.round(windowSize().height * 0.62));
@@ -51,7 +62,13 @@ export function HomeScreen(props: HomeScreenProps) {
   };
 
   return (
-    <Scroll style={{ flex: 1 }} contentStyle={{ width: "100%" }} smoothWheel>
+    <Scroll
+      style={{ flex: 1 }}
+      contentStyle={{ width: "100%" }}
+      smoothWheel
+      contentOffset={{ y: browsePosition.home }}
+      onScroll={e => { browsePosition.home = e.offset.y; }}
+    >
       <View class="bg-background" style={{ width: "100%", paddingBottom: 64 }}>
         {showHomeSkeleton() ? (
           <View style={{ width: "100%", gap: 28 }}>
@@ -185,7 +202,7 @@ export function HomeScreen(props: HomeScreenProps) {
                             size="icon-sm"
                             accessibilityLabel={t("library.prev")}
                             onPress={() =>
-                              heroIndex.set((heroIndex() - 1 + list.length) % list.length)
+                              selectHero((heroIndex() - 1 + list.length) % list.length)
                             }
                           />
                           <Text class="text-foreground/75" style={{ fontSize: 12 }}>
@@ -197,7 +214,7 @@ export function HomeScreen(props: HomeScreenProps) {
                             variant="ghost"
                             size="icon-sm"
                             accessibilityLabel={t("library.next")}
-                            onPress={() => heroIndex.set((heroIndex() + 1) % list.length)}
+                            onPress={() => selectHero((heroIndex() + 1) % list.length)}
                           />
                         </View>
                       ) : null}
@@ -217,7 +234,7 @@ export function HomeScreen(props: HomeScreenProps) {
             )}
 
             {resumeCards().length > 0 ? (
-              <HorizontalShelf title={t("library.resume")} cardWidth={mediaLayout.poster.landscape}>
+              <HorizontalShelf {...shelfPosition("resume")} title={t("library.resume")} cardWidth={mediaLayout.poster.landscape}>
                 {resumeCards().map((item) => (
                   <PosterTile
                     item={item}
@@ -229,7 +246,7 @@ export function HomeScreen(props: HomeScreenProps) {
             ) : null}
 
             {nextUpCards().length > 0 ? (
-              <HorizontalShelf title={t("library.nextUp")} cardWidth={mediaLayout.poster.landscape}>
+              <HorizontalShelf {...shelfPosition("nextUp")} title={t("library.nextUp")} cardWidth={mediaLayout.poster.landscape}>
                 {nextUpCards().map((item) => (
                   <PosterTile
                     item={item}
@@ -241,7 +258,7 @@ export function HomeScreen(props: HomeScreenProps) {
             ) : null}
 
             {collections().length > 0 ? (
-              <HorizontalShelf title={t("library.mine")} cardWidth={mediaLayout.poster.library}>
+              <HorizontalShelf {...shelfPosition("mine")} title={t("library.mine")} cardWidth={mediaLayout.poster.library}>
                 {collections().map((view) => {
                   const coverUrl = view.cover;
                   return (
@@ -291,6 +308,7 @@ export function HomeScreen(props: HomeScreenProps) {
             {shelves().length > 0 ? (
               shelves().map((shelf) => (
                 <HorizontalShelf
+                  {...shelfPosition("view:" + shelf.view.id)}
                   title={t("library.latest", { name: shelf.view.title })}
                   action={
                     <Button
@@ -312,6 +330,7 @@ export function HomeScreen(props: HomeScreenProps) {
               ))
             ) : latestCards().length > 0 ? (
               <HorizontalShelf
+                {...shelfPosition("recent")}
                 title={t("library.recent")}
                 action={
                   <Button

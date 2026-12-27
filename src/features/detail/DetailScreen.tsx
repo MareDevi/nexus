@@ -1,3 +1,4 @@
+import { contentMotion, transition } from "../../theme/motion";
 import { MotionPopover } from "../../components/MotionPopover";
 import { t } from "nsh/i18n";
 import { similarCards } from "../media/catalog";
@@ -100,11 +101,12 @@ export function DetailScreen(props: DetailScreenProps) {
     }
   }
 
+  const entrance = contentMotion(() => detailItem()?.Id);
   const srv = activeServer();
   const serverUrl = srv?.url ?? "";
 
   return (
-    <Scroll style={{ flex: 1 }} contentStyle={{ width: "100%" }} smoothWheel>
+    <Scroll style={{ flex: 1, ...entrance }} contentStyle={{ width: "100%" }} smoothWheel>
       <View class="bg-background" style={{ width: "100%", paddingBottom: 64 }}>
         {showDetailSkeleton() || !detailItem() ? (
           <View class="px-8 pt-24 pb-8" style={{ gap: 24 }}>
@@ -431,6 +433,7 @@ export function DetailScreen(props: DetailScreenProps) {
                             <View style={{ flexDirection: "row", gap: 4, marginRight: 6 }}>
                               {seasonNumbers.map((num) => (
                                 <Button
+                                  style={transition()}
                                   label={num === 0 ? "特别篇" : `第 ${num} 季`}
                                   size="sm"
                                   variant={activeSeason === num ? "secondary" : "ghost"}
