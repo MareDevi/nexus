@@ -73,7 +73,6 @@ jobs:
     env:
       APP_VERSION: ${{ needs.resolve-version.outputs.version }}
       APPIMAGE_EXTRACT_AND_RUN: "1"
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_TERM_COLOR: always
       MISE_DISABLE_TOOLS: rust
       MISE_YES: "1"
@@ -111,6 +110,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Configure shared CARGO_TARGET_DIR inside container
+        run: echo "CARGO_TARGET_DIR=$PWD/target" >> "$GITHUB_ENV"
+
       - name: Cache Rust and mise toolchains
         uses: actions/cache@v4
         with:
@@ -120,9 +122,6 @@ jobs:
             ~/.local/share/mise
             ~/.cache/mise
             target
-            ext/nexus-diagnostics/target
-            ext/nexus-native/target
-            ext/nexus-mpv/target
           key: ${{ runner.os }}-fedora41-release-${{ hashFiles('mise.toml', 'nsh.json', 'nsh.lock', 'ext/*/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-fedora41-release-
@@ -198,7 +197,6 @@ jobs:
       image: fedora:41
     env:
       APP_VERSION: ${{ needs.resolve-version.outputs.version }}
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_TERM_COLOR: always
       MISE_DISABLE_TOOLS: rust
       MISE_YES: "1"
@@ -231,6 +229,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Configure shared CARGO_TARGET_DIR inside container
+        run: echo "CARGO_TARGET_DIR=$PWD/target" >> "$GITHUB_ENV"
+
       - name: Cache Rust and mise toolchains
         uses: actions/cache@v4
         with:
@@ -240,9 +241,6 @@ jobs:
             ~/.local/share/mise
             ~/.cache/mise
             target
-            ext/nexus-diagnostics/target
-            ext/nexus-native/target
-            ext/nexus-mpv/target
           key: ${{ runner.os }}-fedora41-flatpak-${{ hashFiles('mise.toml', 'nsh.json', 'nsh.lock', 'ext/*/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-fedora41-flatpak-
@@ -299,12 +297,145 @@ jobs:
           path: dist/flatpak-release/*
           if-no-files-found: error
 
+  package-arch:
+    name: Package Linux (Arch .pkg.tar.zst & PKGBUILD)
+    needs:
+      - resolve-version
+      - package-linux
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    env:
+      APP_VERSION: ${{ needs.resolve-version.outputs.version }}
+    steps:
+      - name: Install Arch packaging tools
+        run: |
+          pacman -Syu --noconfirm --needed base-devel pacman-contrib tar zstd
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download packaged Linux tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-packages
+          path: dist/in
+
+      - name: Build Arch .pkg.tar.zst and generate release PKGBUILD
+        run: |
+          TARBALL_NAME="Nexus-${APP_VERSION}-linux-x86_64.tar.gz"
+          test -f "dist/in/${TARBALL_NAME}" || { echo "Missing ${TARBALL_NAME}"; exit 1; }
+          TARBALL_SHA256="$(sha256sum "dist/in/${TARBALL_NAME}" | awk '{print $1}')"
+
+          # Arch pkgver cannot contain hyphens; normalize e.g. 1.0.0-rc.1 -> 1.0.0_rc.1
+          PKGVER="${APP_VERSION//-/_}"
+
+          mkdir -p dist/arch-build dist/arch-release
+          cp "dist/in/${TARBALL_NAME}" dist/arch-build/
+          cp LICENSE dist/arch-build/
+          cp assets/shaders/THIRD_PARTY_LICENSES.md dist/arch-build/
+
+          sed 's/^          //' > dist/arch-build/PKGBUILD <<EOF
+          pkgname=nexus-bin
+          pkgver=${PKGVER}
+          pkgrel=1
+          pkgdesc="A native Linux media client for Emby and Jellyfin, built with NSH, GTK 4, Rust, and libmpv"
+          arch=('x86_64')
+          url="https://github.com/MareDevi/nexus"
+          license=('MIT')
+          depends=('gtk4' 'mpv')
+          provides=('nexus')
+          conflicts=('nexus')
+          options=('!strip')
+          source=("${TARBALL_NAME}" "LICENSE" "THIRD_PARTY_LICENSES.md")
+          sha256sums=('${TARBALL_SHA256}' 'SKIP' 'SKIP')
+
+          package() {
+            install -dm755 "\${pkgdir}/opt/nexus"
+            cp -a "\${srcdir}/Nexus/Nexus" "\${srcdir}/Nexus/nsh" "\${pkgdir}/opt/nexus/"
+            chmod 755 "\${pkgdir}/opt/nexus/Nexus"
+
+            install -dm755 "\${pkgdir}/usr/bin"
+            ln -s /opt/nexus/Nexus "\${pkgdir}/usr/bin/nexus"
+            ln -s /opt/nexus/Nexus "\${pkgdir}/usr/bin/Nexus"
+
+            install -Dm644 "\${srcdir}/Nexus/moe.maredevi.nexus.desktop" \
+              "\${pkgdir}/usr/share/applications/moe.maredevi.nexus.desktop"
+            install -Dm644 "\${srcdir}/Nexus/moe.maredevi.nexus.metainfo.xml" \
+              "\${pkgdir}/usr/share/metainfo/moe.maredevi.nexus.metainfo.xml"
+            install -Dm644 "\${srcdir}/Nexus/moe.maredevi.nexus.png" \
+              "\${pkgdir}/usr/share/icons/hicolor/512x512/apps/moe.maredevi.nexus.png"
+            install -Dm644 "\${srcdir}/Nexus/moe.maredevi.nexus.png" \
+              "\${pkgdir}/usr/share/pixmaps/moe.maredevi.nexus.png"
+
+            install -Dm644 "\${srcdir}/LICENSE" \
+              "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE"
+            install -Dm644 "\${srcdir}/THIRD_PARTY_LICENSES.md" \
+              "\${pkgdir}/usr/share/licenses/\${pkgname}/THIRD_PARTY_LICENSES.md"
+          }
+          EOF
+
+          useradd -m builder
+          chown -R builder:builder dist/arch-build
+          su - builder -c "cd '$PWD/dist/arch-build' && makepkg -f --noconfirm --nodeps"
+
+          PKG_FILE="$(find dist/arch-build -maxdepth 1 -type f -name '*.pkg.tar.zst' | head -n 1)"
+          test -n "$PKG_FILE" || { echo "Missing .pkg.tar.zst output"; exit 1; }
+          cp "$PKG_FILE" "dist/arch-release/Nexus-${APP_VERSION}-linux-x86_64.pkg.tar.zst"
+
+          # Generate standalone release/AUR-ready PKGBUILD pointing to the GitHub Release URL
+          sed 's/^          //' > dist/arch-release/PKGBUILD <<EOF
+          pkgname=nexus-bin
+          pkgver=${PKGVER}
+          _appver=${APP_VERSION}
+          pkgrel=1
+          pkgdesc="A native Linux media client for Emby and Jellyfin, built with NSH, GTK 4, Rust, and libmpv"
+          arch=('x86_64')
+          url="https://github.com/MareDevi/nexus"
+          license=('MIT')
+          depends=('gtk4' 'mpv')
+          provides=('nexus')
+          conflicts=('nexus')
+          options=('!strip')
+          source=("https://github.com/MareDevi/nexus/releases/download/v\${_appver}/Nexus-\${_appver}-linux-x86_64.tar.gz")
+          sha256sums=('${TARBALL_SHA256}')
+
+          package() {
+            install -dm755 "\${pkgdir}/opt/nexus"
+            cp -a "\${srcdir}/Nexus/Nexus" "\${srcdir}/Nexus/nsh" "\${pkgdir}/opt/nexus/"
+            chmod 755 "\${pkgdir}/opt/nexus/Nexus"
+
+            install -dm755 "\${pkgdir}/usr/bin"
+            ln -s /opt/nexus/Nexus "\${pkgdir}/usr/bin/nexus"
+            ln -s /opt/nexus/Nexus "\${pkgdir}/usr/bin/Nexus"
+
+            install -Dm644 "\${srcdir}/Nexus/moe.maredevi.nexus.desktop" \
+              "\${pkgdir}/usr/share/applications/moe.maredevi.nexus.desktop"
+            install -Dm644 "\${srcdir}/Nexus/moe.maredevi.nexus.metainfo.xml" \
+              "\${pkgdir}/usr/share/metainfo/moe.maredevi.nexus.metainfo.xml"
+            install -Dm644 "\${srcdir}/Nexus/moe.maredevi.nexus.png" \
+              "\${pkgdir}/usr/share/icons/hicolor/512x512/apps/moe.maredevi.nexus.png"
+            install -Dm644 "\${srcdir}/Nexus/moe.maredevi.nexus.png" \
+              "\${pkgdir}/usr/share/pixmaps/moe.maredevi.nexus.png"
+          }
+          EOF
+
+          ls -lh dist/arch-release
+
+      - name: Upload Arch Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-arch
+          path: dist/arch-release/*
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release
     needs:
       - resolve-version
       - package-linux
       - package-flatpak
+      - package-arch
     runs-on: ubuntu-latest
     steps:
       - name: Download packaged artifacts

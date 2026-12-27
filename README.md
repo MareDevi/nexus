@@ -54,6 +54,7 @@ Download the latest Linux packages from [GitHub Releases](https://github.com/mar
 | Format | Best for | Usage |
 | --- | --- | --- |
 | **AppImage** (`.AppImage`) | Most Linux distributions | `chmod +x Nexus-*.AppImage && ./Nexus-*.AppImage` |
+| **Arch Linux** (`.pkg.tar.zst` / `PKGBUILD`) | Arch Linux & derivatives | `sudo pacman -U ./Nexus-*.pkg.tar.zst` (or `makepkg -si` with `PKGBUILD`) |
 | **Debian / Ubuntu** (`.deb`) | Debian testing / Ubuntu 25.04+ | `sudo apt install ./Nexus-*.deb` |
 | **Fedora / RHEL** (`.rpm`) | Fedora 41+ | `sudo dnf install ./Nexus-*.rpm` |
 | **Flatpak** (`.flatpak` / manifest) | Sandboxed desktop install | `flatpak install --user ./Nexus-*.flatpak` |

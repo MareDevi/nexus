@@ -54,6 +54,7 @@ sudo pacman -S gtk4 mpv
 | 格式 | 适用场景 | 使用方式 |
 | --- | --- | --- |
 | **AppImage**（`.AppImage`） | 绝大多数 Linux 发行版 | `chmod +x Nexus-*.AppImage && ./Nexus-*.AppImage` |
+| **Arch Linux**（`.pkg.tar.zst` / `PKGBUILD`） | Arch Linux 及衍生发行版 | `sudo pacman -U ./Nexus-*.pkg.tar.zst`（或用 `PKGBUILD` 执行 `makepkg -si`） |
 | **Debian / Ubuntu**（`.deb`） | Debian testing / Ubuntu 25.04+ | `sudo apt install ./Nexus-*.deb` |
 | **Fedora / RHEL**（`.rpm`） | Fedora 41+ | `sudo dnf install ./Nexus-*.rpm` |
 | **Flatpak**（`.flatpak` / manifest） | 沙箱化桌面安装 | `flatpak install --user ./Nexus-*.flatpak` |
