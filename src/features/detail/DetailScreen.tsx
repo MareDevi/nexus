@@ -1,4 +1,4 @@
-import { contentMotion, transition } from "../../theme/motion";
+import { contentMotion, staggeredReveal, transition } from "../../theme/motion";
 import { MotionPopover } from "../../components/MotionPopover";
 import { t } from "nsh/i18n";
 import { sources } from "../../sources";
@@ -16,6 +16,7 @@ import {
 } from "nsh-shadcn";
 import { HorizontalShelf } from "../../components/media/HorizontalShelf";
 import { PosterTile, posterTransition, type PosterPair } from "../../components/media/PosterTile";
+import { matchingPosterKey } from "../../components/media/posterMotion";
 import {
   buildEmbyImageUrl,
   formatBitrateMbps,
@@ -109,12 +110,10 @@ export function DetailScreen(props: DetailScreenProps) {
   const preview = detailItem();
   const pair = preview && props.poster?.image === posterImage(preview) ? props.poster : undefined;
   const entrance = contentMotion(() => detailItem()?.Id, props.animateEntry && !pair);
-  const reveal = contentMotion(undefined, !!pair);
+  const reveal = staggeredReveal(3, props.animateEntry && !!pair);
 
   function matchingPoster(url: string | null) {
-    if (!pair || !props.poster || pair.image !== url) return;
-    const { width, height } = windowSize();
-    if (pair.viewport.width === width && pair.viewport.height === height) return pair.key;
+    return matchingPosterKey(pair, url, windowSize());
   }
 
   return (
@@ -292,9 +291,10 @@ export function DetailScreen(props: DetailScreenProps) {
                         )}
                       </View>
 
-                      <View style={{ flex: 1, gap: 10, ...reveal }}>
+                      <View style={{ flex: 1, gap: 10 }}>
                         <View
                           style={{
+                            ...reveal.group(0),
                             flexDirection: "row",
                             alignItems: "baseline",
                             gap: 12,
@@ -311,23 +311,26 @@ export function DetailScreen(props: DetailScreenProps) {
                           ) : null}
                         </View>
 
-                        {metaItems.length > 0 ? (
-                          <Text class="text-foreground/80" style={{ fontSize: 13 }}>
-                            {metaItems.join("  ·  ")}
-                          </Text>
-                        ) : null}
+                        <View class="gap-2.5" style={reveal.group(1)}>
+                          {metaItems.length > 0 ? (
+                            <Text class="text-foreground/80" style={{ fontSize: 13 }}>
+                              {metaItems.join("  ·  ")}
+                            </Text>
+                          ) : null}
 
-                        {item.Overview ? (
-                          <Text
-                            class="text-foreground/75 line-clamp-3"
-                            style={{ fontSize: 13.5, lineHeight: 22, maxWidth: 820 }}
-                          >
-                            {item.Overview}
-                          </Text>
-                        ) : null}
+                          {item.Overview ? (
+                            <Text
+                              class="text-foreground/75 line-clamp-3"
+                              style={{ fontSize: 13.5, lineHeight: 22, maxWidth: 820 }}
+                            >
+                              {item.Overview}
+                            </Text>
+                          ) : null}
+                        </View>
 
                         <View
                           style={{
+                            ...reveal.group(2),
                             flexDirection: "row",
                             alignItems: "center",
                             gap: 10,

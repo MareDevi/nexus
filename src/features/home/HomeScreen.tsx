@@ -5,6 +5,7 @@ import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
 import { Button, Skeleton } from "nsh-shadcn";
 import { HorizontalShelf } from "../../components/media/HorizontalShelf";
 import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
+import { duplicateItemIds } from "../../components/media/posterMotion";
 import type { MediaCard } from "../../sources/catalog";
 import { collections, shelves, latestCards, resumeCards, nextUpCards } from "../media/catalog";
 import { browsePosition, showHomeSkeleton } from "../media/store";
@@ -39,15 +40,11 @@ export function HomeScreen(props: HomeScreenProps) {
   }
 
   function portraitRow(section: string, items: MediaCard[]) {
-    const seen = new Set<string>();
-    const duplicates = new Set<string>();
-    for (const item of items) {
-      if (seen.has(item.id)) duplicates.add(item.id);
-      seen.add(item.id);
-    }
+    const duplicates = duplicateItemIds(items);
     return items.map(item => (
       <PosterTile
         item={item}
+        route="home"
         section={section}
         pairPoster={!duplicates.has(item.id)}
         restorePoster={props.restorePoster}

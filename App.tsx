@@ -5,7 +5,8 @@ import { record } from "./src/lib/diagnostics";
 import { batch, mount, signal, View } from "nsh";
 import { Application, Window } from "nsh/desktop";
 import { Toaster } from "nsh-shadcn";
-import type { PosterOrigin, PosterPair } from "./src/components/media/PosterTile";
+import type { PosterOrigin, PosterPair, PosterRoute } from "./src/components/media/PosterTile";
+import { resolvePosterRestore } from "./src/components/media/posterMotion";
 import { CommandSearch } from "./src/components/CommandSearch";
 import { FloatingNav, type TopRoute } from "./src/components/FloatingNav";
 import { DetailScreen } from "./src/features/detail/DetailScreen";
@@ -59,20 +60,21 @@ function App() {
     resetMediaCaches();
   });
 
-  function restorePoster(section: string, itemId: string) {
-    if (returning?.section !== section || returning.itemId !== itemId) return;
-    const target = returning;
+  function restorePoster(posterRoute: PosterRoute, section: string, itemId: string) {
+    const hasScroll = posterRoute === "home"
+      ? Boolean(browsePosition.home || browsePosition.shelves.get(section))
+      : Boolean(browsePosition[posterRoute]);
+    const target = resolvePosterRestore(returning, posterRoute, section, itemId, hasScroll);
+    if (!target) return;
     returning = undefined;
-    if (target.poster && (browsePosition.home || browsePosition.shelves.get(section))) {
-      return { section, itemId };
-    }
     return target;
   }
 
-  function openMediaDetail(itemId: string, section?: string, poster?: PosterPair) {
+  function openMediaDetail(itemId: string, section?: string, poster?: PosterPair, posterRoute?: PosterRoute) {
     detailEntry = screen() === "detail" ? "replace" : "open";
     if (detailEntry === "open") {
-      origin = section ? { section, itemId, poster } : undefined;
+      const currentRoute = posterRoute ?? (route() === "library" || route() === "favorites" ? route() as PosterRoute : "home");
+      origin = section ? { route: currentRoute, section, itemId, poster } : undefined;
     }
     returning = undefined;
     batch(() => {

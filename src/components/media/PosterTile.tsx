@@ -2,18 +2,14 @@ import { cardFeedback, duration, reducedMotion, transition } from "../../theme/m
 import { mediaLayout, posterHeight } from "../../theme/media";
 import { Image, signal, Text, View, windowSize } from "nsh";
 import type { MediaCard } from "../../sources/catalog";
+import {
+  posterPairKey,
+  type PosterOrigin,
+  type PosterPair,
+  type PosterRoute,
+} from "./posterMotion";
 
-export interface PosterOrigin {
-  section: string;
-  itemId: string;
-  poster?: PosterPair;
-}
-
-export interface PosterPair {
-  key: string;
-  image: string;
-  viewport: { width: number; height: number };
-}
+export type { PosterOrigin, PosterPair, PosterRoute };
 
 export function posterTransition(key: string | undefined, direction: "enter" | "return") {
   if (!key || reducedMotion()) return {};
@@ -28,14 +24,15 @@ export function posterTransition(key: string | undefined, direction: "enter" | "
 }
 
 export interface PosterNavigation {
-  onOpenDetail: (itemId: string, section?: string, poster?: PosterPair) => void;
-  restorePoster?: (section: string, itemId: string) => PosterOrigin | undefined;
+  onOpenDetail: (itemId: string, section?: string, poster?: PosterPair, route?: PosterRoute) => void;
+  restorePoster?: (route: PosterRoute, section: string, itemId: string) => PosterOrigin | undefined;
 }
 
 export interface PosterTileProps {
   item: MediaCard;
   variant?: "portrait" | "landscape";
   width?: number;
+  route?: PosterRoute;
   section?: string;
   pairPoster?: boolean;
   restorePoster?: PosterNavigation["restorePoster"];
@@ -43,7 +40,8 @@ export interface PosterTileProps {
 }
 
 export function PosterTile(props: PosterTileProps) {
-  const restore = props.section ? props.restorePoster?.(props.section, props.item.id) : undefined;
+  const route = props.route ?? "home";
+  const restore = props.section ? props.restorePoster?.(route, props.section, props.item.id) : undefined;
   let target: { focus(): void } | undefined;
   const { poster, progress: bar } = mediaLayout;
   const isLandscape = props.variant === "landscape";
@@ -52,7 +50,7 @@ export function PosterTile(props: PosterTileProps) {
 
   const imageUrl = props.item.image(props.variant ?? "portrait");
   const key = props.pairPoster && props.section && !isLandscape && imageUrl
-    ? JSON.stringify(["home", props.section, props.item.id, "portrait"])
+    ? posterPairKey(route, props.section, props.item.id, "portrait")
     : undefined;
   const previous = restore?.poster;
   const ready = key ? signal(previous?.key === key && previous.image === imageUrl) : undefined;
@@ -61,7 +59,7 @@ export function PosterTile(props: PosterTileProps) {
     const poster = key && imageUrl && ready?.() && !reducedMotion()
       ? { key, image: imageUrl, viewport: windowSize() }
       : undefined;
-    props.onOpen(props.item.id, props.section, poster);
+    props.onOpen(props.item.id, props.section, poster, route);
   }
 
   const progress = Math.min(100, Math.max(0, Math.round(props.item.progress ?? 0)));

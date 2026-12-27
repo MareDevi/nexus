@@ -4,6 +4,7 @@ import { mediaLayout, gridCardWidth, posterHeight } from "../../theme/media";
 import { Scroll, Text, View, signal, windowSize } from "nsh";
 import { Button, Select, Separator, Skeleton, Switch } from "nsh-shadcn";
 import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
+import { duplicateItemIds } from "../../components/media/posterMotion";
 import type { LibrarySortKey } from "../../sources/catalog";
 import { collections, favoriteCards, libraryCards } from "../media/catalog";
 import {
@@ -153,15 +154,21 @@ export function LibraryScreen(props: LibraryScreenProps) {
           </View>
         ) : (
           <View style={gridStyle}>
-            {items().map((item) => (
-              <PosterTile
-                item={item}
-                width={tileWidth()}
-                section={props.mode}
-                restorePoster={props.restorePoster}
-                onOpen={props.onOpenDetail}
-              />
-            ))}
+            {(() => {
+              const list = items();
+              const duplicates = duplicateItemIds(list);
+              return list.map((item) => (
+                <PosterTile
+                  item={item}
+                  width={tileWidth()}
+                  route={props.mode}
+                  section={props.mode}
+                  pairPoster={!duplicates.has(item.id)}
+                  restorePoster={props.restorePoster}
+                  onOpen={props.onOpenDetail}
+                />
+              ));
+            })()}
           </View>
         )}
         {page().cursor || page().status !== "idle" ? (
