@@ -34,6 +34,19 @@ use crate::mpv_ffi::{
 };
 use crate::wl_proxy::{FrameCallbacks, SurfaceContentUpdate, SurfaceUpdate, WlProxySession};
 
+pub(crate) unsafe fn configure_wayland_output(handle: *mut mpv_handle) {
+    unsafe {
+        let _ = mpv_ffi::set_option_str(handle, "vo", "gpu-next");
+        let _ = mpv_ffi::set_option_str(handle, "gpu-context", "wayland");
+        // Target-based hints can convert SDR to PQ on an HDR-capable display.
+        let _ = mpv_ffi::set_option_str(handle, "target-colorspace-hint-mode", "source");
+        // GTK owns the viewport. Let mpv letterbox inside the full DMA-BUF
+        // instead of resizing its virtual window to the video's aspect.
+        let _ = mpv_ffi::set_option_str(handle, "keepaspect-window", "no");
+        let _ = mpv_ffi::set_option_str(handle, "keepaspect", "yes");
+    }
+}
+
 /// Returns true when running on Wayland with GTK DMABUF texture support.
 pub fn is_wayland_dmabuf_supported() -> bool {
     let has_wayland = std::env::var("WAYLAND_DISPLAY")
@@ -655,8 +668,7 @@ fn init_wayland_mpv_on_realize(
     let mut has_input_conf = false;
 
     unsafe {
-        let _ = mpv_ffi::set_option_str(handle, "vo", "gpu-next");
-        let _ = mpv_ffi::set_option_str(handle, "gpu-context", "wayland");
+        configure_wayland_output(handle);
         let _ = mpv_ffi::set_option_str(handle, "hwdec", &hwdec);
         let _ = mpv_ffi::set_option_str(handle, "sub-ass", "yes");
         let _ = mpv_ffi::set_option_str(handle, "embeddedfonts", "yes");

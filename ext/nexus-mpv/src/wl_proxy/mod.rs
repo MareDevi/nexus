@@ -589,29 +589,49 @@ mod tests {
         let handle = unsafe { mpv_ffi::mpv_create() };
         assert!(!handle.is_null());
         unsafe {
-            let _ = mpv_ffi::set_option_str(handle, "vo", "gpu-next");
-            let _ = mpv_ffi::set_option_str(handle, "gpu-context", "wayland");
+            crate::wl_surface::configure_wayland_output(handle);
             let _ = mpv_ffi::set_option_str(handle, "gpu-api", "opengl");
             let _ = mpv_ffi::set_option_str(handle, "ao", "null");
-            let _ = mpv_ffi::set_option_str(handle, "force-window", "immediate");
             let _ = mpv_ffi::set_option_str(handle, "idle", "yes");
             let rc = mpv_ffi::mpv_initialize(handle);
             assert!(rc >= 0, "mpv_initialize failed: {}", mpv_ffi::error_message(rc));
         }
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(4);
-        let mut size = None;
-        while let Ok(update) = proxy.frame_rx.recv_deadline(deadline) {
-            if let SurfaceContentUpdate::Frame(frame) = update.content {
-                size = Some((frame.width, frame.height));
-                if size == Some((960, 540)) {
-                    break;
+        // A 16:10 SDR source should stay SDR through a fullscreen round trip.
+        unsafe {
+            mpv_ffi::run_command(handle, &["loadfile", "av://lavfi:testsrc2=size=640x400"])
+                .expect("load synthetic SDR video");
+        }
+        let sizes = [(960, 540), (1280, 720), (700, 800), (960, 540)];
+        for (index, (width, height)) in sizes.into_iter().enumerate() {
+            if index != 0 {
+                proxy.viewport_tx.send((width, height, 1.0)).unwrap();
+            }
+            let deadline = std::time::Instant::now() + Duration::from_secs(4);
+            loop {
+                let update = proxy
+                    .frame_rx
+                    .recv_deadline(deadline)
+                    .expect("viewport frame");
+                if let Some(cb) = update.frame_callbacks {
+                    cb.done((gtk4::glib::monotonic_time() / 1000) as u32);
+                }
+                if let SurfaceContentUpdate::Frame(frame) = update.content {
+                    assert!(!frame.rec2100_pq, "SDR was promoted to PQ");
+                    if (frame.width as i32, frame.height as i32) == (width, height) {
+                        break;
+                    }
                 }
             }
+            let osd = unsafe { mpv_ffi::get_property_str(handle, "osd-dimensions") }.unwrap();
+            let dims: serde_json::Value = serde_json::from_str(&osd).unwrap();
+            let margin = |key: &str| dims[key].as_i64().unwrap() as i32;
+            let video_w = width - margin("ml") - margin("mr");
+            let video_h = height - margin("mt") - margin("mb");
+            assert!((video_w * 10 - video_h * 16).abs() <= 16, "{osd}");
         }
 
         proxy.shutdown();
         unsafe { mpv_ffi::mpv_terminate_destroy(handle) };
-        assert_eq!(size, Some((960, 540)), "mpv must use the initial GTK viewport");
     }
 }
