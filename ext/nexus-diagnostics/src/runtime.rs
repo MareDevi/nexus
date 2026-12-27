@@ -9,6 +9,52 @@ pub fn set_path(path: Option<PathBuf>) {
     let _ = PATH.set(path);
 }
 
+#[cfg(debug_assertions)]
+fn redact_url_queries(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(idx) = rest.find("://") {
+        let after_scheme = idx + 3;
+        let url_end = rest[after_scheme..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']'))
+            .map_or(rest.len(), |offset| after_scheme + offset);
+        let segment = &rest[..url_end];
+        if let Some(q) = segment[after_scheme..].find('?') {
+            out.push_str(&segment[..after_scheme + q]);
+            out.push_str("?<redacted>");
+        } else {
+            out.push_str(segment);
+        }
+        rest = &rest[url_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Emits raw mpv backend error/warning lines to the dev terminal only.
+/// Uses target `mpv`, which `parse()` reduces to `native` with no raw text
+/// so nothing crosses the diagnostics UI boundary.
+pub fn dev_mpv_log(level: &str, prefix: &str, text: &str) {
+    #[cfg(debug_assertions)]
+    {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let priority = match level {
+            "fatal" | "error" => log::Level::Error,
+            "warn" => log::Level::Warn,
+            _ => return,
+        };
+        let safe = redact_url_queries(trimmed);
+        log::log!(target: "mpv", priority, "[{prefix}] {safe}");
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = (level, prefix, text);
+    }
+}
+
 pub(super) fn emit(row: &Record) {
     let e = &row.event;
     let Some((_, level)) = definition(&e.code) else {
@@ -119,6 +165,7 @@ fn only_safe_templates_reach_preview() {
     for s in [
         "js: token=private",
         "panic: /home/private",
+        "mpv: [vo/libmpv] private",
         "nexus::mpv: sid=AB-42-1 mpv.load http=0 url=private",
         "private: stack",
     ] {
@@ -132,4 +179,17 @@ fn only_safe_templates_reach_preview() {
     assert_eq!(r["sid"], "AB-1-2");
     assert_eq!(r["code"], "progress.stop_failed");
     assert_eq!(r["http"], 503);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn redacts_query_strings_in_dev_mpv_logs() {
+    assert_eq!(
+        redact_url_queries("failed to open https://emby.local/video?api_key=secret&x=1 (403)"),
+        "failed to open https://emby.local/video?<redacted> (403)"
+    );
+    assert_eq!(
+        redact_url_queries("D3DCompile failed: error X3663"),
+        "D3DCompile failed: error X3663"
+    );
 }

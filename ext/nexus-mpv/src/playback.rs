@@ -415,9 +415,26 @@ pub(crate) fn run_mpv_event_loop(
             MPV_EVENT_LOG_MESSAGE if !ev.data.is_null() => {
                 let msg = unsafe { &*(ev.data as *const mpv_event_log_message) };
                 if !msg.level.is_null() {
-                    let level = unsafe { CStr::from_ptr(msg.level) }.to_bytes();
-                    if matches!(level, b"error" | b"fatal") {
+                    let level = unsafe { CStr::from_ptr(msg.level) }.to_string_lossy();
+                    let is_err = matches!(level.as_ref(), "error" | "fatal");
+                    if is_err {
                         record(Event::new("mpv.backend_error", diagnostic_id));
+                    }
+                    if !msg.text.is_null() {
+                        let prefix = if msg.prefix.is_null() {
+                            std::borrow::Cow::Borrowed("mpv")
+                        } else {
+                            unsafe { CStr::from_ptr(msg.prefix) }.to_string_lossy()
+                        };
+                        let is_render_warn = level.as_ref() == "warn"
+                            && (prefix.starts_with("vo")
+                                || prefix.contains("gpu")
+                                || prefix.contains("d3d11")
+                                || prefix.contains("libmpv"));
+                        if is_err || is_render_warn {
+                            let text = unsafe { CStr::from_ptr(msg.text) }.to_string_lossy();
+                            nexus_diagnostics::dev_mpv_log(&level, &prefix, &text);
+                        }
                     }
                 }
             }

@@ -1,7 +1,7 @@
 //! Shared by both NSH modules in the Linux host. Producers never perform I/O.
 mod runtime;
 mod store;
-pub use runtime::set_path;
+pub use runtime::{dev_mpv_log, set_path};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
