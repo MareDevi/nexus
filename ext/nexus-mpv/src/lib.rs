@@ -9,6 +9,8 @@ mod gl_surface;
 mod hdr_plane;
 mod mpv_ffi;
 #[cfg(target_os = "linux")]
+mod playback;
+#[cfg(target_os = "linux")]
 mod wl_proxy;
 #[cfg(target_os = "linux")]
 mod wl_surface;

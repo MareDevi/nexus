@@ -1,0 +1,738 @@
+//! libmpv session logic shared by the native video surfaces.
+use crate::mpv_ffi::{self, *};
+use nexus_diagnostics::{Event, record};
+use nsh_platform_linux::ComponentContext;
+use serde_json::{Value as JsonValue, json};
+use std::collections::HashMap;
+use std::ffi::{CStr, c_int};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub(crate) struct LoadRequest {
+    pub diagnostic_id: u32,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub start_seconds: Option<f64>,
+    pub audio_track: Option<i64>,
+    pub subtitle_track: Option<String>,
+    pub external_subtitles: Vec<ExternalSubtitle>,
+    pub paused: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ExternalSubtitle {
+    pub url: String,
+    pub title: Option<String>,
+    pub lang: Option<String>,
+    pub select: bool,
+}
+
+pub(crate) struct HandlePtr(pub *mut mpv_handle);
+unsafe impl Send for HandlePtr {}
+unsafe impl Sync for HandlePtr {}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PostLoadSelection {
+    pub audio_track: Option<i64>,
+    pub subtitle_track: Option<String>,
+    pub external_subtitles: Vec<ExternalSubtitle>,
+}
+
+pub(crate) fn parse_shader_list(value: Option<&JsonValue>) -> Vec<String> {
+    match value {
+        Some(JsonValue::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim().to_owned()))
+            .filter(|s| !s.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn parse_load_request(args: &JsonValue) -> Option<LoadRequest> {
+    let url = args.get("url")?.as_str()?.trim().to_owned();
+    if url.is_empty() {
+        return None;
+    }
+    let headers = args
+        .get("headers")
+        .and_then(|v| v.as_object())
+        .map(|obj| {
+            obj.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let start_seconds = args.get("startSeconds").and_then(|v| v.as_f64());
+    let audio_track = args.get("audioTrack").and_then(|v| v.as_i64());
+    let subtitle_track = match args.get("subtitleTrack") {
+        Some(JsonValue::String(s)) => Some(s.clone()),
+        Some(JsonValue::Number(n)) => Some(n.to_string()),
+        _ => None,
+    };
+    let paused = args
+        .get("paused")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let external_subtitles = args
+        .get("externalSubtitles")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let sub_url = item.get("url")?.as_str()?.to_owned();
+                    Some(ExternalSubtitle {
+                        url: sub_url,
+                        title: item
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned),
+                        lang: item.get("lang").and_then(|v| v.as_str()).map(str::to_owned),
+                        select: item
+                            .get("select")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    Some(LoadRequest {
+        diagnostic_id: args
+            .get("diagnosticId")
+            .and_then(JsonValue::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or_default(),
+        url,
+        headers,
+        start_seconds,
+        audio_track,
+        subtitle_track,
+        external_subtitles,
+        paused,
+    })
+}
+
+#[cfg(test)]
+mod shader_list_tests {
+    use super::parse_shader_list;
+    use serde_json::json;
+
+    #[test]
+    fn parse_shader_list_accepts_only_json_arrays_and_rejects_colon_strings() {
+        assert_eq!(
+            parse_shader_list(Some(&json!(["CfL_Prediction.glsl", "SSimDownscaler.glsl"]))),
+            vec!["CfL_Prediction.glsl", "SSimDownscaler.glsl"]
+        );
+        assert!(
+            parse_shader_list(Some(&json!("CfL_Prediction.glsl:SSimDownscaler.glsl"))).is_empty()
+        );
+        assert!(parse_shader_list(None).is_empty());
+    }
+}
+
+pub(crate) fn initialize_player(
+    handle: *mut mpv_handle,
+    hwdec: &str,
+    sub_fonts_dir: &str,
+    mpv_config_dir: &str,
+    initial_shaders: &[String],
+    ctx: &ComponentContext,
+) -> Result<bool, String> {
+    let custom_conf = mpv_ffi::resolve_mpv_conf_in_dir(mpv_config_dir);
+    let custom_conf = custom_conf.filter(|paths| paths.dir.is_dir());
+    let is_external = custom_conf.is_some();
+    let mut has_input_conf = false;
+
+    unsafe {
+        let _ = mpv_ffi::set_option_str(handle, "hwdec", hwdec);
+        let _ = mpv_ffi::set_option_str(handle, "sub-ass", "yes");
+        let _ = mpv_ffi::set_option_str(handle, "embeddedfonts", "yes");
+        if !sub_fonts_dir.trim().is_empty() {
+            let _ = mpv_ffi::set_option_str(handle, "sub-fonts-dir", sub_fonts_dir.trim());
+        }
+        let _ = mpv_ffi::set_option_str(handle, "keep-open", "yes");
+        let _ = mpv_ffi::set_option_str(handle, "audio-client-name", "Nexus");
+        let _ = mpv_ffi::set_option_str(handle, "demuxer-max-bytes", "150MiB");
+        let _ = mpv_ffi::set_option_str(handle, "demuxer-max-back-bytes", "50MiB");
+
+        // When user selected a custom MPV config directory (e.g. ~/.config/mpv),
+        // enable `config=yes` and set `config-dir` so libmpv loads `mpv.conf`,
+        // `input.conf`, `script-opts/`, and resolves `~~/` shader/font paths there.
+        if let Some(paths) = &custom_conf {
+            let dir_str = paths.dir.to_string_lossy();
+            let _ = mpv_ffi::set_option_str(handle, "config", "yes");
+            let _ = mpv_ffi::set_option_str(handle, "config-dir", &dir_str);
+            if paths.input_conf.is_file() {
+                let input_str = paths.input_conf.to_string_lossy();
+                let _ = mpv_ffi::set_option_str(handle, "input-conf", &input_str);
+                has_input_conf = true;
+            }
+        } else {
+            mpv_ffi::apply_builtin_quality_baseline(handle);
+        }
+        let _ = mpv_ffi::set_option_str(handle, "vo", "libmpv");
+        let _ = mpv_ffi::set_option_str(handle, "osc", "no");
+        // Allow `show-text` feedback from user's input.conf (e.g. shader switching),
+        // while keeping Nexus's own transport commands silent via `no-osd`.
+        let _ =
+            mpv_ffi::set_option_str(handle, "osd-level", if has_input_conf { "1" } else { "0" });
+        mpv_ffi::configure_keyboard(handle, custom_conf.is_some());
+    }
+
+    let init_rc = unsafe { mpv_ffi::mpv_initialize(handle) };
+    if init_rc < 0 {
+        return Err(mpv_ffi::error_message(init_rc));
+    }
+    // Re-enforce embedded video output invariants after `mpv_initialize()` in case
+    // `config=yes` loaded a user `mpv.conf` containing `vo=gpu-next` or `osc=yes`.
+    unsafe {
+        let _ = mpv_ffi::set_property_str(handle, "vo", "libmpv");
+        let _ = mpv_ffi::set_property_str(handle, "osc", "no");
+        let _ =
+            mpv_ffi::set_property_str(handle, "osd-level", if has_input_conf { "1" } else { "0" });
+        if !is_external && !initial_shaders.is_empty() {
+            match mpv_ffi::resolve_builtin_shaders_dir() {
+                Some(dir) => {
+                    if let Err(err) = mpv_ffi::apply_builtin_shaders(handle, &dir, initial_shaders)
+                    {
+                        ctx.emit(
+                            "debug",
+                            json!({ "kind": "initShaders", "ok": false, "error": err }),
+                        );
+                    }
+                }
+                None => {
+                    ctx.emit(
+                        "debug",
+                        json!({ "kind": "initShaders", "ok": false, "error": "builtin shaders directory unavailable" }),
+                    );
+                }
+            }
+        }
+    }
+    Ok(is_external)
+}
+
+pub(crate) fn observe_playback(handle: *mut mpv_handle) {
+    // Observe core playback and diagnostic properties
+    unsafe {
+        mpv_ffi::request_log_messages(handle, "warn");
+        mpv_ffi::observe_property(handle, 1, "time-pos", MPV_FORMAT_DOUBLE);
+        mpv_ffi::observe_property(handle, 2, "duration", MPV_FORMAT_DOUBLE);
+        mpv_ffi::observe_property(handle, 3, "pause", MPV_FORMAT_FLAG);
+        mpv_ffi::observe_property(handle, 4, "eof-reached", MPV_FORMAT_FLAG);
+        mpv_ffi::observe_property(handle, 5, "paused-for-cache", MPV_FORMAT_FLAG);
+        mpv_ffi::observe_property(handle, 6, "cache-buffering-state", MPV_FORMAT_INT64);
+        mpv_ffi::observe_property(handle, 7, "volume", MPV_FORMAT_DOUBLE);
+        mpv_ffi::observe_property(handle, 8, "mute", MPV_FORMAT_FLAG);
+        mpv_ffi::observe_property(handle, 9, "speed", MPV_FORMAT_DOUBLE);
+        mpv_ffi::observe_property(handle, 10, "demuxer-cache-duration", MPV_FORMAT_DOUBLE);
+        mpv_ffi::observe_property(handle, 11, "track-list", MPV_FORMAT_NONE);
+        mpv_ffi::observe_property(handle, 12, "hwdec-current", MPV_FORMAT_STRING);
+        mpv_ffi::observe_property(handle, 13, "frame-drop-count", MPV_FORMAT_INT64);
+    }
+}
+
+pub(crate) fn playback_command(h: *mut mpv_handle, name: &str, args: &JsonValue) {
+    match name {
+        "setPaused" => {
+            let paused = args
+                .get("paused")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let _ =
+                unsafe { mpv_ffi::set_property_str(h, "pause", if paused { "yes" } else { "no" }) };
+        }
+        "togglePause" => {
+            let _ = unsafe { mpv_ffi::run_command(h, &["no-osd", "cycle", "pause"]) };
+        }
+        "seek" => {
+            if let Some(sec) = args.get("seconds").and_then(|v| v.as_f64()) {
+                let s = format!("{:.3}", sec.max(0.0));
+                let _ = unsafe { mpv_ffi::run_command(h, &["no-osd", "seek", &s, "absolute"]) };
+            }
+        }
+        "seekRelative" => {
+            if let Some(delta) = args.get("seconds").and_then(|v| v.as_f64()) {
+                let s = format!("{:.3}", delta);
+                let _ = unsafe { mpv_ffi::run_command(h, &["no-osd", "seek", &s, "relative"]) };
+            }
+        }
+        "setVolume" => {
+            if let Some(vol) = args.get("volume").and_then(|v| v.as_f64()) {
+                let clamped = vol.clamp(0.0, 150.0);
+                let s = format!("{:.1}", clamped);
+                let _ = unsafe { mpv_ffi::set_property_str(h, "volume", &s) };
+            }
+        }
+        "setMute" => {
+            let muted = args.get("muted").and_then(|v| v.as_bool()).unwrap_or(false);
+            let _ =
+                unsafe { mpv_ffi::set_property_str(h, "mute", if muted { "yes" } else { "no" }) };
+        }
+        "setSpeed" => {
+            if let Some(speed) = args.get("speed").and_then(|v| v.as_f64()) {
+                let clamped = speed.clamp(0.25, 4.0);
+                let s = format!("{:.2}", clamped);
+                let _ = unsafe { mpv_ffi::set_property_str(h, "speed", &s) };
+            }
+        }
+        "setAudioTrack" => {
+            if let Some(id) = args.get("id").and_then(|v| v.as_i64()) {
+                let s = id.to_string();
+                let _ = unsafe { mpv_ffi::set_property_str(h, "aid", &s) };
+            }
+        }
+        "setSubtitleTrack" => {
+            let val = match args.get("id") {
+                Some(JsonValue::String(s)) => s.clone(),
+                Some(JsonValue::Number(n)) => n.to_string(),
+                _ => "no".to_owned(),
+            };
+            let _ = unsafe { mpv_ffi::set_property_str(h, "sid", &val) };
+        }
+        "addSubtitle" => {
+            if let Some(url) = args.get("url").and_then(|v| v.as_str()) {
+                let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                let lang = args.get("lang").and_then(|v| v.as_str()).unwrap_or("");
+                let _ = unsafe {
+                    mpv_ffi::run_command(h, &["no-osd", "sub-add", url, "select", title, lang])
+                };
+            }
+        }
+        "keypress" => {
+            if let Some(key) = args.get("key").and_then(|v| v.as_str())
+                && !key.trim().is_empty()
+            {
+                let _ = unsafe { mpv_ffi::run_command(h, &["keypress", key.trim()]) };
+            }
+        }
+        "stop" => {
+            let _ = unsafe { mpv_ffi::run_command(h, &["stop"]) };
+        }
+        _ => {}
+    }
+}
+pub(crate) fn apply_load_request_raw(
+    handle: *mut mpv_handle,
+    pending_after_load: &Arc<Mutex<Option<PostLoadSelection>>>,
+    sessions: &Arc<Mutex<HashMap<i64, u32>>>,
+    req: &LoadRequest,
+    ctx: &ComponentContext,
+) {
+    let _ = unsafe { mpv_ffi::set_http_header_fields(handle, &req.headers) };
+
+    if let Some(start) = req.start_seconds
+        && start > 0.5
+    {
+        let start_str = format!("{start:.3}");
+        let _ = unsafe { mpv_ffi::set_property_str(handle, "start", &start_str) };
+    } else {
+        let _ = unsafe { mpv_ffi::set_property_str(handle, "start", "none") };
+    }
+
+    let _ = unsafe {
+        mpv_ffi::set_property_str(handle, "pause", if req.paused { "yes" } else { "no" })
+    };
+
+    if let Ok(mut slot) = pending_after_load.lock() {
+        *slot = Some(PostLoadSelection {
+            audio_track: req.audio_track,
+            subtitle_track: req.subtitle_track.clone(),
+            external_subtitles: req.external_subtitles.clone(),
+        });
+    }
+
+    // START_FILE can arrive before the command returns. Associate the playlist
+    // entry while the consumer waits, so a late END_FILE keeps the old id.
+    let mut sessions_guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
+    record(Event::new("mpv.load", req.diagnostic_id));
+    if let Err(err) = unsafe { mpv_ffi::run_command(handle, &["loadfile", &req.url, "replace"]) } {
+        record(Event::new("mpv.error", req.diagnostic_id));
+        drop(sessions_guard);
+        ctx.emit("error", json!({ "code": "loadFailed", "detail": err }));
+    } else if let Some(id) = unsafe { mpv_ffi::get_property_str(handle, "playlist/0/id") }
+        .and_then(|id| id.parse::<i64>().ok())
+    {
+        sessions_guard.insert(id, req.diagnostic_id);
+    }
+}
+
+#[derive(Default)]
+struct PlaybackSnapshot {
+    position: f64,
+    duration: f64,
+    paused: bool,
+    eof: bool,
+    buffering: bool,
+    buffer_percent: i64,
+    cache_duration: f64,
+    volume: f64,
+    muted: bool,
+    speed: f64,
+}
+
+pub(crate) fn run_mpv_event_loop(
+    handle: Arc<HandlePtr>,
+    alive: Arc<AtomicBool>,
+    ctx: ComponentContext,
+    pending_after_load: Arc<Mutex<Option<PostLoadSelection>>>,
+    sessions: Arc<Mutex<HashMap<i64, u32>>>,
+) {
+    let mut state = PlaybackSnapshot {
+        volume: 100.0,
+        speed: 1.0,
+        ..PlaybackSnapshot::default()
+    };
+    let mut last_state_emit = Instant::now() - Duration::from_secs(1);
+    let mut last_stats_emit = Instant::now() - Duration::from_secs(2);
+    let mut state_dirty = false;
+
+    let mut current = None;
+    let mut diagnostic_id = 0;
+    let mut loaded = false;
+    let mut initial_position = None;
+    let mut playing = false;
+    let mut buffering_since = None;
+    while alive.load(Ordering::Relaxed) {
+        let ev_ptr = unsafe { mpv_ffi::mpv_wait_event(handle.0, 0.2) };
+        if ev_ptr.is_null() {
+            continue;
+        }
+        let ev = unsafe { &*ev_ptr };
+
+        match ev.event_id {
+            MPV_EVENT_SHUTDOWN => break,
+            MPV_EVENT_NONE => {}
+            MPV_EVENT_LOG_MESSAGE if !ev.data.is_null() => {
+                let msg = unsafe { &*(ev.data as *const mpv_event_log_message) };
+                if !msg.level.is_null() {
+                    let level = unsafe { CStr::from_ptr(msg.level) }.to_bytes();
+                    if matches!(level, b"error" | b"fatal") {
+                        record(Event::new("mpv.backend_error", diagnostic_id));
+                    }
+                }
+            }
+            mpv_ffi::MPV_EVENT_START_FILE if !ev.data.is_null() => {
+                // mpv_event_start_file contains a single int64 playlist_entry_id.
+                let id = unsafe { *ev.data.cast::<i64>() };
+                current = Some(id);
+                state.position = 0.0;
+                state.duration = 0.0;
+                state.eof = false;
+                state.cache_duration = 0.0;
+                state.buffer_percent = 0;
+                state_dirty = false;
+                diagnostic_id = sessions
+                    .lock()
+                    .ok()
+                    .and_then(|map| map.get(&id).copied())
+                    .unwrap_or(0);
+                loaded = false;
+                initial_position = None;
+                playing = false;
+                buffering_since = None;
+            }
+            MPV_EVENT_FILE_LOADED => {
+                loaded = true;
+                record(Event::new("mpv.loaded", diagnostic_id));
+                if let Ok(mut slot) = pending_after_load.lock()
+                    && let Some(sel) = slot.take()
+                {
+                    if let Some(aid) = sel.audio_track {
+                        let s = aid.to_string();
+                        let _ = unsafe { mpv_ffi::set_property_str(handle.0, "aid", &s) };
+                    }
+                    if let Some(sid) = sel.subtitle_track {
+                        let _ = unsafe { mpv_ffi::set_property_str(handle.0, "sid", &sid) };
+                    }
+                    for sub in sel.external_subtitles {
+                        let flag = if sub.select { "select" } else { "auto" };
+                        let title = sub.title.as_deref().unwrap_or("");
+                        let lang = sub.lang.as_deref().unwrap_or("");
+                        let _ = unsafe {
+                            mpv_ffi::run_command(
+                                handle.0,
+                                &["sub-add", &sub.url, flag, title, lang],
+                            )
+                        };
+                    }
+                }
+                emit_tracks(handle.0, &ctx);
+                emit_stats(handle.0, &ctx);
+                state_dirty = true;
+            }
+            MPV_EVENT_END_FILE => {
+                if !ev.data.is_null() {
+                    let end = unsafe { &*(ev.data as *const mpv_event_end_file) };
+                    let ended = sessions
+                        .lock()
+                        .ok()
+                        .and_then(|mut map| map.remove(&end.playlist_entry_id))
+                        .unwrap_or(0);
+                    record(Event::new(
+                        if end.error < 0 {
+                            "mpv.error"
+                        } else {
+                            "mpv.end"
+                        },
+                        ended,
+                    ));
+                    if current == Some(end.playlist_entry_id) {
+                        loaded = false;
+                        diagnostic_id = 0;
+                    }
+                    if end.error < 0 {
+                        ctx.emit(
+                            "error",
+                            json!({ "code": "playbackInterrupted", "detail": mpv_ffi::error_message(end.error) }),
+                        );
+                    }
+                }
+            }
+            MPV_EVENT_PROPERTY_CHANGE => {
+                if ev.data.is_null() {
+                    continue;
+                }
+                let prop = unsafe { &*(ev.data as *const mpv_event_property) };
+                if prop.name.is_null() {
+                    continue;
+                }
+                let name = unsafe { CStr::from_ptr(prop.name) }.to_string_lossy();
+                let mut immediate = false;
+
+                match name.as_ref() {
+                    "time-pos" if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() => {
+                        state.position = unsafe { *(prop.data as *const f64) }.max(0.0);
+                        if loaded && !playing && !state.paused && !state.buffering {
+                            let first = initial_position.get_or_insert(state.position);
+                            if state.position > *first {
+                                playing = true;
+                                record(Event::new("mpv.started", diagnostic_id));
+                            }
+                        }
+                        state_dirty = true;
+                    }
+                    "duration" if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() => {
+                        state.duration = unsafe { *(prop.data as *const f64) }.max(0.0);
+                        state_dirty = true;
+                        immediate = true;
+                    }
+                    "pause" if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() => {
+                        state.paused = unsafe { *(prop.data as *const c_int) } != 0;
+                        state_dirty = true;
+                        immediate = true;
+                    }
+                    "eof-reached" if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() => {
+                        state.eof = unsafe { *(prop.data as *const c_int) } != 0;
+                        state_dirty = true;
+                        immediate = true;
+                    }
+                    "paused-for-cache"
+                        if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() =>
+                    {
+                        state.buffering = unsafe { *(prop.data as *const c_int) } != 0;
+                        if loaded && state.buffering && buffering_since.is_none() {
+                            buffering_since = Some(Instant::now());
+                            record(Event::new("mpv.buffer", diagnostic_id));
+                        } else if !state.buffering
+                            && let Some(start) = buffering_since.take()
+                        {
+                            let mut event = Event::new("mpv.resume", diagnostic_id);
+                            event.ms = Some(start.elapsed().as_millis() as u32);
+                            record(event);
+                        }
+                        state_dirty = true;
+                        immediate = true;
+                    }
+                    "cache-buffering-state"
+                        if prop.format == MPV_FORMAT_INT64 && !prop.data.is_null() =>
+                    {
+                        state.buffer_percent = unsafe { *(prop.data as *const i64) }.clamp(0, 100);
+                        state_dirty = true;
+                    }
+                    "demuxer-cache-duration"
+                        if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() =>
+                    {
+                        state.cache_duration = unsafe { *(prop.data as *const f64) }.max(0.0);
+                        state_dirty = true;
+                    }
+                    "volume" if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() => {
+                        state.volume = unsafe { *(prop.data as *const f64) }.clamp(0.0, 150.0);
+                        state_dirty = true;
+                        immediate = true;
+                    }
+                    "mute" if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() => {
+                        state.muted = unsafe { *(prop.data as *const c_int) } != 0;
+                        state_dirty = true;
+                        immediate = true;
+                    }
+                    "speed" if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() => {
+                        state.speed = unsafe { *(prop.data as *const f64) };
+                        state_dirty = true;
+                        immediate = true;
+                    }
+                    "track-list" => {
+                        emit_tracks(handle.0, &ctx);
+                    }
+                    "hwdec-current" | "frame-drop-count" => {
+                        if last_stats_emit.elapsed() >= Duration::from_millis(800) {
+                            emit_stats(handle.0, &ctx);
+                            last_stats_emit = Instant::now();
+                        }
+                    }
+                    _ => {}
+                }
+
+                if state_dirty
+                    && (immediate || last_state_emit.elapsed() >= Duration::from_millis(200))
+                {
+                    emit_state(&state, diagnostic_id, &ctx);
+                    last_state_emit = Instant::now();
+                    state_dirty = false;
+                }
+            }
+            _ => {}
+        }
+
+        if state_dirty && last_state_emit.elapsed() >= Duration::from_millis(250) {
+            emit_state(&state, diagnostic_id, &ctx);
+            last_state_emit = Instant::now();
+            state_dirty = false;
+        }
+        if last_stats_emit.elapsed() >= Duration::from_secs(1) && state.duration > 0.0 {
+            emit_stats(handle.0, &ctx);
+            last_stats_emit = Instant::now();
+        }
+    }
+}
+
+fn emit_state(state: &PlaybackSnapshot, diagnostic_id: u32, ctx: &ComponentContext) {
+    ctx.emit(
+        "state",
+        json!({
+            "diagnosticId": diagnostic_id,
+            "position": state.position,
+            "duration": state.duration,
+            "paused": state.paused,
+            "eof": state.eof,
+            "buffering": state.buffering,
+            "bufferPercent": state.buffer_percent,
+            "cacheDuration": state.cache_duration,
+            "volume": state.volume,
+            "muted": state.muted,
+            "speed": state.speed,
+        }),
+    );
+}
+
+fn emit_tracks(handle: *mut mpv_handle, ctx: &ComponentContext) {
+    let count: usize = unsafe { mpv_ffi::get_property_str(handle, "track-list/count") }
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+
+    let mut tracks = Vec::with_capacity(count);
+    for i in 0..count {
+        let kind = unsafe { mpv_ffi::get_property_str(handle, &format!("track-list/{i}/type")) }
+            .unwrap_or_default();
+        if kind != "audio" && kind != "sub" {
+            continue;
+        }
+        let id: i64 = unsafe { mpv_ffi::get_property_str(handle, &format!("track-list/{i}/id")) }
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let title = unsafe { mpv_ffi::get_property_str(handle, &format!("track-list/{i}/title")) };
+        let lang = unsafe { mpv_ffi::get_property_str(handle, &format!("track-list/{i}/lang")) };
+        let codec = unsafe { mpv_ffi::get_property_str(handle, &format!("track-list/{i}/codec")) };
+        let selected =
+            unsafe { mpv_ffi::get_property_str(handle, &format!("track-list/{i}/selected")) }
+                .as_deref()
+                == Some("yes");
+        let external =
+            unsafe { mpv_ffi::get_property_str(handle, &format!("track-list/{i}/external")) }
+                .as_deref()
+                == Some("yes");
+
+        tracks.push(json!({
+            "id": id,
+            "type": kind,
+            "title": title,
+            "lang": lang,
+            "codec": codec,
+            "selected": selected,
+            "external": external,
+        }));
+    }
+
+    ctx.emit("tracks", json!({ "tracks": tracks }));
+}
+
+fn emit_stats(handle: *mut mpv_handle, ctx: &ComponentContext) {
+    let video_codec = unsafe { mpv_ffi::get_property_str(handle, "video-format") }
+        .or_else(|| unsafe { mpv_ffi::get_property_str(handle, "video-codec") })
+        .unwrap_or_default();
+    let width: i64 = unsafe { mpv_ffi::get_property_str(handle, "video-params/w") }
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let height: i64 = unsafe { mpv_ffi::get_property_str(handle, "video-params/h") }
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let fps: f64 = unsafe { mpv_ffi::get_property_str(handle, "estimated-vf-fps") }
+        .or_else(|| unsafe { mpv_ffi::get_property_str(handle, "container-fps") })
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0.0);
+    let hwdec = unsafe { mpv_ffi::get_property_str(handle, "hwdec-current") }
+        .filter(|s| !s.is_empty() && s != "no")
+        .unwrap_or_else(|| "software".to_owned());
+    let dropped_frames: i64 = unsafe { mpv_ffi::get_property_str(handle, "frame-drop-count") }
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let audio_codec =
+        unsafe { mpv_ffi::get_property_str(handle, "audio-codec-name") }.unwrap_or_default();
+    let cache_bytes: i64 =
+        unsafe { mpv_ffi::get_property_str(handle, "demuxer-cache-state/fw-bytes") }
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+
+    ctx.emit(
+        "stats",
+        json!({
+            "videoCodec": video_codec,
+            "width": width,
+            "height": height,
+            "fps": fps,
+            "hwdec": hwdec,
+            "droppedFrames": dropped_frames,
+            "audioCodec": audio_codec,
+            "cacheBytes": cache_bytes,
+        }),
+    );
+}
+
+#[cfg(test)]
+mod load_tests {
+    use super::*;
+    #[test]
+    fn load_preserves_session_headers_and_initial_track_selection() {
+        let request = parse_load_request(&json!({
+            "url": " https://example.test/video ", "diagnosticId": 42,
+            "headers": {"Authorization": "A, B"}, "startSeconds": 2.5,
+            "audioTrack": 3, "subtitleTrack": 4, "paused": true,
+            "externalSubtitles": [{"url":"sub.srt", "select":true}]
+        }))
+        .unwrap();
+        assert_eq!(request.url, "https://example.test/video");
+        assert_eq!(request.diagnostic_id, 42);
+        assert_eq!(request.headers, [("Authorization".into(), "A, B".into())]);
+        assert_eq!(request.start_seconds, Some(2.5));
+        assert_eq!(request.audio_track, Some(3));
+        assert_eq!(request.subtitle_track.as_deref(), Some("4"));
+        assert!(request.external_subtitles[0].select && request.paused);
+        assert!(parse_load_request(&json!({"url": "  "})).is_none());
+    }
+}

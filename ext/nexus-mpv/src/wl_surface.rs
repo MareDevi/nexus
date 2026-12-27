@@ -23,7 +23,7 @@ use nexus_diagnostics::{Event, record};
 use nsh_platform_linux::{ComponentContext, NativeComponent};
 use serde_json::{Value as JsonValue, json};
 
-use crate::gl_surface::{
+use crate::playback::{
     HandlePtr, LoadRequest, PostLoadSelection, apply_load_request_raw, parse_load_request,
     run_mpv_event_loop,
 };
@@ -446,7 +446,7 @@ impl NativeComponent for MpvWaylandSurface {
                 self.inner.borrow_mut().mpv_config_dir = dir;
             }
             "initialShaders" => {
-                let shaders = crate::gl_surface::parse_shader_list(value);
+                let shaders = crate::playback::parse_shader_list(value);
                 self.inner.borrow_mut().initial_shaders = shaders;
             }
             _ => {}
@@ -460,108 +460,8 @@ impl NativeComponent for MpvWaylandSurface {
                     self.execute_load(req);
                 }
             }
-            "setPaused" => {
-                let paused = args.get("paused").and_then(|v| v.as_bool()).unwrap_or(false);
-                with_live_handle(&self.inner, |h| {
-                    let _ = unsafe {
-                        mpv_ffi::set_property_str(h, "pause", if paused { "yes" } else { "no" })
-                    };
-                });
-            }
-            "togglePause" => {
-                with_live_handle(&self.inner, |h| {
-                    let _ = unsafe { mpv_ffi::run_command(h, &["no-osd", "cycle", "pause"]) };
-                });
-            }
-            "seek" => {
-                if let Some(sec) = args.get("seconds").and_then(|v| v.as_f64()) {
-                    let s = format!("{:.3}", sec.max(0.0));
-                    with_live_handle(&self.inner, |h| {
-                        let _ = unsafe {
-                            mpv_ffi::run_command(h, &["no-osd", "seek", &s, "absolute"])
-                        };
-                    });
-                }
-            }
-            "seekRelative" => {
-                if let Some(delta) = args.get("seconds").and_then(|v| v.as_f64()) {
-                    let s = format!("{:.3}", delta);
-                    with_live_handle(&self.inner, |h| {
-                        let _ = unsafe {
-                            mpv_ffi::run_command(h, &["no-osd", "seek", &s, "relative"])
-                        };
-                    });
-                }
-            }
-            "setVolume" => {
-                if let Some(vol) = args.get("volume").and_then(|v| v.as_f64()) {
-                    let clamped = vol.clamp(0.0, 150.0);
-                    let s = format!("{:.1}", clamped);
-                    with_live_handle(&self.inner, |h| {
-                        let _ = unsafe { mpv_ffi::set_property_str(h, "volume", &s) };
-                    });
-                }
-            }
-            "setMute" => {
-                let muted = args.get("muted").and_then(|v| v.as_bool()).unwrap_or(false);
-                with_live_handle(&self.inner, |h| {
-                    let _ = unsafe {
-                        mpv_ffi::set_property_str(h, "mute", if muted { "yes" } else { "no" })
-                    };
-                });
-            }
-            "setSpeed" => {
-                if let Some(speed) = args.get("speed").and_then(|v| v.as_f64()) {
-                    let clamped = speed.clamp(0.25, 4.0);
-                    let s = format!("{:.2}", clamped);
-                    with_live_handle(&self.inner, |h| {
-                        let _ = unsafe { mpv_ffi::set_property_str(h, "speed", &s) };
-                    });
-                }
-            }
-            "setAudioTrack" => {
-                if let Some(id) = args.get("id").and_then(|v| v.as_i64()) {
-                    let s = id.to_string();
-                    with_live_handle(&self.inner, |h| {
-                        let _ = unsafe { mpv_ffi::set_property_str(h, "aid", &s) };
-                    });
-                }
-            }
-            "setSubtitleTrack" => {
-                let val = match args.get("id") {
-                    Some(JsonValue::String(s)) => s.clone(),
-                    Some(JsonValue::Number(n)) => n.to_string(),
-                    _ => "no".to_owned(),
-                };
-                with_live_handle(&self.inner, |h| {
-                    let _ = unsafe { mpv_ffi::set_property_str(h, "sid", &val) };
-                });
-            }
-            "addSubtitle" => {
-                if let Some(url) = args.get("url").and_then(|v| v.as_str()) {
-                    let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
-                    let lang = args.get("lang").and_then(|v| v.as_str()).unwrap_or("");
-                    with_live_handle(&self.inner, |h| {
-                        let _ = unsafe {
-                            mpv_ffi::run_command(
-                                h,
-                                &["no-osd", "sub-add", url, "select", title, lang],
-                            )
-                        };
-                    });
-                }
-            }
-            "keypress" => {
-                if let Some(key) = args.get("key").and_then(|v| v.as_str())
-                    && !key.trim().is_empty()
-                {
-                    with_live_handle(&self.inner, |h| {
-                        let _ = unsafe { mpv_ffi::run_command(h, &["keypress", key.trim()]) };
-                    });
-                }
-            }
             "setShaders" => {
-                let shaders = crate::gl_surface::parse_shader_list(args.get("shaders"));
+                let shaders = crate::playback::parse_shader_list(args.get("shaders"));
                 let mut guard = self.inner.borrow_mut();
                 if guard.external_config_active {
                     return;
@@ -605,7 +505,7 @@ impl NativeComponent for MpvWaylandSurface {
                 });
                 self.inner.borrow().paintable.clear();
             }
-            _ => {}
+            _ => with_live_handle(&self.inner, |h| crate::playback::playback_command(h, name, args)),
         }
     }
 }
