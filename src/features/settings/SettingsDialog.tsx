@@ -85,6 +85,7 @@ import {
 import { collections } from "../media/catalog";
 import { homeShelves, loadHomeFeed } from "../media/store";
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
+import { ShaderSettingsSection } from "./ShaderSettingsSection";
 import { ServerCardList } from "../servers/ServerCardList";
 
 export type SettingsSection = "appearance" | "playback" | "servers" | "trackers" | "diagnostics";
@@ -690,6 +691,10 @@ export function SettingsDialog(props: SettingsDialogProps) {
                       )}
                     </View>
                   </View>
+
+                  <Separator />
+
+                  <ShaderSettingsSection />
                 </View>
               ) : null}
 

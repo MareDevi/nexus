@@ -78,6 +78,7 @@ import {
 } from "../../lib/emby/store";
 
 import { changeLanguage, language, persistAppConfig } from "../../lib/config";
+import { ShaderSettingsSection } from "./ShaderSettingsSection";
 
 type SettingsSection = "appearance" | "playback" | "servers" | "trackers";
 
@@ -639,6 +640,10 @@ export function SettingsScreen(props: SettingsScreenProps) {
                         )}
                       </View>
                     </View>
+
+                    <Separator />
+
+                    <ShaderSettingsSection />
                   </View>
                 </CardContent>
               </Card>

@@ -650,6 +650,8 @@
     "copySuffix": "副本",
     "newCustomPreset": "新建自定义预设",
     "customNamePlaceholder": "输入预设名称",
+    "editPreset": "编辑管线",
+    "doneEditing": "完成",
     "deletePreset": "删除",
     "pipelineTitle": "着色器管线（按顺序执行）",
     "pipelineEmpty": "空管线（仅使用 MPV 高质量内置缩放）",

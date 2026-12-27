@@ -650,6 +650,8 @@
     "copySuffix": "Copy",
     "newCustomPreset": "New Custom Preset",
     "customNamePlaceholder": "Preset name",
+    "editPreset": "Edit Pipeline",
+    "doneEditing": "Done",
     "deletePreset": "Delete",
     "pipelineTitle": "Shader Pipeline (in execution order)",
     "pipelineEmpty": "Empty pipeline (MPV high-quality scaler only)",
