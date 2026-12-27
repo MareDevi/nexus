@@ -2,6 +2,7 @@ use super::*;
 use rusqlite::{Connection, Result, params};
 use std::collections::VecDeque;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
@@ -25,6 +26,9 @@ fn directory() -> Option<PathBuf> {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
     };
+    #[cfg(windows)]
+    let root = absolute("LOCALAPPDATA")?;
+    #[cfg(not(windows))]
     let root =
         absolute("XDG_STATE_HOME").or_else(|| absolute("HOME").map(|p| p.join(".local/state")))?;
     Some(root.join("nexus/logs"))
@@ -37,6 +41,7 @@ fn open_database() -> Result<Connection> {
     if !dir.symlink_metadata().map_err(|_| invalid())?.is_dir() {
         return Err(invalid());
     }
+    #[cfg(unix)]
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|_| invalid())?;
     let file = dir.join("history.sqlite3");
     let db = Connection::open_with_flags(
@@ -45,6 +50,7 @@ fn open_database() -> Result<Connection> {
             | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
             | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
+    #[cfg(unix)]
     fs::set_permissions(file, fs::Permissions::from_mode(0o600)).map_err(|_| invalid())?;
     db.busy_timeout(Duration::from_millis(60))?;
     init(&db)?;
