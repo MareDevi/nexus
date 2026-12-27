@@ -19,7 +19,10 @@
     "home": "Home",
     "library": "Library",
     "favorites": "Favorites",
-    "search": "Search"
+    "search": "Search",
+    "reduceMotion": "Reduce motion",
+    "systemMotion": "Reduced motion is enabled by your system.",
+    "motionHint": "Skip transitions while keeping focus and action feedback."
   },
   "source": {
     "connected": "Connected to %{name}",

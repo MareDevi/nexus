@@ -1,5 +1,5 @@
 import { t } from "nsh/i18n";
-import { Clipboard, Scroll, Text, View, signal } from "nsh";
+import { Clipboard, reduceMotion, Scroll, Text, View, signal } from "nsh";
 import {
   Badge,
   Button,
@@ -64,6 +64,7 @@ import {
   appearanceMode,
   loadCustomThemesFromJsonList,
   playerForceDark,
+  reduceAppMotion,
   setAppearancePreference,
   setRadiusPreference,
   setThemePresetPreference,
@@ -261,6 +262,24 @@ export function SettingsScreen(props: SettingsScreenProps) {
                           />
                         ))}
                       </View>
+                    </View>
+                    <View class="flex-row items-center justify-between gap-2">
+                      <View class="flex-1">
+                        <Text class="text-foreground font-medium">{t("common.reduceMotion")}</Text>
+                        <Text class="text-muted-foreground text-xs">
+                          {reduceMotion() ? t("common.systemMotion") : t("common.motionHint")}
+                        </Text>
+                      </View>
+                      <Switch
+                        checked={reduceMotion() || reduceAppMotion()}
+                        disabled={reduceMotion()}
+                        accessibilityLabel={t("common.reduceMotion")}
+                        onCheckedChange={e => {
+                          const previous = reduceAppMotion();
+                          reduceAppMotion.set(e.checked);
+                          if (!persistAppConfig()) reduceAppMotion.set(previous);
+                        }}
+                      />
                     </View>
                     <View
                       style={{

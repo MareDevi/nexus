@@ -16,6 +16,7 @@ export interface ThemePreferences {
   presetId: string;
   radiusPx: RadiusPresetPx;
   playerForceDark: boolean;
+  reduceMotion: boolean;
 }
 
 export const DEFAULT_THEME_PREFERENCES: ThemePreferences = {
@@ -23,12 +24,14 @@ export const DEFAULT_THEME_PREFERENCES: ThemePreferences = {
   presetId: "nexus-neutral",
   radiusPx: DEFAULT_RADIUS_PX,
   playerForceDark: true,
+  reduceMotion: false,
 };
 
 export const appearanceMode = signal<AppearanceMode>(DEFAULT_THEME_PREFERENCES.appearance);
 export const activePresetId = signal<string>(DEFAULT_THEME_PREFERENCES.presetId);
 export const activeRadiusPx = signal<RadiusPresetPx>(DEFAULT_THEME_PREFERENCES.radiusPx);
 export const playerForceDark = signal<boolean>(DEFAULT_THEME_PREFERENCES.playerForceDark);
+export const reduceAppMotion = signal(DEFAULT_THEME_PREFERENCES.reduceMotion);
 export const customThemePresets = signal<ThemePreset[]>([]);
 
 export function allThemePresets(): ThemePreset[] {
@@ -89,6 +92,7 @@ export function hydrateThemePreferences(prefs: Partial<ThemePreferences> | null 
   ) {
     activeRadiusPx.set(prefs.radiusPx);
   }
+  reduceAppMotion.set(prefs?.reduceMotion === true);
   if (typeof prefs?.playerForceDark === "boolean") {
     playerForceDark.set(prefs.playerForceDark);
   }
@@ -101,5 +105,6 @@ export function snapshotThemePreferences(): ThemePreferences {
     presetId: activePresetId(),
     radiusPx: activeRadiusPx(),
     playerForceDark: playerForceDark(),
+    reduceMotion: reduceAppMotion(),
   };
 }

@@ -19,7 +19,10 @@
     "home": "首页",
     "library": "媒体库",
     "favorites": "收藏",
-    "search": "搜索"
+    "search": "搜索",
+    "reduceMotion": "减少动态效果",
+    "systemMotion": "系统已开启减少动态效果。",
+    "motionHint": "跳过界面过渡，保留焦点与操作反馈。"
   },
   "source": {
     "connected": "已连接到 %{name}",
