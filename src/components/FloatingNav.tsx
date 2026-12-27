@@ -1,3 +1,4 @@
+import { transition } from "../theme/motion";
 import { t } from "nsh/i18n";
 import { Text, View } from "nsh";
 import { Button } from "nsh-shadcn";
@@ -48,6 +49,7 @@ export function FloatingNav(props: FloatingNavProps) {
       >
         {props.showBack || props.route === "settings" ? (
           <Button
+            style={transition()}
             label={t("common.back")}
             icon="chevron-left"
             variant="ghost"
@@ -67,18 +69,21 @@ export function FloatingNav(props: FloatingNavProps) {
         style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
       >
         <Button
+          style={transition()}
           label={t("common.home")}
           variant={props.route === "home" && !props.showBack ? "secondary" : "ghost"}
           size="sm"
           onPress={() => props.onNavigate("home")}
         />
         <Button
+          style={transition()}
           label={t("common.library")}
           variant={props.route === "library" && !props.showBack ? "secondary" : "ghost"}
           size="sm"
           onPress={() => props.onNavigate("library")}
         />
         <Button
+          style={transition()}
           label={t("common.favorites")}
           variant={props.route === "favorites" && !props.showBack ? "secondary" : "ghost"}
           size="sm"
@@ -97,6 +102,7 @@ export function FloatingNav(props: FloatingNavProps) {
         }}
       >
         <Button
+          style={transition()}
           label={t("common.search")}
           icon="search"
           variant="ghost"
@@ -105,6 +111,7 @@ export function FloatingNav(props: FloatingNavProps) {
         />
         {props.serverName ? (
           <Button
+            style={transition()}
             label={props.serverName}
             variant="ghost"
             size="sm"
@@ -112,6 +119,7 @@ export function FloatingNav(props: FloatingNavProps) {
           />
         ) : null}
         <Button
+          style={transition()}
           icon="settings"
           variant={props.route === "settings" ? "secondary" : "ghost"}
           size="icon-sm"

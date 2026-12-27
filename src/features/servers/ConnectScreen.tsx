@@ -1,3 +1,4 @@
+import { contentMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { Scroll, Text, View, signal } from "nsh";
 import {
@@ -121,8 +122,9 @@ export function ConnectScreen(props: ConnectScreenProps) {
     }
   }
 
+  const entrance = contentMotion();
   return (
-    <View class="flex-1 bg-background text-foreground" style={{ flex: 1 }}>
+    <View class="flex-1 bg-background text-foreground" style={{ flex: 1, ...entrance }}>
       <View
         class="w-full px-8 py-3 border-b border-border"
         style={{
@@ -136,6 +138,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
         </Text>
 
         <Button
+          style={transition()}
           label={t("common.settings")}
           icon="settings"
           variant="ghost"
@@ -172,6 +175,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
 
             <View style={{ flexDirection: "row", gap: 8 }}>
               <Button
+                style={transition()}
                 label={scanning() ? t("source.scanning") : t("source.scan")}
                 icon="search"
                 variant="outline"
@@ -180,6 +184,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                 onPress={handleLanScan}
               />
               <Button
+                style={transition()}
                 label={t("source.add")}
                 icon="plus"
                 variant="default"
@@ -222,6 +227,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                   </View>
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                     <Button
+                      style={transition()}
                       label={t("source.open")}
                       size="sm"
                       variant="secondary"
@@ -229,6 +235,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                       onPress={() => void handleSelectSaved(srv.id)}
                     />
                     <Button
+                      style={transition()}
                       icon="trash-2"
                       size="icon-sm"
                       variant="ghost"
@@ -265,6 +272,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                     </Text>
                   </View>
                   <Button
+                    style={transition()}
                     label={t("source.connect")}
                     size="sm"
                     variant="ghost"
@@ -356,6 +364,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                   />
                 </View>
                 <Button
+                  style={transition()}
                   icon={showPassword() ? "eye-off" : "eye"}
                   variant="outline"
                   size="icon"
@@ -368,12 +377,14 @@ export function ConnectScreen(props: ConnectScreenProps) {
 
           <DialogFooter>
             <Button
+              style={transition()}
               label={t("common.cancel")}
               variant="outline"
               disabled={connecting()}
               onPress={() => addDialogOpen.set(false)}
             />
             <Button
+              style={transition()}
               label={connecting() ? t("source.connecting") : t("source.submit")}
               icon="plus"
               variant="default"

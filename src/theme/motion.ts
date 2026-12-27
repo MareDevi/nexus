@@ -1,4 +1,4 @@
-import { Animated, createAnimatedValue, Easing, effect, reduceMotion } from "nsh";
+import { Animated, createAnimatedValue, Easing, effect, reduceMotion, untracked } from "nsh";
 import { reduceAppMotion } from "./store";
 
 const duration = { fast: 120, enter: 180, exit: 120, change: 220 } as const;
@@ -16,7 +16,7 @@ export function transition(property = "colors, opacity") {
 }
 
 export function contentMotion(key?: () => unknown) {
-  const opacity = createAnimatedValue(1);
+  const opacity = createAnimatedValue(untracked(reducedMotion) ? 1 : 0);
   let previous: unknown;
   let initial = true;
   effect(() => {
@@ -25,11 +25,7 @@ export function contentMotion(key?: () => unknown) {
     const entering = initial;
     initial = false;
     previous = next;
-    if (reducedMotion()) {
-      opacity.set(1);
-      return;
-    }
-    if (!changed) {
+    if (reducedMotion() || !changed) {
       opacity.set(1);
       return;
     }

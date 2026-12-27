@@ -1,3 +1,4 @@
+import { reducedMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { mediaLayout, visibleCards } from "../../theme/media";
 import { Scroll, Text, View, type JSX, type ScrollRef } from "nsh";
@@ -20,7 +21,7 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
   function scrollBy(delta: number) {
     const next = Math.max(0, currentX + delta);
     currentX = next;
-    scrollRef?.scrollTo({ x: next, animated: true });
+    scrollRef?.scrollTo({ x: next, animated: !reducedMotion() });
   }
 
   return (
@@ -44,6 +45,7 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
         <View style={{ flexDirection: "row", alignItems: "center", gap: mediaLayout.actionGap }}>
           {props.action}
           <Button
+            style={transition()}
             icon="chevron-left"
             variant="ghost"
             size="icon-xs"
@@ -51,6 +53,7 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
             onPress={() => scrollBy(-step())}
           />
           <Button
+            style={transition()}
             icon="chevron-right"
             variant="ghost"
             size="icon-xs"
