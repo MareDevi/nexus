@@ -2,7 +2,7 @@ import { registerSourceTeardown } from "./src/lib/emby/store";
 import { featuredItem } from "./src/features/media/catalog";
 import { Diagnostics } from "nexus-native";
 import { record } from "./src/lib/diagnostics";
-import { batch, mount, signal, View } from "nsh";
+import { batch, effect, keymap, mount, signal, View } from "nsh";
 import { Application, Window } from "nsh/desktop";
 import { Toaster } from "nsh-shadcn";
 import type { PosterOrigin, PosterPair, PosterRoute } from "./src/components/media/PosterTile";
@@ -24,8 +24,7 @@ import {
 import { PlayerScreen } from "./src/features/player/PlayerScreen";
 import { startPlaybackSession, stopPlaybackSession } from "./src/features/player/store";
 import { ConnectScreen } from "./src/features/servers/ConnectScreen";
-import { DiagnosticsScreen } from "./src/features/diagnostics/DiagnosticsScreen";
-import { SettingsScreen } from "./src/features/settings/SettingsScreen";
+import { SettingsDialog } from "./src/features/settings/SettingsDialog";
 import type { EmbyMediaItem } from "./src/lib/emby/media";
 import type { PlaybackSelection } from "./src/lib/emby/playback";
 import { activeServer, bootstrapAppState } from "./src/lib/config";
@@ -37,13 +36,63 @@ Application.on("quit", async () => {
 bootstrapAppState();
 if (activeServer()) void loadHomeFeed();
 
-type AppScreen = "connect" | "shell" | "detail" | "settings" | "diagnostics" | "player";
+type AppScreen = "connect" | "shell" | "detail" | "player";
 
 function App() {
   const screen = signal<AppScreen>(activeServer() ? "shell" : "connect");
   const returnScreen = signal<Exclude<AppScreen, "player">>("shell");
   const route = signal<TopRoute>("home");
   const searchOpen = signal<boolean>(false);
+  const settingsOpen = signal<boolean>(false);
+  const homeScrolled = signal<boolean>(false);
+  const detailScrolled = signal<boolean>(false);
+
+  effect(() => {
+    const unbindSearchCmd = keymap.bind("cmd+k", () => {
+      if (screen() === "player" || screen() === "connect") return;
+      settingsOpen.set(false);
+      searchOpen.set(true);
+    }, { when: "always", overFocused: true });
+    const unbindSearchCtrl = keymap.bind("ctrl+k", () => {
+      if (screen() === "player" || screen() === "connect") return;
+      settingsOpen.set(false);
+      searchOpen.set(true);
+    }, { when: "always", overFocused: true });
+    const unbindSettingsCmd = keymap.bind("cmd+,", () => {
+      if (screen() === "player") return;
+      searchOpen.set(false);
+      settingsOpen.set(!settingsOpen());
+    }, { when: "always", overFocused: true });
+    const unbindSettingsCtrl = keymap.bind("ctrl+,", () => {
+      if (screen() === "player") return;
+      searchOpen.set(false);
+      settingsOpen.set(!settingsOpen());
+    }, { when: "always", overFocused: true });
+    const unbindEsc = keymap.bind("escape", () => {
+      if (screen() === "player") return;
+      if (settingsOpen()) {
+        settingsOpen.set(false);
+        return;
+      }
+      if (searchOpen()) {
+        searchOpen.set(false);
+        return;
+      }
+      if (screen() === "detail") {
+        returning = origin;
+        origin = undefined;
+        detailScrolled.set(false);
+        screen.set("shell");
+      }
+    }, { when: "always" });
+    return () => {
+      unbindSearchCmd();
+      unbindSearchCtrl();
+      unbindSettingsCmd();
+      unbindSettingsCtrl();
+      unbindEsc();
+    };
+  });
 
   const detailPoster = signal<PosterPair>();
   let origin: PosterOrigin | undefined;
@@ -78,6 +127,7 @@ function App() {
     }
     returning = undefined;
     batch(() => {
+      detailScrolled.set(false);
       detailPoster.set(detailEntry === "open" ? poster : undefined);
       void loadMediaDetail(itemId);
       screen.set("detail");
@@ -87,7 +137,7 @@ function App() {
   function handleNavigate(next: TopRoute) {
     returning = undefined;
     if (next === "settings") {
-      screen.set("settings");
+      settingsOpen.set(true);
       return;
     }
     route.set(next);
@@ -140,7 +190,13 @@ function App() {
         open={searchOpen()}
         onOpenChange={(open) => searchOpen.set(open)}
         onSelectMedia={(itemId) => openMediaDetail(itemId)}
-        onOpenSettings={() => screen.set("settings")}
+        onOpenSettings={() => settingsOpen.set(true)}
+        onOpenConnect={() => screen.set("connect")}
+      />
+
+      <SettingsDialog
+        open={settingsOpen()}
+        onOpenChange={(open) => settingsOpen.set(open)}
         onOpenConnect={() => screen.set("connect")}
       />
 
@@ -148,23 +204,12 @@ function App() {
         <ConnectScreen
           onConnected={() => {
             returning = undefined;
+            homeScrolled.set(false);
             route.set("home");
             screen.set("shell");
             void loadHomeFeed(true);
           }}
-          onOpenSettings={() => screen.set("settings")}
-        />
-      ) : null}
-
-      {screen() === "diagnostics" ? (
-        <DiagnosticsScreen onBack={() => screen.set("settings")} />
-      ) : null}
-
-      {screen() === "settings" ? (
-        <SettingsScreen
-          onDiagnostics={() => screen.set("diagnostics")}
-          onBack={() => screen.set(activeServer() ? "shell" : "connect")}
-          onOpenConnect={() => screen.set("connect")}
+          onOpenSettings={() => settingsOpen.set(true)}
         />
       ) : null}
 
@@ -173,10 +218,13 @@ function App() {
           <FloatingNav
             route={route()}
             overlay
+            scrolled={detailScrolled()}
+            settingsOpen={settingsOpen()}
             showBack
             onBack={() => {
               returning = origin;
               origin = undefined;
+              detailScrolled.set(false);
               screen.set("shell");
             }}
             serverName={activeServer()?.name ?? null}
@@ -187,6 +235,7 @@ function App() {
           <DetailScreen
             poster={detailPoster()}
             animateEntry={detailEntry === "open"}
+            onScrolledChange={(scrolled) => detailScrolled.set(scrolled)}
             onOpenDetail={openMediaDetail}
             onPlayItem={(item, selection) => handlePlayRequest(item, selection)}
           />
@@ -200,6 +249,8 @@ function App() {
           <FloatingNav
             route={route()}
             overlay={route() === "home"}
+            scrolled={route() === "home" ? homeScrolled() : false}
+            settingsOpen={settingsOpen()}
             serverName={activeServer()?.name ?? null}
             onNavigate={handleNavigate}
             onOpenConnect={() => screen.set("connect")}
@@ -209,6 +260,7 @@ function App() {
           {route() === "home" ? (
             <HomeScreen
               restorePoster={restorePoster}
+              onScrolledChange={(scrolled) => homeScrolled.set(scrolled)}
               onOpenDetail={openMediaDetail}
               onSelectLibrary={(libraryId) => {
                 route.set("library");

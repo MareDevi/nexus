@@ -1,4 +1,5 @@
 import { contentMotion, favoriteAccentMotion, staggeredReveal, transition } from "../../theme/motion";
+import { uiLayout } from "../../theme/layout";
 import { MotionPopover } from "../../components/MotionPopover";
 import { t } from "nsh/i18n";
 import { sources } from "../../sources";
@@ -59,6 +60,7 @@ export interface DetailScreenProps {
   animateEntry: boolean;
   poster?: PosterPair;
   onOpenDetail: (itemId: string) => void;
+  onScrolledChange?: (scrolled: boolean) => void;
   onPlayItem: (
     item: EmbyMediaItem,
     selection?: {
@@ -128,7 +130,12 @@ export function DetailScreen(props: DetailScreenProps) {
   }
 
   return (
-    <Scroll style={{ flex: 1, ...entrance }} contentStyle={{ width: "100%" }} smoothWheel>
+    <Scroll
+      style={{ flex: 1, ...entrance }}
+      contentStyle={{ width: "100%" }}
+      smoothWheel
+      onScroll={(e) => props.onScrolledChange?.(e.offset.y > uiLayout.scrollThreshold)}
+    >
       <View class="bg-background" style={{ width: "100%", paddingBottom: 64 }}>
         {showDetailSkeleton() || !detailItem() ? (
           <View class="px-8 pt-24 pb-8" style={{ gap: 24 }}>

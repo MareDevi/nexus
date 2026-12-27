@@ -10,7 +10,9 @@ export type TopRoute = (typeof sections)[number] | "settings";
 export interface FloatingNavProps {
   route: TopRoute;
   overlay?: boolean;
+  scrolled?: boolean;
   showBack?: boolean;
+  settingsOpen?: boolean;
   onBack?: () => void;
   serverName?: string | null;
   onNavigate: (next: TopRoute) => void;
@@ -19,9 +21,14 @@ export interface FloatingNavProps {
 }
 
 export function FloatingNav(props: FloatingNavProps) {
+  const showBackdrop = () => !props.overlay || Boolean(props.scrolled);
   return (
     <View
-      class={props.overlay ? "w-full px-8 py-4" : "w-full px-8 py-4 bg-background border-b border-border"}
+      class={
+        showBackdrop()
+          ? "w-full px-8 py-4 bg-background/90 border-b border-border"
+          : "w-full px-8 py-4"
+      }
       style={
         props.overlay
           ? {
@@ -122,7 +129,7 @@ export function FloatingNav(props: FloatingNavProps) {
         <Button
           style={transition()}
           icon="settings"
-          variant={props.route === "settings" ? "secondary" : "ghost"}
+          variant={props.settingsOpen || props.route === "settings" ? "secondary" : "ghost"}
           size="icon-sm"
           accessibilityLabel={t("common.appSettings")}
           onPress={() => props.onNavigate("settings")}

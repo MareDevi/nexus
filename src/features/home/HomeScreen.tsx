@@ -1,4 +1,5 @@
 import { cardFeedback, heroBackdropMask, heroDotStyle, heroMotion, popupTransition, reducedMotion, transition } from "../../theme/motion";
+import { uiLayout } from "../../theme/layout";
 import { t } from "nsh/i18n";
 import { mediaLayout } from "../../theme/media";
 import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
@@ -30,6 +31,7 @@ function runtimeLabel(seconds?: number): string {
 export interface HomeScreenProps extends PosterNavigation {
   onSelectLibrary: (libraryId?: string) => void;
   onPlayItem: (id: string) => void;
+  onScrolledChange?: (scrolled: boolean) => void;
 }
 
 export function HomeScreen(props: HomeScreenProps) {
@@ -95,7 +97,10 @@ export function HomeScreen(props: HomeScreenProps) {
       contentStyle={{ width: "100%" }}
       smoothWheel
       contentOffset={{ y: browsePosition.home }}
-      onScroll={e => { browsePosition.home = e.offset.y; }}
+      onScroll={e => {
+        browsePosition.home = e.offset.y;
+        props.onScrolledChange?.(e.offset.y > uiLayout.scrollThreshold);
+      }}
     >
       <View class="bg-background" style={{ width: "100%", paddingBottom: 64 }}>
         {showHomeSkeleton() ? (
