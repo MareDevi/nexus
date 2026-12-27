@@ -54,6 +54,7 @@ import {
 } from "../media/store";
 
 export interface DetailScreenProps {
+  animateEntry: boolean;
   onOpenDetail: (itemId: string) => void;
   onPlayItem: (
     item: EmbyMediaItem,
@@ -101,7 +102,7 @@ export function DetailScreen(props: DetailScreenProps) {
     }
   }
 
-  const entrance = contentMotion(() => detailItem()?.Id);
+  const entrance = contentMotion(() => detailItem()?.Id, props.animateEntry);
   const srv = activeServer();
   const serverUrl = srv?.url ?? "";
 

@@ -2,7 +2,7 @@ import { registerSourceTeardown } from "./src/lib/emby/store";
 import { featuredItem } from "./src/features/media/catalog";
 import { Diagnostics } from "nexus-native";
 import { record } from "./src/lib/diagnostics";
-import { mount, signal, View } from "nsh";
+import { batch, mount, signal, View } from "nsh";
 import { Application, Window } from "nsh/desktop";
 import { Toaster } from "nsh-shadcn";
 import type { PosterOrigin } from "./src/components/media/PosterTile";
@@ -32,10 +32,6 @@ record("app.start", 0);
 Application.on("quit", async () => {
   await Diagnostics.query('{"quit":true}').catch(() => undefined);
 });
-registerSourceTeardown(() => {
-  void stopPlaybackSession();
-  resetMediaCaches();
-});
 bootstrapAppState();
 if (activeServer()) void loadHomeFeed();
 
@@ -49,6 +45,16 @@ function App() {
 
   let origin: PosterOrigin | undefined;
   let returning: PosterOrigin | undefined;
+  let detailEntry: "open" | "replace" | "resume" = "open";
+  const posterSession = signal(0);
+
+  registerSourceTeardown(() => {
+    posterSession.set(posterSession() + 1);
+    origin = undefined;
+    returning = undefined;
+    void stopPlaybackSession();
+    resetMediaCaches();
+  });
 
   function restorePoster(section: string, itemId: string) {
     if (returning?.section !== section || returning.itemId !== itemId) return false;
@@ -57,9 +63,13 @@ function App() {
   }
 
   function openMediaDetail(itemId: string, section?: string) {
-    if (screen() !== "detail") origin = section ? { section, itemId } : undefined;
-    screen.set("detail");
-    void loadMediaDetail(itemId);
+    detailEntry = screen() === "detail" ? "replace" : "open";
+    if (detailEntry === "open") origin = section ? { section, itemId } : undefined;
+    returning = undefined;
+    batch(() => {
+      void loadMediaDetail(itemId);
+      screen.set("detail");
+    });
   }
 
   function handleNavigate(next: TopRoute) {
@@ -95,6 +105,7 @@ function App() {
   function handleExitPlayer() {
     void stopPlaybackSession();
     const back = returnScreen();
+    if (back === "detail") detailEntry = "resume";
     screen.set(back);
     if (back === "detail") {
       const currentDetail = detailItem();
@@ -106,6 +117,7 @@ function App() {
 
   return (
     <View
+      sharedScope={`posters-${posterSession()}`}
       class={screen() === "player" ? "flex-1 text-foreground" : "flex-1 bg-background text-foreground"}
       style={{ flex: 1 }}
     >
@@ -151,6 +163,7 @@ function App() {
             showBack
             onBack={() => {
               returning = origin;
+              origin = undefined;
               screen.set("shell");
             }}
             serverName={activeServer()?.name ?? null}
@@ -159,6 +172,7 @@ function App() {
             onOpenSearch={() => searchOpen.set(true)}
           />
           <DetailScreen
+            animateEntry={detailEntry === "open"}
             onOpenDetail={openMediaDetail}
             onPlayItem={(item, selection) => handlePlayRequest(item, selection)}
           />
