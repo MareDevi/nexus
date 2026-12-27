@@ -1,7 +1,16 @@
 import { Animated, computed, createAnimatedValue, Easing, effect, reduceMotion, signal, untracked } from "nsh";
 import { reduceAppMotion } from "./store";
 
-const duration = { fast: 120, enter: 180, exit: 120, change: 220 } as const;
+export const duration = {
+  fast: 120,
+  enter: 180,
+  exit: 120,
+  change: 220,
+  posterEnter: 320,
+  posterReturn: 260,
+  accent: 300,
+  reveal: 35,
+} as const;
 
 export function reducedMotion() {
   return reduceAppMotion() || reduceMotion();
@@ -15,28 +24,37 @@ export function transition(property = "colors, opacity") {
   } as const;
 }
 
-export function contentMotion(key?: () => unknown) {
-  const opacity = createAnimatedValue(untracked(reducedMotion) ? 1 : 0);
+export function contentMotion(key?: () => unknown, animateEntry = true) {
+  const opacity = createAnimatedValue(animateEntry && !untracked(reducedMotion) ? 0 : 1);
   let previous: unknown;
   let initial = true;
+  let settled = true;
   effect(() => {
     const next = key?.();
-    const changed = initial || next !== previous;
     const entering = initial;
+    const changed = entering ? animateEntry : next !== previous;
     initial = false;
     previous = next;
     if (reducedMotion() || !changed) {
+      settled = true;
       opacity.set(1);
       return;
     }
-    opacity.set(entering ? 0 : 0.72);
+    if (!entering && settled) opacity.set(0.72);
+    settled = false;
     const animation = Animated.timing(opacity, {
       toValue: 1,
       duration: entering ? duration.enter : duration.change,
       easing: entering ? Easing.out(Easing.cubic) : Easing.inOut(Easing.quad),
     });
-    void animation.start();
-    return () => animation.stop();
+    let current = true;
+    void animation.start(({ finished }) => {
+      if (current && finished) settled = true;
+    });
+    return () => {
+      current = false;
+      animation.stop();
+    };
   });
   return { opacity };
 }
