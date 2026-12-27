@@ -69,7 +69,7 @@ export const playerSelectedSubId = signal<string>("no");
 
 export const playerOsdVisible = signal<boolean>(true);
 export const playerPointerInOsd = signal<boolean>(false);
-export const playerActivePopover = signal<"tracks" | "speed" | null>(null);
+export const playerActivePopover = signal<"tracks" | "speed" | "shaders" | null>(null);
 
 let activeReporter: PlaybackReporter | null = null;
 let osdHideTimer: ReturnType<typeof setTimeout> | null = null;
@@ -239,7 +239,7 @@ export function setPointerInOsd(inside: boolean): void {
   }
 }
 
-export function setActivePlayerPopover(popover: "tracks" | "speed" | null): void {
+export function setActivePlayerPopover(popover: "tracks" | "speed" | "shaders" | null): void {
   playerActivePopover.set(popover);
   if (popover !== null) {
     playerOsdVisible.set(true);

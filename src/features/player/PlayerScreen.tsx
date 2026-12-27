@@ -6,6 +6,7 @@ import { t } from "nsh/i18n";
 import {
   computed,
   effect,
+  Scroll,
   signal,
   Text,
   View,
@@ -25,8 +26,17 @@ import {
   playbackAutoSkipIntro,
   playbackHwdec,
   playbackMpvConfigDir,
+  playbackShaders,
   playbackSubFontsDir,
 } from "./preferences";
+import {
+  findPresetByShortcut,
+  formatShaderSummary,
+  resolveActiveShaderPreset,
+  resolveAllShaderPresets,
+  type ResolvedShaderPreset,
+} from "./shaders";
+import { persistAppConfig } from "../../lib/config";
 import {
   activeVisibleSkipSegment,
   applyMpvState,
@@ -114,6 +124,28 @@ export function PlayerScreen(props: PlayerScreenProps) {
   }
 
   const isFullscreen = signal<boolean>(false);
+  const isExternalMpv = computed(() => Boolean(playbackMpvConfigDir().trim()));
+  const allShaderPresets = computed(() => resolveAllShaderPresets(playbackShaders()));
+  const activeShaderPreset = computed(() => resolveActiveShaderPreset(playbackShaders()));
+
+  function shaderPresetDisplayName(preset: ResolvedShaderPreset): string {
+    return preset.nameKey ? t(preset.nameKey as Parameters<typeof t>[0]) : preset.name;
+  }
+
+  function handleSelectShaderPreset(preset: ResolvedShaderPreset) {
+    const current = playbackShaders();
+    playbackShaders.set({
+      ...current,
+      activePresetId: preset.id,
+    });
+    persistAppConfig();
+    sendCommand("setShaders", { shaders: preset.shaders });
+    setActivePlayerPopover(null);
+    if (!playerLoading() && !playerBuffering() && !playerError()) {
+      pauseCue.pulse(t("shaders.switchedCue", { name: shaderPresetDisplayName(preset) }));
+    }
+    pokePlayerOsd();
+  }
 
   const win = (() => {
     try {
@@ -249,10 +281,14 @@ export function PlayerScreen(props: PlayerScreenProps) {
     );
     const action = hasModifier ? null : resolvePlayerShortcut(e.key);
     if (!action) {
-      if (playbackMpvConfigDir().trim()) {
-        const mpvKey = formatMpvKeyName(e);
-        if (mpvKey) {
-          sendCommand("keypress", { key: mpvKey });
+      const mpvKey = formatMpvKeyName(e);
+      if (!mpvKey) return;
+      if (isExternalMpv()) {
+        sendCommand("keypress", { key: mpvKey });
+      } else {
+        const matched = findPresetByShortcut(mpvKey, playbackShaders());
+        if (matched) {
+          handleSelectShaderPreset(matched);
         }
       }
       return;
@@ -402,6 +438,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
         hwdec={playbackHwdec()}
         subFontsDir={playbackSubFontsDir()}
         mpvConfigDir={playbackMpvConfigDir()}
+        initialShaders={isExternalMpv() ? [] : activeShaderPreset().shaders}
         style={{
           position: "absolute",
           top: 0,
@@ -958,6 +995,85 @@ export function PlayerScreen(props: PlayerScreenProps) {
                   ))}
                 </PopoverContent>
               </MotionPopover>
+
+              {!isExternalMpv() ? (
+                <MotionPopover
+                  open={playerActivePopover() === "shaders"}
+                  onOpenChange={(e) => setActivePlayerPopover(e.open ? "shaders" : null)}
+                  placement="top"
+                  align="end"
+                  offset={10}
+                  trigger={
+                    <Button
+                      label={t("shaders.button")}
+                      icon="settings-2"
+                      onPress={() => setActivePlayerPopover("shaders")}
+                      variant={
+                        playerActivePopover() === "shaders" || activeShaderPreset().id !== "off"
+                          ? "secondary"
+                          : "ghost"
+                      }
+                      size="sm"
+                    />
+                  }
+                >
+                  <PopoverContent class="w-80 max-h-96 p-2.5 gap-2">
+                    <View class="px-2 py-1 gap-0.5">
+                      <Text class="text-muted-foreground font-semibold text-xs">
+                        {t("shaders.popoverTitle")}
+                      </Text>
+                      <Text class="text-muted-foreground text-xs">
+                        {activeShaderPreset().shaders.length > 0
+                          ? formatShaderSummary(activeShaderPreset().shaders)
+                          : t("shaders.currentOff")}
+                      </Text>
+                    </View>
+                    <Separator />
+                    <Scroll class="max-h-72" smoothWheel>
+                      <View class="gap-1">
+                        {allShaderPresets()
+                          .filter((p) => p.builtin)
+                          .map((preset) => {
+                            const label = preset.shortcut
+                              ? `${shaderPresetDisplayName(preset)}  [${preset.shortcut}]`
+                              : shaderPresetDisplayName(preset);
+                            return (
+                              <Button
+                                label={label}
+                                variant={activeShaderPreset().id === preset.id ? "secondary" : "ghost"}
+                                size="sm"
+                                onPress={() => handleSelectShaderPreset(preset)}
+                              />
+                            );
+                          })}
+                        {allShaderPresets().some((p) => !p.builtin) ? (
+                          <View class="gap-1 pt-1">
+                            <Separator />
+                            <Text class="text-muted-foreground font-semibold text-xs px-2 py-1">
+                              {t("shaders.customGroup")}
+                            </Text>
+                            {allShaderPresets()
+                              .filter((p) => !p.builtin)
+                              .map((preset) => {
+                                const label = preset.shortcut
+                                  ? `${preset.name}  [${preset.shortcut}]`
+                                  : preset.name;
+                                return (
+                                  <Button
+                                    label={label}
+                                    variant={activeShaderPreset().id === preset.id ? "secondary" : "ghost"}
+                                    size="sm"
+                                    onPress={() => handleSelectShaderPreset(preset)}
+                                  />
+                                );
+                              })}
+                          </View>
+                        ) : null}
+                      </View>
+                    </Scroll>
+                  </PopoverContent>
+                </MotionPopover>
+              ) : null}
 
               <Button
                 label={t("player.stats")}

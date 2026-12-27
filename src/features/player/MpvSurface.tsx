@@ -66,6 +66,7 @@ export interface MpvSurfaceProps {
   hwdec?: string;
   subFontsDir?: string;
   mpvConfigDir?: string;
+  initialShaders?: string[];
 }
 
 export interface MpvSurfaceEvents {
@@ -84,7 +85,7 @@ export interface MpvSurfaceEvents {
 export const MpvSurface = nativeComponent<MpvSurfaceProps, MpvSurfaceEvents>(
   "nexus/mpv-surface",
   {
-    props: ["hwdec", "subFontsDir", "mpvConfigDir"],
+    props: ["hwdec", "subFontsDir", "mpvConfigDir", "initialShaders"],
     events: ["ready", "state", "tracks", "stats", "error", "debug"],
   },
 );
