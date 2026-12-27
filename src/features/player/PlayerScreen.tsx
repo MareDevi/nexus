@@ -1,4 +1,6 @@
 import { overlayMotion, reducedMotion, scrubTrackStyle, transientFeedbackMotion, transition } from "../../theme/motion";
+import { uiLayout } from "../../theme/layout";
+import { computeBufferSegment } from "./bufferBar";
 import { MotionPopover } from "../../components/MotionPopover";
 import { t } from "nsh/i18n";
 import {
@@ -368,12 +370,9 @@ export function PlayerScreen(props: PlayerScreenProps) {
       }));
   });
 
-  const bufferRatio = computed(() => {
-    const dur = playerDuration();
-    return dur > 0
-      ? Math.min(1, Math.max(0, (displayPos() + playerCacheDuration()) / dur))
-      : 0;
-  });
+  const bufferSegment = computed(() =>
+    computeBufferSegment(displayPos(), playerCacheDuration(), playerDuration()),
+  );
 
   return (
     <View
@@ -725,46 +724,11 @@ export function PlayerScreen(props: PlayerScreenProps) {
         >
           {/* Chapter Seek Bar */}
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-            <Text style={{ color: "#fafafa", fontSize: 12, minWidth: 56 }}>
+            <Text class="tabular-nums" style={{ color: "#fafafa", fontSize: 12, minWidth: uiLayout.playerBuffer.timeMinWidth }}>
               {formatPlaybackClock(displayPos())}
             </Text>
 
             <View style={{ flex: 1, position: "relative", justifyContent: "center", height: 22 }}>
-              {/* Buffer indicator track */}
-              {bufferRatio() > 0 ? (
-                <View
-                  style={{
-                    position: "absolute",
-                    left: 0,
-                    width: `${Math.round(bufferRatio() * 100)}%`,
-                    height: 4,
-                    borderRadius: 99,
-                    backgroundColor: "rgba(255,255,255,0.24)",
-                    ...scrubTrackStyle(playerScrubPreview() !== null),
-                  }}
-                />
-              ) : null}
-
-              {/* Chapter tick marks */}
-              {(() => {
-                const plan = playerPlan();
-                const dur = playerDuration();
-                if (!plan || dur <= 0) return null;
-                return plan.chapters
-                  .filter((ch) => ch.startSeconds > 2 && ch.startSeconds < dur - 2)
-                  .map((ch) => (
-                    <View
-                      style={{
-                        position: "absolute",
-                        left: `${Math.min(99, Math.max(1, (ch.startSeconds / dur) * 100))}%`,
-                        width: 2,
-                        height: 8,
-                        backgroundColor: "rgba(255,255,255,0.55)",
-                      }}
-                    />
-                  ));
-              })()}
-
               <Slider
                 value={[playerDuration() > 0 ? Math.min(playerDuration(), displayPos()) : 0]}
                 min={0}
@@ -785,13 +749,51 @@ export function PlayerScreen(props: PlayerScreenProps) {
                   playerScrubPreview.set(null);
                 }}
               />
+
+              {/* Buffer ahead segment rendered above slider track with pointerEvents none */}
+              {bufferSegment().widthPercent > 0 ? (
+                <View
+                  style={{
+                    position: "absolute",
+                    left: `${bufferSegment().startPercent}%`,
+                    width: `${bufferSegment().widthPercent}%`,
+                    height: uiLayout.playerBuffer.trackHeight,
+                    borderRadius: uiLayout.playerBuffer.trackRadius,
+                    backgroundColor: uiLayout.playerBuffer.bufferBg,
+                    pointerEvents: "none",
+                    ...scrubTrackStyle(playerScrubPreview() !== null),
+                  }}
+                />
+              ) : null}
+
+              {/* Chapter tick marks */}
+              {(() => {
+                const plan = playerPlan();
+                const dur = playerDuration();
+                if (!plan || dur <= 0) return null;
+                return plan.chapters
+                  .filter((ch) => ch.startSeconds > 2 && ch.startSeconds < dur - 2)
+                  .map((ch) => (
+                    <View
+                      style={{
+                        position: "absolute",
+                        left: `${Math.min(99, Math.max(1, (ch.startSeconds / dur) * 100))}%`,
+                        width: 2,
+                        height: 8,
+                        backgroundColor: "rgba(255,255,255,0.55)",
+                        pointerEvents: "none",
+                      }}
+                    />
+                  ));
+              })()}
             </View>
 
             <Text
+              class="tabular-nums"
               style={{
                 color: "rgba(244,244,245,0.72)",
                 fontSize: 12,
-                minWidth: 56,
+                minWidth: uiLayout.playerBuffer.timeMinWidth,
                 textAlign: "right",
               }}
             >
