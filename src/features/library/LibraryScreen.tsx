@@ -1,8 +1,9 @@
 import { cardFeedback, contentMotion, reducedMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { mediaLayout, gridCardWidth, posterHeight } from "../../theme/media";
-import { Image, Scroll, Text, View, windowSize, type ScrollRef } from "nsh";
+import { Image, Scroll, signal, Text, View, windowSize, type ScrollRef } from "nsh";
 import { Button, Select, Separator, Skeleton, Switch } from "nsh-shadcn";
+import { PosterContextMenu } from "../../components/media/PosterContextMenu";
 import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
 import { duplicateItemIds } from "../../components/media/posterMotion";
 import type { LibrarySortKey } from "../../sources/catalog";
@@ -22,6 +23,7 @@ import {
 export interface LibraryScreenProps extends PosterNavigation {
   mode: "library" | "favorites";
 }
+  onPlayItem?: (itemId: string) => void;
 
 const sortOptions = () => [
   { value: "DateCreated", title: t("library.date") },
@@ -38,8 +40,13 @@ export function LibraryScreen(props: LibraryScreenProps) {
   const activeCollection = () =>
     collections().find((view) => view.id === selectedLibraryId()) ?? collections()[0];
   let collectionScrollRef: ScrollRef | null = null;
+  let mainScrollRef: ScrollRef | null = null;
   let collectionScrollX = 0;
   const collectionViewport = () => Math.max(0, windowSize().width - 2 * mediaLayout.gutter);
+  let chipContentWidth = 0;
+  let chipViewWidth = 0;
+  const chipCanScrollStart = signal(false);
+  const chipCanScrollEnd = signal(true);
   const collectionsOverflow = () => {
     const count = collections().length;
     if (count <= 1) return false;
@@ -48,6 +55,37 @@ export function LibraryScreen(props: LibraryScreenProps) {
     return contentWidth > collectionViewport();
   };
   function scrollCollections(direction: -1 | 1) {
+  function updateChipEdges(x: number, contentWidth: number, viewWidth: number) {
+    chipContentWidth = contentWidth;
+    chipViewWidth = viewWidth;
+    chipCanScrollStart.set(x > 2);
+    if (contentWidth > 0 && viewWidth > 0) {
+      chipCanScrollEnd.set(x + viewWidth < contentWidth - 2);
+    }
+  }
+  function resetLibraryScroll() {
+    browsePosition[props.mode] = 0;
+    mainScrollRef?.scrollTo({ y: 0, animated: false });
+  }
+  function scrollChipIntoView(index: number) {
+    if (index < 0 || !collectionsOverflow()) return;
+    const chip = mediaLayout.collectionChip;
+    const stride = chip.width + chip.gap;
+    const itemStart = index * stride;
+    const itemEnd = itemStart + chip.width;
+    const viewW = collectionViewport();
+    const safeMargin = mediaLayout.fade;
+    let next = collectionScrollX;
+    if (itemStart < collectionScrollX + safeMargin) {
+      next = Math.max(0, itemStart - safeMargin);
+    } else if (itemEnd > collectionScrollX + viewW - safeMargin) {
+      next = Math.max(0, itemEnd - viewW + safeMargin);
+    }
+    if (next !== collectionScrollX) {
+      collectionScrollX = next;
+      collectionScrollRef?.scrollTo({ x: next, animated: !reducedMotion() });
+    }
+  }
     const chip = mediaLayout.collectionChip;
     const step = Math.max(chip.width + chip.gap, Math.floor(collectionViewport() * 0.7));
     const next = Math.max(0, collectionScrollX + direction * step);
@@ -65,6 +103,9 @@ export function LibraryScreen(props: LibraryScreenProps) {
   return (
     <Scroll
       style={{ flex: 1 }}
+      ref={(r) => {
+        mainScrollRef = r;
+      }}
       contentStyle={{ width: "100%" }}
       smoothWheel
       contentOffset={{ y: browsePosition[props.mode] }}
@@ -85,7 +126,10 @@ export function LibraryScreen(props: LibraryScreenProps) {
                   horizontal
                   scrollbar={false}
                   smoothWheel
-                  fadingEdgeLength={{ end: mediaLayout.fade }}
+                  fadingEdgeLength={{
+                    start: chipCanScrollStart() ? mediaLayout.fade : 0,
+                    end: collectionsOverflow() && chipCanScrollEnd() ? mediaLayout.fade : 0,
+                  }}
                   onScroll={(e) => {
                     collectionScrollX = e.offset.x;
                   }}
@@ -94,15 +138,21 @@ export function LibraryScreen(props: LibraryScreenProps) {
                   }}
                   style={{ flex: 1, minWidth: 0 }}
                 >
+                    updateChipEdges(e.offset.x, e.contentSize.width, e.size.width);
                   <View class="flex-row items-center pb-0.5" style={{ gap: mediaLayout.collectionChip.gap }}>
-                    {collections().map((view) => {
+                    {collections().map((view, idx) => {
                       const chip = mediaLayout.collectionChip;
+                    updateChipEdges(e.offset.x, chipContentWidth, chipViewWidth);
                       const active = () => selectedLibraryId() === view.id;
                       return (
                         <View
                           focusable
                           accessibilityLabel={view.title}
-                          onPress={() => void loadLibraryFeed(view.id)}
+                          onPress={() => {
+                            resetLibraryScroll();
+                            scrollChipIntoView(idx);
+                            void loadLibraryFeed(view.id);
+                          }}
                           hoverStyle={cardFeedback.hover}
                           activeStyle={cardFeedback.pressed}
                           focusVisibleStyle={cardFeedback.focus}
@@ -219,6 +269,7 @@ export function LibraryScreen(props: LibraryScreenProps) {
                 </View>
 
                 <View class="w-36 shrink-0">
+                      resetLibraryScroll();
                   <Select
                     items={sortOptions()}
                     value={librarySortBy()}
@@ -233,6 +284,7 @@ export function LibraryScreen(props: LibraryScreenProps) {
                   />
                 </View>
               </View>
+                        resetLibraryScroll();
             </View>
             <Separator />
           </View>
@@ -275,15 +327,22 @@ export function LibraryScreen(props: LibraryScreenProps) {
               const list = items();
               const duplicates = duplicateItemIds(list);
               return list.map((item) => (
-                <PosterTile
+                <PosterContextMenu
                   item={item}
-                  width={tileWidth()}
-                  route={props.mode}
                   section={props.mode}
-                  pairPoster={!duplicates.has(item.id)}
-                  restorePoster={props.restorePoster}
-                  onOpen={props.onOpenDetail}
-                />
+                  onOpenDetail={props.onOpenDetail}
+                  onPlayItem={props.onPlayItem}
+                >
+                  <PosterTile
+                    item={item}
+                    width={tileWidth()}
+                    route={props.mode}
+                    section={props.mode}
+                    pairPoster={!duplicates.has(item.id)}
+                    restorePoster={props.restorePoster}
+                    onOpen={props.onOpenDetail}
+                  />
+                </PosterContextMenu>
               ));
             })()}
           </View>

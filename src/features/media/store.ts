@@ -623,6 +623,79 @@ export async function removeResumeItem(itemId: string): Promise<void> {
   }
 }
 
+export async function markCardPlayed(itemId: string): Promise<void> {
+  if (resumeItems().some((item) => item.Id === itemId)) {
+    await markResumeItemPlayed(itemId);
+    return;
+  }
+  const srv = activeServer();
+  const catalog = currentCatalog();
+  if (!srv || !catalog?.setPlayed) return;
+  try {
+    await catalog.setPlayed(itemId, true);
+    invalidateLists(srv);
+    if (activeServer() !== srv) return;
+    toast(t("library.markedPlayed"));
+  } catch (err) {
+    if (activeServer() !== srv) return;
+    toast(err instanceof Error ? err.message : t("library.playedFailed"));
+  }
+}
+
+export async function toggleCardFavorite(itemId: string, favorite: boolean): Promise<void> {
+  if (resumeItems().some((item) => item.Id === itemId)) {
+    await toggleResumeItemFavorite(itemId, favorite);
+    return;
+  }
+  const srv = activeServer();
+  const catalog = currentCatalog();
+  if (!srv || !catalog?.setFavorite) return;
+
+  const patchList = (list: EmbyMediaItem[]) =>
+    list.map((item) =>
+      item.Id === itemId
+        ? { ...item, UserData: { ...(item.UserData ?? {}), IsFavorite: favorite } }
+        : item,
+    );
+
+  libraryItems.set(patchList(libraryItems()));
+  latestItems.set(patchList(latestItems()));
+  nextUpItems.set(patchList(nextUpItems()));
+  homeShelves.set(homeShelves().map((shelf) => ({ ...shelf, items: patchList(shelf.items) })));
+  if (!favorite) {
+    favoriteItems.set(favoriteItems().filter((item) => item.Id !== itemId));
+  }
+  const currentSearch = searchResults();
+  if (currentSearch) {
+    searchResults.set({
+      ...currentSearch,
+      items: currentSearch.items.map((c) => (c.id === itemId ? { ...c, isFavorite: favorite } : c)),
+    });
+  }
+
+  try {
+    await catalog.setFavorite(itemId, favorite);
+    invalidateLists(srv);
+    if (activeServer() !== srv) return;
+    toast(favorite ? t("library.favoriteAdded") : t("library.favoriteRemoved"));
+  } catch (err) {
+    if (activeServer() !== srv) return;
+    toast(err instanceof Error ? err.message : t("library.favoriteFailed"));
+  }
+}
+
+export async function resolvePlayableItem(itemId: string): Promise<EmbyMediaItem | null> {
+  const cached = findItemInLoadedLists(itemId);
+  if (cached) return cached;
+  const catalog = currentCatalog();
+  if (!catalog) return null;
+  try {
+    return await catalog.detail(itemId);
+  } catch {
+    return null;
+  }
+}
+
 export async function toggleResumeItemFavorite(itemId: string, favorite: boolean): Promise<void> {
   const srv = activeServer();
   const catalog = currentCatalog();

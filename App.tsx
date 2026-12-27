@@ -7,11 +7,11 @@ import { Application, Window } from "nsh/desktop";
 import { Toaster } from "nsh-shadcn";
 import type { PosterOrigin, PosterPair, PosterRoute } from "./src/components/media/PosterTile";
 import { resolvePosterRestore } from "./src/components/media/posterMotion";
-import { CommandSearch } from "./src/components/CommandSearch";
 import { FloatingNav, type TopRoute } from "./src/components/FloatingNav";
 import { DetailScreen } from "./src/features/detail/DetailScreen";
 import { HomeScreen } from "./src/features/home/HomeScreen";
 import { LibraryScreen } from "./src/features/library/LibraryScreen";
+import { SearchScreen } from "./src/features/search/SearchScreen";
 import {
   browsePosition,
   detailItem,
@@ -20,6 +20,7 @@ import {
   loadLibraryFeed,
   loadMediaDetail,
   resetMediaCaches,
+  resolvePlayableItem,
 } from "./src/features/media/store";
 import { PlayerScreen } from "./src/features/player/PlayerScreen";
 import { startPlaybackSession, stopPlaybackSession } from "./src/features/player/store";
@@ -38,13 +39,13 @@ Application.on("quit", async () => {
 bootstrapAppState();
 if (activeServer()) void loadHomeFeed();
 
-type AppScreen = "connect" | "shell" | "detail" | "player";
+type AppScreen = "connect" | "shell" | "search" | "detail" | "player";
 
 function App() {
   const screen = signal<AppScreen>(activeServer() ? "shell" : "connect");
   const returnScreen = signal<Exclude<AppScreen, "player">>("shell");
+  const detailBackScreen = signal<"shell" | "search">("shell");
   const route = signal<TopRoute>("home");
-  const searchOpen = signal<boolean>(false);
   const settingsOpen = signal<boolean>(false);
   const addServerOpen = signal<boolean>(false);
   const editingServer = signal<EmbyServerConfig | null>(null);
@@ -77,21 +78,19 @@ function App() {
     const unbindSearchCmd = keymap.bind("cmd+k", () => {
       if (screen() === "player" || screen() === "connect") return;
       settingsOpen.set(false);
-      searchOpen.set(true);
+      screen.set("search");
     }, { when: "always", overFocused: true });
     const unbindSearchCtrl = keymap.bind("ctrl+k", () => {
       if (screen() === "player" || screen() === "connect") return;
       settingsOpen.set(false);
-      searchOpen.set(true);
+      screen.set("search");
     }, { when: "always", overFocused: true });
     const unbindSettingsCmd = keymap.bind("cmd+,", () => {
       if (screen() === "player") return;
-      searchOpen.set(false);
       settingsOpen.set(!settingsOpen());
     }, { when: "always", overFocused: true });
     const unbindSettingsCtrl = keymap.bind("ctrl+,", () => {
       if (screen() === "player") return;
-      searchOpen.set(false);
       settingsOpen.set(!settingsOpen());
     }, { when: "always", overFocused: true });
     const unbindEsc = keymap.bind("escape", () => {
@@ -101,15 +100,15 @@ function App() {
         settingsOpen.set(false);
         return;
       }
-      if (searchOpen()) {
-        searchOpen.set(false);
+      if (screen() === "search") {
+        screen.set("shell");
         return;
       }
       if (screen() === "detail") {
         returning = origin;
         origin = undefined;
         detailScrolled.set(false);
-        screen.set("shell");
+        screen.set(detailBackScreen());
       }
     }, { when: "always" });
     return () => {
@@ -149,6 +148,7 @@ function App() {
   function openMediaDetail(itemId: string, section?: string, poster?: PosterPair, posterRoute?: PosterRoute) {
     detailEntry = screen() === "detail" ? "replace" : "open";
     if (detailEntry === "open") {
+      detailBackScreen.set(screen() === "search" ? "search" : "shell");
       const currentRoute = posterRoute ?? (route() === "library" || route() === "favorites" ? route() as PosterRoute : "home");
       origin = section ? { route: currentRoute, section, itemId, poster } : undefined;
     }
@@ -158,6 +158,17 @@ function App() {
       detailPoster.set(detailEntry === "open" ? poster : undefined);
       void loadMediaDetail(itemId);
       screen.set("detail");
+    });
+  }
+
+  function handlePlayById(itemId: string) {
+    const featured = featuredItem(itemId);
+    if (featured) {
+      handlePlayRequest(featured);
+      return;
+    }
+    void resolvePlayableItem(itemId).then((item) => {
+      if (item) handlePlayRequest(item);
     });
   }
 
@@ -213,14 +224,6 @@ function App() {
     >
       <Toaster />
 
-      <CommandSearch
-        open={searchOpen()}
-        onOpenChange={(open) => searchOpen.set(open)}
-        onSelectMedia={(itemId) => openMediaDetail(itemId)}
-        onOpenSettings={() => settingsOpen.set(true)}
-        onOpenConnect={() => screen.set("connect")}
-      />
-
       <SettingsDialog
         open={settingsOpen()}
         onOpenChange={(open) => settingsOpen.set(open)}
@@ -255,6 +258,27 @@ function App() {
         />
       ) : null}
 
+      {screen() === "search" ? (
+        <View class="flex-1 bg-background" style={{ flex: 1, position: "relative" }}>
+          <FloatingNav
+            route={route()}
+            settingsOpen={settingsOpen()}
+            showBack
+            onBack={() => screen.set("shell")}
+            serverName={activeServer()?.name ?? null}
+            onNavigate={handleNavigate}
+            onServerSwitched={handleServerActivated}
+            onAddServer={() => openAddServerDialog()}
+            onOpenSearch={() => screen.set("search")}
+          />
+          <SearchScreen
+            restorePoster={restorePoster}
+            onOpenDetail={openMediaDetail}
+            onPlayItem={handlePlayById}
+          />
+        </View>
+      ) : null}
+
       {screen() === "detail" ? (
         <View class="flex-1 bg-background" style={{ flex: 1, position: "relative" }}>
           <FloatingNav
@@ -267,13 +291,13 @@ function App() {
               returning = origin;
               origin = undefined;
               detailScrolled.set(false);
-              screen.set("shell");
+              screen.set(detailBackScreen());
             }}
             serverName={activeServer()?.name ?? null}
             onNavigate={handleNavigate}
             onServerSwitched={handleServerActivated}
             onAddServer={() => openAddServerDialog()}
-            onOpenSearch={() => searchOpen.set(true)}
+            onOpenSearch={() => screen.set("search")}
           />
           <DetailScreen
             poster={detailPoster()}
@@ -298,7 +322,7 @@ function App() {
             onNavigate={handleNavigate}
             onServerSwitched={handleServerActivated}
             onAddServer={() => openAddServerDialog()}
-            onOpenSearch={() => searchOpen.set(true)}
+            onOpenSearch={() => screen.set("search")}
           />
 
           {route() === "home" ? (
@@ -311,15 +335,17 @@ function App() {
                 screen.set("shell");
                 void loadLibraryFeed(libraryId);
               }}
-              onPlayItem={(id) => {
-                const item = featuredItem(id);
-                if (item) handlePlayRequest(item);
-              }}
+              onPlayItem={handlePlayById}
             />
           ) : null}
 
           {route() === "library" || route() === "favorites" ? (
-            <LibraryScreen restorePoster={restorePoster} mode={route() as "library" | "favorites"} onOpenDetail={openMediaDetail} />
+            <LibraryScreen
+              restorePoster={restorePoster}
+              mode={route() as "library" | "favorites"}
+              onOpenDetail={openMediaDetail}
+              onPlayItem={handlePlayById}
+            />
           ) : null}
         </View>
       ) : null}

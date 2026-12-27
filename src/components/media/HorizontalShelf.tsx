@@ -1,7 +1,7 @@
 import { reducedMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { mediaLayout, visibleCards } from "../../theme/media";
-import { Scroll, Text, View, type JSX, type ScrollRef } from "nsh";
+import { Scroll, signal, Text, View, type JSX, type ScrollRef } from "nsh";
 import { Button } from "nsh-shadcn";
 
 export interface HorizontalShelfProps {
@@ -17,8 +17,21 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
   let scrollRef: ScrollRef | null = null;
   let currentX = props.initialX ?? 0;
   let viewport = 0;
+  let lastContentWidth = 0;
+  let lastViewWidth = 0;
+  const canScrollStart = signal((props.initialX ?? 0) > 2);
+  const canScrollEnd = signal(true);
   const cardWidth = props.cardWidth ?? mediaLayout.poster.portrait;
   const step = () => visibleCards(viewport, cardWidth) * (cardWidth + mediaLayout.gap);
+
+  function updateEdges(x: number, contentWidth: number, viewWidth: number) {
+    lastContentWidth = contentWidth;
+    lastViewWidth = viewWidth;
+    canScrollStart.set(x > 2);
+    if (contentWidth > 0 && viewWidth > 0) {
+      canScrollEnd.set(x + viewWidth < contentWidth - 2);
+    }
+  }
 
   function scrollBy(delta: number) {
     const next = Math.max(0, currentX + delta);
@@ -51,6 +64,7 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
             icon="chevron-left"
             variant="ghost"
             size="icon-xs"
+            disabled={!canScrollStart()}
             accessibilityLabel={t("library.left", { title: props.title })}
             onPress={() => scrollBy(-step())}
           />
@@ -59,6 +73,7 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
             icon="chevron-right"
             variant="ghost"
             size="icon-xs"
+            disabled={!canScrollEnd()}
             accessibilityLabel={t("library.right", { title: props.title })}
             onPress={() => scrollBy(step())}
           />
@@ -71,12 +86,20 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
         }}
         horizontal
         contentOffset={{ x: currentX }}
-        onScroll={e => props.onOffset?.(e.offset.x)}
+        onScroll={e => {
+          currentX = e.offset.x;
+          updateEdges(e.offset.x, e.contentSize.width, e.size.width);
+          props.onOffset?.(e.offset.x);
+        }}
         scrollbar={false}
         smoothWheel
-        fadingEdgeLength={{ end: mediaLayout.fade }}
+        fadingEdgeLength={{
+          start: canScrollStart() ? mediaLayout.fade : 0,
+          end: canScrollEnd() ? mediaLayout.fade : 0,
+        }}
         onScrollEnd={(e) => {
           currentX = e.offset.x;
+          updateEdges(e.offset.x, lastContentWidth, lastViewWidth);
         }}
       >
         <View style={{ flexDirection: "row", gap: mediaLayout.gap, paddingHorizontal: mediaLayout.gutter }}>
