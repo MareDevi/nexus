@@ -7,11 +7,13 @@ rust = { version = "latest", mr_boxington = true }
 [tasks.dev]
 description = "Run Nexus in the development host with hot reload and verbose logs"
 run = "nsh run -v"
+run_windows = "powershell.exe -NoProfile -File scripts/windows.ps1 run -v"
 raw = true
 
 [tasks."check:types"]
 description = "Type-check TSX against generated native declarations"
 run = "nsh check"
+run_windows = "powershell.exe -NoProfile -File scripts/windows.ps1 check"
 
 [tasks."check:visuals"]
 description = "Check for newly added visual literals against Git HEAD"
@@ -50,6 +52,7 @@ run = "cargo test --manifest-path ext/nexus-diagnostics/Cargo.toml"
 [tasks.build]
 description = "Bundle the app and compile to QuickJS bytecode"
 run = "nsh build"
+run_windows = "powershell.exe -NoProfile -File scripts/windows.ps1 build"
 
 [tasks.package]
 description = "Package an installable app (pass e.g. --target linux)"

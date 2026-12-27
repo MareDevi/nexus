@@ -31,14 +31,14 @@ Release packages target **Linux x86_64**. Experimental **Windows x64** builds ar
 
 ### Windows development preview
 
-Install NSH 0.11.1, Rust 1.97 or later with the x64 MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. Run these commands in PowerShell from the checkout.
+Install mise, Visual Studio C++ Build Tools and the Windows SDK. Run these commands in PowerShell from the checkout.
 
 ```powershell
-./scripts/windows.ps1 check
-./scripts/windows.ps1 run
+mise install
+mise run dev
 ```
 
-On first use the script downloads and verifies the [official libmpv 0.42.0 x64 LGPL build](https://github.com/mpv-player/mpv/releases/tag/v0.42.0) and caches it under `.nsh/libmpv-0.42.0`. The player uses D3D11 and DirectComposition to composite SDR video with the playback controls. Check playback statistics for the active decoder. Windows HDR output and installers are still pending.
+The `dev`, `check:types` and `build` tasks download and verify the [official libmpv 0.42.0 x64 LGPL build](https://github.com/mpv-player/mpv/releases/tag/v0.42.0) on first use and cache it under `.nsh/libmpv-0.42.0`. The player uses D3D11 and DirectComposition to composite SDR video with the playback controls. Check playback statistics for the active decoder. Windows HDR output and installers are still pending.
 
 New credentials go to Windows Credential Manager. Saving fails if Windows rejects the write or a single credential exceeds 2560 bytes.
 
