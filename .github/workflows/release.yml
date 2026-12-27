@@ -74,6 +74,7 @@ jobs:
       APP_VERSION: ${{ needs.resolve-version.outputs.version }}
       APPIMAGE_EXTRACT_AND_RUN: "1"
       CARGO_TERM_COLOR: always
+      MISE_DISABLE_TOOLS: rust
       MISE_YES: "1"
     steps:
       - name: Install build and packaging dependencies
@@ -197,6 +198,7 @@ jobs:
     env:
       APP_VERSION: ${{ needs.resolve-version.outputs.version }}
       CARGO_TERM_COLOR: always
+      MISE_DISABLE_TOOLS: rust
       MISE_YES: "1"
     steps:
       - name: Install build and Flatpak dependencies

@@ -23,6 +23,7 @@ jobs:
       image: fedora:41
     env:
       CARGO_TERM_COLOR: always
+      MISE_DISABLE_TOOLS: rust
       MISE_YES: "1"
       RUST_BACKTRACE: "1"
     steps:
