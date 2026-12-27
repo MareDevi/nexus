@@ -124,6 +124,8 @@ jobs:
             ${{ runner.os }}-fedora41-release-
 
       - name: Install Rust (rustup) and mise tools (node, pnpm, nsh)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
@@ -141,7 +143,11 @@ jobs:
           mise trust
           mise install node pnpm nsh
 
-      - name: Package .tar.gz and AppImage
+      - name: Package .tar.gz
+        run: |
+          nsh package --target linux --app-version "$APP_VERSION" --out dist/tarball
+
+      - name: Package AppImage
         run: |
           nsh package --target linux --app-version "$APP_VERSION" --format appimage --out dist/appimage
 
@@ -157,7 +163,7 @@ jobs:
         run: |
           mkdir -p dist/release
 
-          TARBALL="$(find dist/appimage -maxdepth 3 -type f -name '*.tar.gz' | head -n 1)"
+          TARBALL="$(find dist/tarball -maxdepth 3 -type f -name '*.tar.gz' | head -n 1)"
           APPIMAGE="$(find dist/appimage -maxdepth 3 -type f -name '*.AppImage' | head -n 1)"
           DEB="$(find dist/deb -maxdepth 3 -type f -name '*.deb' | head -n 1)"
           RPM="$(find dist/rpm -maxdepth 3 -type f -name '*.rpm' | head -n 1)"
@@ -237,6 +243,8 @@ jobs:
             ${{ runner.os }}-fedora41-release-
 
       - name: Install Rust (rustup) and mise tools (node, pnpm, nsh)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
@@ -257,19 +265,12 @@ jobs:
       - name: Package Flatpak bundle or manifest
         run: |
           mkdir -p dist/flatpak dist/flatpak-release
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo || true
           if ! nsh package --target linux --app-version "$APP_VERSION" --format flatpak --out dist/flatpak; then
-            echo "::warning::flatpak-builder failed inside unprivileged container; regenerating Flatpak manifest without flatpak-builder."
+            echo "::warning::flatpak-builder failed inside unprivileged container; removing flatpak-builder and regenerating Flatpak manifest."
+            dnf remove -y flatpak-builder
             rm -rf dist/flatpak && mkdir -p dist/flatpak
-            NO_FPB_BIN="$(mktemp -d)"
-            for bin in /usr/bin/*; do
-              base="$(basename "$bin")"
-              if [ "$base" != "flatpak-builder" ]; then
-                ln -s "$bin" "$NO_FPB_BIN/$base"
-              fi
-            done
-            PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$HOME/.cargo/bin:$NO_FPB_BIN:/bin" \
-              nsh package --target linux --app-version "$APP_VERSION" --format flatpak --out dist/flatpak
-            rm -rf "$NO_FPB_BIN"
+            nsh package --target linux --app-version "$APP_VERSION" --format flatpak --out dist/flatpak
           fi
 
           BUNDLE="$(find dist/flatpak -maxdepth 3 -type f -name '*.flatpak' | head -n 1 || true)"
@@ -332,6 +333,6 @@ jobs:
             ```
 
             ### Runtime & License Notes
-            - Requires **Linux (`x86_64`)** with **GTK 4.16+** and **`libmpv`** (AppImage / Flatpak recommended on older distributions).
+            - Requires **Linux (`x86_64`)** with **GTK 4.16+** and **`libmpv`** (including the AppImage, which uses the host GTK 4 and `libmpv`; use Flatpak when a `.flatpak` bundle is available on older-GTK distributions).
             - Nexus source code is licensed under MIT; bundled shaders and dynamically linked / bundled system libraries (`libmpv`, `GTK 4`) remain under their respective upstream open-source licenses (see `assets/shaders/THIRD_PARTY_LICENSES.md`).
           files: release-assets/*

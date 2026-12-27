@@ -45,7 +45,7 @@ sudo dnf install gtk4 mpv-libs
 sudo pacman -S gtk4 mpv
 ```
 
-> **Ubuntu 24.04 / Debian 12 用户提示**：这些系统默认官方源的 GTK 版本为 4.14 或更低。建议直接使用 **AppImage** 或 **Flatpak** 发行版，或在提供 GTK 4.16+ 的发行版（如 Fedora 41+、Arch Linux、Debian testing/sid、Ubuntu 25.04+）上安装系统包。
+> **Ubuntu 24.04 / Debian 12 用户提示**：这些系统默认官方源的 GTK 版本为 4.14 或更低。由于 AppImage 同样依赖宿主系统的 GTK 4.16+ 与 `libmpv`，建议在旧版系统上使用 **Flatpak** 安装包（若当前版本包含 `.flatpak` bundle），或在提供 GTK 4.16+ 的发行版（如 Fedora 41+、Arch Linux、Debian testing/sid、Ubuntu 25.04+）上运行。
 
 ## 安装方式
 

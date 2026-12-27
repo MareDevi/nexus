@@ -45,7 +45,7 @@ sudo dnf install gtk4 mpv-libs
 sudo pacman -S gtk4 mpv
 ```
 
-> **Note for Ubuntu 24.04 / Debian 12 users**: Their default system repositories ship GTK 4.14 or older. Use the **AppImage** or **Flatpak** release, or run on a distribution providing GTK 4.16+ (such as Fedora 41+, Arch Linux, Debian testing/sid, or Ubuntu 25.04+).
+> **Note for Ubuntu 24.04 / Debian 12 users**: Their default system repositories ship GTK 4.14 or older. Because the AppImage also relies on host GTK 4.16+ and `libmpv`, use the **Flatpak** bundle (when available) or run on a distribution providing GTK 4.16+ (such as Fedora 41+, Arch Linux, Debian testing/sid, or Ubuntu 25.04+).
 
 ## Installation
 
