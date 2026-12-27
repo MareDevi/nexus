@@ -7,24 +7,22 @@ use nsh_core::prelude::*;
 use crate::blocking::run_on_thread;
 use crate::storage::{resolve_config_dir, write_private_file};
 
-/// Application configuration & custom theme directory storage.
+/// Platform directories, custom theme files, and native directory chooser.
 #[module]
 pub struct ConfigStore;
 
 #[module]
 impl ConfigStore {
-    /// Returns the resolved Nexus config directory path (`~/.config/nexus`).
+    /// Returns the resolved Nexus config directory path.
     pub fn config_dir() -> String {
         resolve_config_dir().to_string_lossy().into_owned()
     }
 
-    /// Reads `~/.config/nexus/config.json`, or returns `""` if not created yet.
     pub fn read_config() -> String {
         let path = resolve_config_dir().join("config.json");
         fs::read_to_string(path).unwrap_or_default()
     }
 
-    /// Read the committed v2 profile, returning an empty string only before migration.
     pub fn read_profile() -> String {
         match fs::read_to_string(resolve_config_dir().join("config-v2.json")) {
             Ok(raw) if !raw.trim().is_empty() => raw,
@@ -33,17 +31,16 @@ impl ConfigStore {
         }
     }
 
-    /// Verify a private temporary profile before replacing the active version.
     pub fn write_profile(json: String) -> bool {
         write_private_file(&resolve_config_dir().join("config-v2.json"), &json)
     }
 
-    /// Reads all `*.json` custom theme files inside `~/.config/nexus/themes/`.
+    /// Reads all `*.json` custom theme files inside `<config_dir>/themes/`.
     pub fn list_custom_themes() -> Vec<String> {
         read_theme_files_in_dir(&resolve_config_dir().join("themes"))
     }
 
-    /// Returns the standard Linux MPV config directory (`~/.config/mpv` or `$XDG_CONFIG_HOME/mpv`).
+    /// Returns the standard platform MPV config directory.
     pub fn default_mpv_config_dir() -> String {
         resolve_default_mpv_dir().to_string_lossy().into_owned()
     }
@@ -54,22 +51,33 @@ impl ConfigStore {
         !trimmed.is_empty() && Path::new(trimmed).is_dir()
     }
 
-    /// Opens the Linux native directory chooser dialog and returns the selected path, or `""` on cancel.
+    /// Opens a native directory chooser dialog and returns the selected path, or `""` on cancel.
     pub async fn pick_directory(title: String, initial_dir: String) -> String {
         run_on_thread(move || pick_directory_sync(&title, &initial_dir)).await
     }
 }
 
 fn resolve_default_mpv_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA")
+            && !appdata.trim().is_empty()
+        {
+            return PathBuf::from(appdata).join("mpv");
+        }
+    }
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
         && !xdg.trim().is_empty()
     {
         return PathBuf::from(xdg).join("mpv");
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_owned());
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| std::env::temp_dir().to_string_lossy().into_owned());
     PathBuf::from(home).join(".config").join("mpv")
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn format_zenity_initial_dir(initial_dir: &str) -> Option<String> {
     let trimmed = initial_dir.trim();
     if trimmed.is_empty() {
@@ -90,6 +98,7 @@ fn format_zenity_initial_dir(initial_dir: &str) -> Option<String> {
     Some(s)
 }
 
+#[cfg(target_os = "linux")]
 fn pick_directory_sync(title: &str, initial_dir: &str) -> String {
     let clean_title = title.trim();
     let prefer_kde = std::env::var("XDG_CURRENT_DESKTOP")
@@ -133,6 +142,56 @@ fn pick_directory_sync(title: &str, initial_dir: &str) -> String {
     } else {
         try_zenity().or_else(try_kdialog).unwrap_or_default()
     }
+}
+
+#[cfg(target_os = "macos")]
+fn pick_directory_sync(title: &str, initial_dir: &str) -> String {
+    let mut script = String::from("POSIX path of (choose folder");
+    let clean_title = title.trim().replace('"', "\\\"");
+    if !clean_title.is_empty() {
+        script.push_str(&format!(" with prompt \"{clean_title}\""));
+    }
+    let trimmed = initial_dir.trim();
+    if !trimmed.is_empty() && Path::new(trimmed).is_dir() {
+        let escaped = trimmed.replace('"', "\\\"");
+        script.push_str(&format!(" default location POSIX file \"{escaped}\""));
+    }
+    script.push(')');
+    let Ok(out) = Command::new("osascript").args(["-e", &script]).output() else {
+        return String::new();
+    };
+    if !out.status.success() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[cfg(target_os = "windows")]
+fn pick_directory_sync(title: &str, initial_dir: &str) -> String {
+    let clean_title = title.trim().replace('\'', "''");
+    let trimmed = initial_dir.trim().replace('\'', "''");
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; \
+         $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+         $d.Description = '{clean_title}'; \
+         if ('{trimmed}' -and (Test-Path '{trimmed}')) {{ $d.SelectedPath = '{trimmed}' }}; \
+         if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.SelectedPath }}"
+    );
+    let Ok(out) = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .output()
+    else {
+        return String::new();
+    };
+    if !out.status.success() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn pick_directory_sync(_title: &str, _initial_dir: &str) -> String {
+    String::new()
 }
 
 fn read_theme_files_in_dir(dir: &Path) -> Vec<String> {

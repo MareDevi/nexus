@@ -6,7 +6,10 @@ use nsh_core::prelude::*;
 
 use crate::storage::{resolve_data_dir, write_private_file};
 
-// NSH 0.11 links this extension as a normal dependency even in its headless
+const KEYRING_SERVICE: &str = "nexus";
+const KEYRING_LABEL: &str = "Nexus Credential";
+
+// NSH links this extension as a normal dependency even in its headless
 // runner, so cfg(test) alone would still permit access to the desktop keyring.
 fn isolated_secrets() -> bool {
     if let Some(root) = std::env::var_os("NEXUS_TEST_ROOT") {
@@ -24,49 +27,50 @@ fn isolated_secrets() -> bool {
     false
 }
 
-/// Secure credential storage backed by Linux Secret Service (`secret-tool`),
-/// falling back to a `0600`-permissioned local file when no keyring daemon is active.
+/// Secure credential storage backed by the OS keyring (Linux Secret Service,
+/// macOS Keychain), falling back to a `0600`-permissioned local file when no
+/// keyring daemon is available.
 #[module]
 pub struct SecretStore;
 
 #[module]
 impl SecretStore {
-    /// Saves a secret token under `key` (e.g. `emby:<server-id>`).
+    /// Saves a secret value under `key` (e.g. `cred:<uuid>` or `tracker:<id>:access`).
     pub fn set_secret(key: String, value: String) -> bool {
         if key.trim().is_empty() {
             return false;
         }
-        if !isolated_secrets() && store_via_secret_tool(&key, &value) {
+        if !isolated_secrets() && store_via_os_keyring(&key, &value) {
             return delete_from_fallback_file(&resolve_data_dir(), &key);
         }
         store_in_fallback_file(&resolve_data_dir(), &key, &value)
     }
 
-    /// Reads a saved secret token for `key`, or returns `""` when absent.
+    /// Reads a saved secret for `key`, or returns `""` when absent.
     pub fn get_secret(key: String) -> String {
         if key.trim().is_empty() {
             return String::new();
         }
         if !isolated_secrets()
-            && let Some(val) = lookup_via_secret_tool(&key)
+            && let Some(val) = lookup_via_os_keyring(&key)
         {
             return val;
         }
         read_from_fallback_file(&resolve_data_dir(), &key).unwrap_or_default()
     }
 
-    /// Report whether this key has a local fallback file.
+    /// Report whether this key is stored in a local fallback file.
     pub fn uses_fallback(key: String) -> bool {
         secret_file_path(&resolve_data_dir(), &key).is_file()
     }
 
-    /// Removes a saved secret token for `key`.
+    /// Removes a saved secret for `key`.
     pub fn delete_secret(key: String) -> bool {
         if key.trim().is_empty() {
             return false;
         }
         if !isolated_secrets() {
-            if !clear_via_secret_tool(&key) && lookup_via_secret_tool(&key).is_some() {
+            if !clear_via_os_keyring(&key) && lookup_via_os_keyring(&key).is_some() {
                 return false;
             }
         }
@@ -74,14 +78,15 @@ impl SecretStore {
     }
 }
 
-fn store_via_secret_tool(key: &str, value: &str) -> bool {
+#[cfg(target_os = "linux")]
+fn store_via_os_keyring(key: &str, value: &str) -> bool {
     let Ok(mut child) = Command::new("secret-tool")
         .args([
             "store",
             "--label",
-            "Nexus Emby Token",
+            KEYRING_LABEL,
             "service",
-            "nexus-emby",
+            KEYRING_SERVICE,
             "account",
             key,
         ])
@@ -99,9 +104,10 @@ fn store_via_secret_tool(key: &str, value: &str) -> bool {
     child.wait().map(|s| s.success()).unwrap_or(false)
 }
 
-fn lookup_via_secret_tool(key: &str) -> Option<String> {
+#[cfg(target_os = "linux")]
+fn lookup_via_os_keyring(key: &str) -> Option<String> {
     let out = Command::new("secret-tool")
-        .args(["lookup", "service", "nexus-emby", "account", key])
+        .args(["lookup", "service", KEYRING_SERVICE, "account", key])
         .output()
         .ok()?;
     if !out.status.success() {
@@ -116,14 +122,81 @@ fn lookup_via_secret_tool(key: &str) -> Option<String> {
     }
 }
 
-fn clear_via_secret_tool(key: &str) -> bool {
+#[cfg(target_os = "linux")]
+fn clear_via_os_keyring(key: &str) -> bool {
     Command::new("secret-tool")
-        .args(["clear", "service", "nexus-emby", "account", key])
+        .args(["clear", "service", KEYRING_SERVICE, "account", key])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+#[cfg(target_os = "macos")]
+fn store_via_os_keyring(key: &str, value: &str) -> bool {
+    Command::new("security")
+        .args([
+            "add-generic-password",
+            "-U",
+            "-s",
+            KEYRING_SERVICE,
+            "-a",
+            key,
+            "-l",
+            KEYRING_LABEL,
+            "-w",
+            value,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "macos")]
+fn lookup_via_os_keyring(key: &str) -> Option<String> {
+    let out = Command::new("security")
+        .args(["find-generic-password", "-s", KEYRING_SERVICE, "-a", key, "-w"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    let trimmed = text.trim_end_matches(['\r', '\n']);
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn clear_via_os_keyring(key: &str) -> bool {
+    Command::new("security")
+        .args(["delete-generic-password", "-s", KEYRING_SERVICE, "-a", key])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn store_via_os_keyring(_key: &str, _value: &str) -> bool {
+    false
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn lookup_via_os_keyring(_key: &str) -> Option<String> {
+    None
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn clear_via_os_keyring(_key: &str) -> bool {
+    true
 }
 
 fn secret_file_path(dir: &Path, key: &str) -> PathBuf {
@@ -171,15 +244,15 @@ mod tests {
 
         assert!(store_in_fallback_file(
             &temp_dir,
-            "emby:home-nas",
-            "tok_12345"
+            "cred:1234-5678",
+            r#"{"type":"token","token":"tok_12345"}"#
         ));
         assert_eq!(
-            read_from_fallback_file(&temp_dir, "emby:home-nas").as_deref(),
-            Some("tok_12345")
+            read_from_fallback_file(&temp_dir, "cred:1234-5678").as_deref(),
+            Some(r#"{"type":"token","token":"tok_12345"}"#)
         );
-        assert!(delete_from_fallback_file(&temp_dir, "emby:home-nas"));
-        assert_eq!(read_from_fallback_file(&temp_dir, "emby:home-nas"), None);
+        assert!(delete_from_fallback_file(&temp_dir, "cred:1234-5678"));
+        assert_eq!(read_from_fallback_file(&temp_dir, "cred:1234-5678"), None);
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

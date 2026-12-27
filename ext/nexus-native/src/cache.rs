@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use nsh_core::prelude::*;
 
-use crate::storage::resolve_cache_dir;
+use crate::storage::{replace_file, resolve_cache_dir};
 
 /// Persistent XDG cache storage (`~/.cache/nexus/`) for Stale-While-Revalidate snapshots.
 #[module]
@@ -91,7 +91,7 @@ fn write_cache_in_dir(dir: &Path, key: &str, json: &str) -> bool {
     if fs::write(&tmp, json.as_bytes()).is_err() {
         return false;
     }
-    fs::rename(&tmp, &target).is_ok()
+    replace_file(&tmp, &target)
 }
 
 #[cfg(test)]

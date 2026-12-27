@@ -3,6 +3,7 @@
 mod blocking;
 mod cache;
 mod config;
+mod db;
 mod device;
 mod diagnostics;
 mod discovery;
@@ -14,6 +15,7 @@ use nsh_core::prelude::*;
 
 pub use cache::CacheStore;
 pub use config::ConfigStore;
+pub use db::StateStore;
 pub use device::DeviceInfo;
 pub use diagnostics::Diagnostics;
 pub use discovery::LanDiscovery;
@@ -26,6 +28,7 @@ fn native(registry: &mut Registry) {
         .module::<Diagnostics>()
         .module::<DeviceInfo>()
         .module::<ConfigStore>()
+        .module::<StateStore>()
         .module::<CacheStore>()
         .module::<SecretStore>()
         .module::<LanDiscovery>()
