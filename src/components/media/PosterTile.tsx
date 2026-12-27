@@ -1,3 +1,4 @@
+import { cardFeedback, transition } from "../../theme/motion";
 import { mediaLayout, posterHeight } from "../../theme/media";
 import { Image, Text, View } from "nsh";
 import type { MediaCard } from "../../sources/catalog";
@@ -31,7 +32,15 @@ export function PosterTile(props: PosterTileProps) {
   }
 
   return (
-    <View onPress={() => props.onOpen(props.item.id)} style={{ width, gap: poster.gap }}>
+    <View
+      focusable
+      accessibilityLabel={props.item.title}
+      onPress={() => props.onOpen(props.item.id)}
+      hoverStyle={cardFeedback.hover}
+      activeStyle={cardFeedback.pressed}
+      focusVisibleStyle={cardFeedback.focus}
+      style={{ width, gap: poster.gap, ...transition("opacity") }}
+    >
       <View
         class="rounded-md bg-card overflow-hidden"
         style={{ width, height, position: "relative" }}

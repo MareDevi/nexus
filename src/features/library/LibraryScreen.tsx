@@ -1,3 +1,4 @@
+import { contentMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { mediaLayout, gridCardWidth, posterHeight } from "../../theme/media";
 import { Scroll, Text, View, signal, windowSize } from "nsh";
@@ -34,7 +35,11 @@ export function LibraryScreen(props: LibraryScreenProps) {
 
   const containerWidth = signal(windowSize().width);
   const tileWidth = () => gridCardWidth(containerWidth());
+  const gridMotion = contentMotion(() => props.mode === "favorites"
+    ? props.mode
+    : JSON.stringify([selectedLibraryId(), librarySortBy(), libraryUnwatchedOnly(), showLibrarySkeleton()]));
   const gridStyle = {
+    ...gridMotion,
     width: "100%", flexDirection: "row", flexWrap: "wrap", gap: mediaLayout.gap,
   } as const;
 
@@ -58,6 +63,7 @@ export function LibraryScreen(props: LibraryScreenProps) {
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                 {collections().map((view) => (
                   <Button
+                    style={transition()}
                     label={view.title}
                     size="sm"
                     variant={selectedLibraryId() === view.id ? "secondary" : "ghost"}
@@ -153,6 +159,7 @@ export function LibraryScreen(props: LibraryScreenProps) {
         {page().cursor || page().status !== "idle" ? (
           <View style={{ alignItems: "center" }}>
             <Button
+              style={transition()}
               label={page().status === "failed" ? t("library.retry")
                 : page().status === "loading" ? t("library.loading") : t("library.more")}
               variant="outline"

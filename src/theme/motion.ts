@@ -40,3 +40,9 @@ export function contentMotion(key?: () => unknown) {
   });
   return { opacity };
 }
+
+export const cardFeedback = {
+  hover: { opacity: 0.88 },
+  pressed: { opacity: 0.7, transitionDuration: 0 },
+  focus: { outlineWidth: 2, outlineOffset: 2, outlineColor: "var(--ring)" },
+} as const;

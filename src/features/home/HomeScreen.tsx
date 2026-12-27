@@ -1,3 +1,4 @@
+import { cardFeedback, contentMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { mediaLayout } from "../../theme/media";
 import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
@@ -26,6 +27,7 @@ export interface HomeScreenProps {
 
 export function HomeScreen(props: HomeScreenProps) {
   const heroIndex = signal(0);
+  const heroMotion = contentMotion(heroIndex);
 
   const heroHeight = () => Math.max(580, Math.round(windowSize().height * 0.62));
 
@@ -84,6 +86,7 @@ export function HomeScreen(props: HomeScreenProps) {
                     class="bg-background"
                     style={{
                       width: "100%",
+                      ...heroMotion,
                       height: heroHeight(),
                       position: "relative",
                       justifyContent: "flex-end",
@@ -154,6 +157,7 @@ export function HomeScreen(props: HomeScreenProps) {
 
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginTop: 6 }}>
                           <Button
+                            style={transition()}
                             label={
                               resumePos && resumePos > 0
                                 ? t("library.resumeAt", { time: formatPlaybackClock(resumePos) })
@@ -163,6 +167,7 @@ export function HomeScreen(props: HomeScreenProps) {
                             onPress={() => props.onPlayItem(item.id)}
                           />
                           <Button
+                            style={transition()}
                             label={t("library.details")}
                             icon="info"
                             variant="secondary"
@@ -174,6 +179,7 @@ export function HomeScreen(props: HomeScreenProps) {
                       {list.length > 1 ? (
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                           <Button
+                            style={transition()}
                             icon="chevron-left"
                             variant="ghost"
                             size="icon-sm"
@@ -186,6 +192,7 @@ export function HomeScreen(props: HomeScreenProps) {
                             {(heroIndex() % list.length) + 1} / {list.length}
                           </Text>
                           <Button
+                            style={transition()}
                             icon="chevron-right"
                             variant="ghost"
                             size="icon-sm"
@@ -239,8 +246,13 @@ export function HomeScreen(props: HomeScreenProps) {
                   const coverUrl = view.cover;
                   return (
                     <View
+                      focusable
+                      accessibilityLabel={view.title}
+                      hoverStyle={cardFeedback.hover}
+                      activeStyle={cardFeedback.pressed}
+                      focusVisibleStyle={cardFeedback.focus}
                       onPress={() => props.onSelectLibrary(view.id)}
-                      style={{ width: mediaLayout.poster.library, gap: 8 }}
+                      style={{ width: mediaLayout.poster.library, gap: 8, ...transition("opacity") }}
                     >
                       <View
                         class="rounded-md bg-card overflow-hidden"
@@ -282,6 +294,7 @@ export function HomeScreen(props: HomeScreenProps) {
                   title={t("library.latest", { name: shelf.view.title })}
                   action={
                     <Button
+                      style={transition()}
                       label={t("library.all")}
                       variant="ghost"
                       size="sm"
@@ -302,6 +315,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 title={t("library.recent")}
                 action={
                   <Button
+                    style={transition()}
                     label={t("library.browse")}
                     variant="ghost"
                     size="sm"
