@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-ci:
+    name: Linux Checks, Tests & Build
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:41
+    env:
+      CARGO_TERM_COLOR: always
+      MISE_YES: "1"
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: Install system dependencies (GTK 4.16+, libmpv, Wayland)
+        run: |
+          dnf install -y \
+            "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
+          dnf install -y \
+            ca-certificates \
+            clang \
+            curl \
+            findutils \
+            gcc \
+            gcc-c++ \
+            git \
+            gtk4-devel \
+            mpv-libs-devel \
+            pkgconf-pkg-config \
+            python3 \
+            tar \
+            wayland-devel \
+            wayland-protocols-devel \
+            xz
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Cache Rust and mise toolchains
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.local/share/mise
+            ~/.cache/mise
+            target
+            ext/nexus-diagnostics/target
+            ext/nexus-native/target
+            ext/nexus-mpv/target
+          key: ${{ runner.os }}-fedora41-ci-${{ hashFiles('mise.toml', 'nsh.json', 'nsh.lock', 'ext/*/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-fedora41-ci-
+
+      - name: Install Rust (rustup) and mise tools (node, pnpm, nsh)
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+
+          if ! command -v mise >/dev/null 2>&1; then
+            curl -fsSL https://mise.run | sh
+          fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/share/mise/shims" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
+
+          mise trust
+          mise install node pnpm nsh
+
+          rustc --version
+          cargo --version
+          nsh --version
+
+      - name: Check visual literals
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE_SHA="${{ github.event.before }}"
+            if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+              if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+                BASE_SHA="$(git rev-parse HEAD~1)"
+              else
+                echo "Initial commit detected; skipping diff-based visual literal check."
+                exit 0
+              fi
+            fi
+          fi
+          echo "Checking visual literals against $BASE_SHA"
+          scripts/check-visuals "$BASE_SHA"
+
+      - name: Type-check TSX (nsh check)
+        run: nsh check
+
+      - name: Check Rust extension crates
+        run: |
+          cargo check --manifest-path ext/nexus-diagnostics/Cargo.toml
+          cargo check --manifest-path ext/nexus-native/Cargo.toml
+          cargo check --manifest-path ext/nexus-mpv/Cargo.toml
+
+      - name: Test Rust extension crates
+        run: |
+          cargo test --manifest-path ext/nexus-diagnostics/Cargo.toml
+          cargo test --manifest-path ext/nexus-native/Cargo.toml
+          cargo test --manifest-path ext/nexus-mpv/Cargo.toml
+
+      - name: Run isolated headless app tests
+        run: scripts/test-isolated
+
+      - name: Build smoke test (nsh build)
+        run: nsh build
