@@ -561,6 +561,9 @@
     "hwdecAuto": "自动（推荐）",
     "hwdecVaapi": "VA-API",
     "hwdecNvdec": "NVDEC",
+    "hwdecVideotoolbox": "VideoToolbox",
+    "hwdecD3d11va": "D3D11VA",
+    "hwdecVulkan": "Vulkan",
     "hwdecNo": "关闭（软解）"
   },
   "emby": {

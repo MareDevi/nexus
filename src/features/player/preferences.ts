@@ -1,27 +1,71 @@
 import { signal } from "nsh";
-import { ConfigStore } from "nexus-native";
+import { ConfigStore, DeviceInfo } from "nexus-native";
 import {
   defaultShaderPreferences,
   sanitizeShaderPreferences,
   type ShaderPreferences,
 } from "./shaders";
 
-export type HwdecMode = "auto-safe" | "vaapi" | "nvdec" | "no";
+export type HwdecMode =
+  | "auto-safe"
+  | "vaapi"
+  | "nvdec"
+  | "videotoolbox"
+  | "d3d11va"
+  | "vulkan"
+  | "no";
 
-export const HWDEC_OPTIONS: Array<{
+type HwdecLabelKey =
+  | "player.hwdecAuto"
+  | "player.hwdecVaapi"
+  | "player.hwdecNvdec"
+  | "player.hwdecVideotoolbox"
+  | "player.hwdecD3d11va"
+  | "player.hwdecVulkan"
+  | "player.hwdecNo";
+
+export interface HwdecOption {
   value: HwdecMode;
-  labelKey: "player.hwdecAuto" | "player.hwdecVaapi" | "player.hwdecNvdec" | "player.hwdecNo";
-}> = [
-  { value: "auto-safe", labelKey: "player.hwdecAuto" },
-  { value: "vaapi", labelKey: "player.hwdecVaapi" },
-  { value: "nvdec", labelKey: "player.hwdecNvdec" },
-  { value: "no", labelKey: "player.hwdecNo" },
-];
+  labelKey: HwdecLabelKey;
+}
 
-export interface PlaybackPreferences {
-  hwdec: HwdecMode;
-  subFontsDir: string;
-  mpvConfigDir: string;
+export function hwdecOptionsForPlatform(platform: string = DeviceInfo.platform()): HwdecOption[] {
+  if (platform === "macos") {
+    return [
+      { value: "auto-safe", labelKey: "player.hwdecAuto" },
+      { value: "videotoolbox", labelKey: "player.hwdecVideotoolbox" },
+      { value: "no", labelKey: "player.hwdecNo" },
+    ];
+  }
+  if (platform === "windows") {
+    return [
+      { value: "auto-safe", labelKey: "player.hwdecAuto" },
+      { value: "d3d11va", labelKey: "player.hwdecD3d11va" },
+      { value: "nvdec", labelKey: "player.hwdecNvdec" },
+      { value: "vulkan", labelKey: "player.hwdecVulkan" },
+      { value: "no", labelKey: "player.hwdecNo" },
+    ];
+  }
+  return [
+    { value: "auto-safe", labelKey: "player.hwdecAuto" },
+    { value: "vaapi", labelKey: "player.hwdecVaapi" },
+    { value: "nvdec", labelKey: "player.hwdecNvdec" },
+    { value: "no", labelKey: "player.hwdecNo" },
+  ];
+}
+
+export const HWDEC_OPTIONS: HwdecOption[] = hwdecOptionsForPlatform();
+
+export function sanitizeHwdecForPlatform(
+  mode: unknown,
+  platform: string = DeviceInfo.platform(),
+): HwdecMode {
+  if (typeof mode !== "string") return "auto-safe";
+  const allowed = hwdecOptionsForPlatform(platform);
+  return allowed.some((opt) => opt.value === mode) ? (mode as HwdecMode) : "auto-safe";
+}
+
+export interface CommonPlaybackPreferences {
   shaders?: ShaderPreferences;
   autoPlayNext: boolean;
   skipIntroEnabled: boolean;
@@ -29,6 +73,14 @@ export interface PlaybackPreferences {
   autoPlayCountdownSeconds: number;
   autoPlayNoticeSeconds?: number;
 }
+
+export interface LocalPlaybackPreferences {
+  hwdec: HwdecMode;
+  subFontsDir: string;
+  mpvConfigDir: string;
+}
+
+export interface PlaybackPreferences extends CommonPlaybackPreferences, LocalPlaybackPreferences {}
 
 export const playbackHwdec = signal<HwdecMode>("auto-safe");
 export const playbackSubFontsDir = signal<string>("");
@@ -44,22 +96,20 @@ export function isExternalMpvConfigActive(dir: string = playbackMpvConfigDir()):
   const trimmed = dir.trim();
   return Boolean(trimmed) && ConfigStore.isDirectory(trimmed);
 }
+
 export const playbackAutoPlayNext = signal<boolean>(true);
 export const playbackSkipIntroEnabled = signal<boolean>(true);
 export const playbackAutoSkipIntro = signal<boolean>(false);
 export const playbackNoticeSeconds = signal<number>(15);
 export const playbackCountdownSeconds = signal<number>(10);
 
-export function snapshotPlaybackPreferences(): PlaybackPreferences {
+export function snapshotCommonPlaybackPreferences(): CommonPlaybackPreferences {
   const shaders = playbackShaders();
   const isDefaultShaders =
     shaders.activePresetId === "off" &&
     Object.keys(shaders.builtinShortcuts).length === 0 &&
     shaders.customPresets.length === 0;
   return {
-    hwdec: playbackHwdec(),
-    subFontsDir: playbackSubFontsDir(),
-    mpvConfigDir: playbackMpvConfigDir(),
     ...(isDefaultShaders ? {} : { shaders }),
     autoPlayNext: playbackAutoPlayNext(),
     skipIntroEnabled: playbackSkipIntroEnabled(),
@@ -69,43 +119,63 @@ export function snapshotPlaybackPreferences(): PlaybackPreferences {
   };
 }
 
-export function hydratePlaybackPreferences(prefs?: Partial<PlaybackPreferences> | null): void {
-  const notice = prefs?.autoPlayNoticeSeconds ?? 15;
-  const countdown = prefs?.autoPlayCountdownSeconds ?? 10;
-  playbackNoticeSeconds.set(Number.isFinite(notice) ? Math.max(5, Math.min(180, Math.round(notice))) : 15);
-  playbackCountdownSeconds.set(Number.isFinite(countdown) ? Math.max(3, Math.min(30, Math.round(countdown))) : 10);
-  if (!prefs) {
-    playbackHwdec.set("auto-safe");
-    playbackSubFontsDir.set("");
-    playbackMpvConfigDir.set("");
+export function snapshotLocalPlaybackPreferences(): LocalPlaybackPreferences {
+  return {
+    hwdec: playbackHwdec(),
+    subFontsDir: playbackSubFontsDir(),
+    mpvConfigDir: playbackMpvConfigDir(),
+  };
+}
+
+export function snapshotPlaybackPreferences(): PlaybackPreferences {
+  return {
+    ...snapshotCommonPlaybackPreferences(),
+    ...snapshotLocalPlaybackPreferences(),
+  };
+}
+
+export function hydratePlaybackPreferences(
+  common?: Partial<PlaybackPreferences> | null,
+  local?: Partial<LocalPlaybackPreferences> | null,
+): void {
+  const resolvedLocal: Partial<LocalPlaybackPreferences> | null | undefined =
+    local !== undefined ? local : common;
+  const notice = common?.autoPlayNoticeSeconds ?? 15;
+  const countdown = common?.autoPlayCountdownSeconds ?? 10;
+  playbackNoticeSeconds.set(
+    Number.isFinite(notice) ? Math.max(5, Math.min(180, Math.round(notice))) : 15,
+  );
+  playbackCountdownSeconds.set(
+    Number.isFinite(countdown) ? Math.max(3, Math.min(30, Math.round(countdown))) : 10,
+  );
+
+  if (!common) {
     playbackShaders.set(defaultShaderPreferences());
     playbackAutoPlayNext.set(true);
     playbackSkipIntroEnabled.set(true);
     playbackAutoSkipIntro.set(false);
-    return;
+  } else {
+    playbackShaders.set(sanitizeShaderPreferences(common.shaders));
+    playbackAutoPlayNext.set(typeof common.autoPlayNext === "boolean" ? common.autoPlayNext : true);
+    playbackSkipIntroEnabled.set(
+      typeof common.skipIntroEnabled === "boolean" ? common.skipIntroEnabled : true,
+    );
+    playbackAutoSkipIntro.set(
+      typeof common.autoSkipIntro === "boolean" ? common.autoSkipIntro : false,
+    );
   }
-  if (
-    prefs.hwdec === "auto-safe" ||
-    prefs.hwdec === "vaapi" ||
-    prefs.hwdec === "nvdec" ||
-    prefs.hwdec === "no"
-  ) {
-    playbackHwdec.set(prefs.hwdec);
-  }
-  if (typeof prefs.subFontsDir === "string") {
-    playbackSubFontsDir.set(prefs.subFontsDir);
-  }
-  if (typeof prefs.mpvConfigDir === "string") {
-    playbackMpvConfigDir.set(prefs.mpvConfigDir);
-  }
-  playbackShaders.set(sanitizeShaderPreferences(prefs.shaders));
-  if (typeof prefs.autoPlayNext === "boolean") {
-    playbackAutoPlayNext.set(prefs.autoPlayNext);
-  }
-  if (typeof prefs.skipIntroEnabled === "boolean") {
-    playbackSkipIntroEnabled.set(prefs.skipIntroEnabled);
-  }
-  if (typeof prefs.autoSkipIntro === "boolean") {
-    playbackAutoSkipIntro.set(prefs.autoSkipIntro);
+
+  if (!resolvedLocal) {
+    playbackHwdec.set("auto-safe");
+    playbackSubFontsDir.set("");
+    playbackMpvConfigDir.set("");
+  } else {
+    playbackHwdec.set(sanitizeHwdecForPlatform(resolvedLocal.hwdec));
+    playbackSubFontsDir.set(
+      typeof resolvedLocal.subFontsDir === "string" ? resolvedLocal.subFontsDir : "",
+    );
+    playbackMpvConfigDir.set(
+      typeof resolvedLocal.mpvConfigDir === "string" ? resolvedLocal.mpvConfigDir : "",
+    );
   }
 }
