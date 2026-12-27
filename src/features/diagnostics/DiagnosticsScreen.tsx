@@ -5,6 +5,7 @@ import { FileDialog } from "nsh/desktop";
 import { writeFile } from "fs/promises";
 import { Button, Input, Select, Switch, toast } from "nsh-shadcn";
 import { Diagnostics } from "nexus-native";
+import { platformName } from "../../lib/platform";
 import type { Measurements } from "../../lib/diagnostics";
 import { formatPlaybackClock } from "../player/store";
 
@@ -388,7 +389,7 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
   let snapshot = "";
   function showPreview(include: boolean) {
     version.set(include);
-    preview.set((include ? `Nexus ${appInfo().version ?? t("diagnostics.devBuild")} · Linux\n` : "") + snapshot);
+    preview.set((include ? `Nexus ${appInfo().version ?? t("diagnostics.devBuild")} · ${platformName}\n` : "") + snapshot);
   }
 
   async function prepare() {

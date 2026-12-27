@@ -1,4 +1,5 @@
 import { t } from "nsh/i18n";
+import { platformName } from "../platform";
 import type { EventCode, Measurements } from "../diagnostics";
 import { normalizeServerUrl, type FetchLike } from "./client";
 import { getMediaBrowserFlavor } from "./flavors";
@@ -362,7 +363,7 @@ export async function fetchPlaybackInfo(
 
   const body = {
     DeviceProfile: {
-      Name: "Nexus Linux DirectPlay",
+      Name: `Nexus ${platformName} DirectPlay`,
       MaxStaticBitrate: 200_000_000,
       MaxStreamingBitrate: 200_000_000,
       DirectPlayProfiles: [
