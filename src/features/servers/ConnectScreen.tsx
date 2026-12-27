@@ -290,12 +290,12 @@ export function ConnectScreen(props: ConnectScreenProps) {
           <View class="gap-2">
             <View class="flex-row items-center justify-between">
               <Text class="text-lg font-semibold">{t("source.addEmby")}</Text>
-              <Button icon="x" size="icon-xs" variant="ghost" accessibilityLabel={t("common.cancel")} onPress={() => addDialogOpen.set(false)} />
+              <Button icon="x" size="icon-xs" variant="ghost" accessibilityLabel={t("common.close")} onPress={() => addDialogOpen.set(false)} />
             </View>
             <Text class="text-sm text-muted-foreground">{t("source.hint")}</Text>
           </View>
 
-          <View style={{ gap: 14, paddingTop: 8, paddingBottom: 8 }}>
+          <Scroll style={{ flexShrink: 1 }} contentStyle={{ width: "100%", gap: 14, paddingTop: 8, paddingBottom: 8 }}>
             {errorText() ? (
               <Alert variant="destructive">
                 <AlertDescription>{errorText()}</AlertDescription>
@@ -376,7 +376,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                 />
               </View>
             </Field>
-          </View>
+          </Scroll>
 
           <View class="flex-row justify-end gap-2">
             <Button

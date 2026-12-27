@@ -13,6 +13,7 @@
     "servers": "服务器管理",
     "trackers": "追踪平台同步",
     "diagnostics": "日志与诊断",
+    "close": "关闭",
     "cancel": "取消",
     "back": "返回",
     "appSettings": "应用设置",

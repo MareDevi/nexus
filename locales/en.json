@@ -13,6 +13,7 @@
     "servers": "Servers",
     "trackers": "Tracker sync",
     "diagnostics": "Logs and diagnostics",
+    "close": "Close",
     "cancel": "Cancel",
     "back": "Back",
     "appSettings": "App settings",
