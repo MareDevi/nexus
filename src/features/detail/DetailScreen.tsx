@@ -1,9 +1,10 @@
 import { contentMotion, transition } from "../../theme/motion";
 import { MotionPopover } from "../../components/MotionPopover";
 import { t } from "nsh/i18n";
+import { sources } from "../../sources";
 import { similarCards } from "../media/catalog";
 import { mediaLayout } from "../../theme/media";
-import { Image, Scroll, Text, View, signal } from "nsh";
+import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
 import {
   Button,
   Input,
@@ -14,7 +15,7 @@ import {
   toast,
 } from "nsh-shadcn";
 import { HorizontalShelf } from "../../components/media/HorizontalShelf";
-import { PosterTile } from "../../components/media/PosterTile";
+import { PosterTile, posterTransition, type PosterPair } from "../../components/media/PosterTile";
 import {
   buildEmbyImageUrl,
   formatBitrateMbps,
@@ -55,6 +56,7 @@ import {
 
 export interface DetailScreenProps {
   animateEntry: boolean;
+  poster?: PosterPair;
   onOpenDetail: (itemId: string) => void;
   onPlayItem: (
     item: EmbyMediaItem,
@@ -102,9 +104,18 @@ export function DetailScreen(props: DetailScreenProps) {
     }
   }
 
-  const entrance = contentMotion(() => detailItem()?.Id, props.animateEntry);
-  const srv = activeServer();
-  const serverUrl = srv?.url ?? "";
+  const serverUrl = activeServer()?.url ?? "";
+  const posterImage = (item: EmbyMediaItem) => sources.emby.card(serverUrl, item).image("portrait");
+  const preview = detailItem();
+  const pair = preview && props.poster?.image === posterImage(preview) ? props.poster : undefined;
+  const entrance = contentMotion(() => detailItem()?.Id, props.animateEntry && !pair);
+  const reveal = contentMotion(undefined, !!pair);
+
+  function matchingPoster(url: string | null) {
+    if (!pair || !props.poster || pair.image !== url) return;
+    const { width, height } = windowSize();
+    if (pair.viewport.width === width && pair.viewport.height === height) return pair.key;
+  }
 
   return (
     <Scroll style={{ flex: 1, ...entrance }} contentStyle={{ width: "100%" }} smoothWheel>
@@ -123,11 +134,7 @@ export function DetailScreen(props: DetailScreenProps) {
         ) : (
           (() => {
             const item = detailItem()!;
-            const posterTag = item.ImageTags?.Primary;
-            const posterUrl =
-              serverUrl && posterTag
-                ? buildEmbyImageUrl(serverUrl, item.Id, "Primary", posterTag, 480)
-                : null;
+            const posterUrl = posterImage(item);
             const backdropTag = item.BackdropImageTags?.[0];
             const backdropUrl =
               serverUrl && backdropTag
@@ -268,6 +275,7 @@ export function DetailScreen(props: DetailScreenProps) {
                       <View
                         class="rounded-md bg-card overflow-hidden"
                         style={{ width: 176, height: 264 }}
+                        {...posterTransition(matchingPoster(posterUrl), "enter")}
                       >
                         {posterUrl ? (
                           <Image
@@ -284,7 +292,7 @@ export function DetailScreen(props: DetailScreenProps) {
                         )}
                       </View>
 
-                      <View style={{ flex: 1, gap: 10 }}>
+                      <View style={{ flex: 1, gap: 10, ...reveal }}>
                         <View
                           style={{
                             flexDirection: "row",

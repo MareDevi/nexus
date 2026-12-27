@@ -5,13 +5,14 @@ import { record } from "./src/lib/diagnostics";
 import { batch, mount, signal, View } from "nsh";
 import { Application, Window } from "nsh/desktop";
 import { Toaster } from "nsh-shadcn";
-import type { PosterOrigin } from "./src/components/media/PosterTile";
+import type { PosterOrigin, PosterPair } from "./src/components/media/PosterTile";
 import { CommandSearch } from "./src/components/CommandSearch";
 import { FloatingNav, type TopRoute } from "./src/components/FloatingNav";
 import { DetailScreen } from "./src/features/detail/DetailScreen";
 import { HomeScreen } from "./src/features/home/HomeScreen";
 import { LibraryScreen } from "./src/features/library/LibraryScreen";
 import {
+  browsePosition,
   detailItem,
   loadFavoritesFeed,
   loadHomeFeed,
@@ -43,13 +44,15 @@ function App() {
   const route = signal<TopRoute>("home");
   const searchOpen = signal<boolean>(false);
 
+  const detailPoster = signal<PosterPair>();
   let origin: PosterOrigin | undefined;
   let returning: PosterOrigin | undefined;
   let detailEntry: "open" | "replace" | "resume" = "open";
   const posterSession = signal(0);
 
   registerSourceTeardown(() => {
-    posterSession.set(posterSession() + 1);
+    posterSession.update(session => session + 1);
+    detailPoster.set(undefined);
     origin = undefined;
     returning = undefined;
     void stopPlaybackSession();
@@ -57,16 +60,23 @@ function App() {
   });
 
   function restorePoster(section: string, itemId: string) {
-    if (returning?.section !== section || returning.itemId !== itemId) return false;
+    if (returning?.section !== section || returning.itemId !== itemId) return;
+    const target = returning;
     returning = undefined;
-    return true;
+    if (target.poster && (browsePosition.home || browsePosition.shelves.get(section))) {
+      return { section, itemId };
+    }
+    return target;
   }
 
-  function openMediaDetail(itemId: string, section?: string) {
+  function openMediaDetail(itemId: string, section?: string, poster?: PosterPair) {
     detailEntry = screen() === "detail" ? "replace" : "open";
-    if (detailEntry === "open") origin = section ? { section, itemId } : undefined;
+    if (detailEntry === "open") {
+      origin = section ? { section, itemId, poster } : undefined;
+    }
     returning = undefined;
     batch(() => {
+      detailPoster.set(detailEntry === "open" ? poster : undefined);
       void loadMediaDetail(itemId);
       screen.set("detail");
     });
@@ -98,6 +108,7 @@ function App() {
     if (current !== "player") {
       returnScreen.set(current);
     }
+    detailPoster.set(undefined);
     screen.set("player");
     void startPlaybackSession(item, selection as PlaybackSelection | undefined);
   }
@@ -172,6 +183,7 @@ function App() {
             onOpenSearch={() => searchOpen.set(true)}
           />
           <DetailScreen
+            poster={detailPoster()}
             animateEntry={detailEntry === "open"}
             onOpenDetail={openMediaDetail}
             onPlayItem={(item, selection) => handlePlayRequest(item, selection)}

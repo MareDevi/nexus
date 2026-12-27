@@ -37,6 +37,25 @@ export function HomeScreen(props: HomeScreenProps) {
       onOffset: (x: number) => browsePosition.shelves.set(key, x),
     };
   }
+
+  function portraitRow(section: string, items: MediaCard[]) {
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const item of items) {
+      if (seen.has(item.id)) duplicates.add(item.id);
+      seen.add(item.id);
+    }
+    return items.map(item => (
+      <PosterTile
+        item={item}
+        section={section}
+        pairPoster={!duplicates.has(item.id)}
+        restorePoster={props.restorePoster}
+        onOpen={props.onOpenDetail}
+      />
+    ));
+  }
+
   const heroMotion = contentMotion(heroIndex);
 
   const heroHeight = () => Math.max(580, Math.round(windowSize().height * 0.62));
@@ -323,14 +342,7 @@ export function HomeScreen(props: HomeScreenProps) {
                     />
                   }
                 >
-                  {shelf.items.map((item) => (
-                    <PosterTile
-                      item={item}
-                      section={"view:" + shelf.view.id}
-                      restorePoster={props.restorePoster}
-                      onOpen={props.onOpenDetail}
-                    />
-                  ))}
+                  {portraitRow("view:" + shelf.view.id, shelf.items)}
                 </HorizontalShelf>
               ))
             ) : latestCards().length > 0 ? (
@@ -347,14 +359,7 @@ export function HomeScreen(props: HomeScreenProps) {
                   />
                 }
               >
-                {latestCards().map((item) => (
-                  <PosterTile
-                    item={item}
-                    section="recent"
-                    restorePoster={props.restorePoster}
-                    onOpen={props.onOpenDetail}
-                  />
-                ))}
+                {portraitRow("recent", latestCards())}
               </HorizontalShelf>
             ) : null}
           </View>

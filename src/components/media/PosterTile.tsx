@@ -1,16 +1,35 @@
-import { cardFeedback, transition } from "../../theme/motion";
+import { cardFeedback, duration, reducedMotion, transition } from "../../theme/motion";
 import { mediaLayout, posterHeight } from "../../theme/media";
-import { Image, Text, View } from "nsh";
+import { Image, signal, Text, View, windowSize } from "nsh";
 import type { MediaCard } from "../../sources/catalog";
 
 export interface PosterOrigin {
   section: string;
   itemId: string;
+  poster?: PosterPair;
+}
+
+export interface PosterPair {
+  key: string;
+  image: string;
+  viewport: { width: number; height: number };
+}
+
+export function posterTransition(key: string | undefined, direction: "enter" | "return") {
+  if (!key || reducedMotion()) return {};
+  return {
+    sharedElement: key,
+    sharedResize: "scale",
+    sharedTransition: {
+      type: "easeOut",
+      duration: direction === "return" ? duration.posterReturn : duration.posterEnter,
+    },
+  } as const;
 }
 
 export interface PosterNavigation {
-  onOpenDetail: (itemId: string, section?: string) => void;
-  restorePoster?: (section: string, itemId: string) => boolean;
+  onOpenDetail: (itemId: string, section?: string, poster?: PosterPair) => void;
+  restorePoster?: (section: string, itemId: string) => PosterOrigin | undefined;
 }
 
 export interface PosterTileProps {
@@ -18,12 +37,13 @@ export interface PosterTileProps {
   variant?: "portrait" | "landscape";
   width?: number;
   section?: string;
+  pairPoster?: boolean;
   restorePoster?: PosterNavigation["restorePoster"];
   onOpen: PosterNavigation["onOpenDetail"];
 }
 
 export function PosterTile(props: PosterTileProps) {
-  const restore = props.section && props.restorePoster?.(props.section, props.item.id);
+  const restore = props.section ? props.restorePoster?.(props.section, props.item.id) : undefined;
   let target: { focus(): void } | undefined;
   const { poster, progress: bar } = mediaLayout;
   const isLandscape = props.variant === "landscape";
@@ -31,6 +51,18 @@ export function PosterTile(props: PosterTileProps) {
   const height = posterHeight(width, isLandscape);
 
   const imageUrl = props.item.image(props.variant ?? "portrait");
+  const key = props.pairPoster && props.section && !isLandscape && imageUrl
+    ? JSON.stringify(["home", props.section, props.item.id, "portrait"])
+    : undefined;
+  const previous = restore?.poster;
+  const ready = key ? signal(previous?.key === key && previous.image === imageUrl) : undefined;
+
+  function open() {
+    const poster = key && imageUrl && ready?.() && !reducedMotion()
+      ? { key, image: imageUrl, viewport: windowSize() }
+      : undefined;
+    props.onOpen(props.item.id, props.section, poster);
+  }
 
   const progress = Math.min(100, Math.max(0, Math.round(props.item.progress ?? 0)));
   const subtitleParts: string[] = [];
@@ -54,7 +86,7 @@ export function PosterTile(props: PosterTileProps) {
         target?.focus();
         target = undefined;
       } : undefined}
-      onPress={() => props.onOpen(props.item.id, props.section)}
+      onPress={open}
       hoverStyle={cardFeedback.hover}
       activeStyle={cardFeedback.pressed}
       focusVisibleStyle={cardFeedback.focus}
@@ -62,10 +94,17 @@ export function PosterTile(props: PosterTileProps) {
     >
       <View
         class="rounded-md bg-card overflow-hidden"
-        style={{ width, height, position: "relative" }}
+        style={{ width, height }}
+        {...posterTransition(ready?.() ? key : undefined, "return")}
       >
         {imageUrl ? (
-          <Image src={imageUrl} class="object-cover" style={{ width, height }} />
+          <Image
+            src={imageUrl}
+            class="object-cover"
+            style={{ width, height }}
+            onLoad={ready ? () => ready.set(true) : undefined}
+            onError={ready ? () => ready.set(false) : undefined}
+          />
         ) : (
           <View style={{ flex: 1, padding: poster.fallbackInset, justifyContent: "flex-end" }}>
             <Text class="text-muted-foreground font-medium line-clamp-2" style={{ fontSize: poster.title }}>
@@ -73,30 +112,30 @@ export function PosterTile(props: PosterTileProps) {
             </Text>
           </View>
         )}
+      </View>
 
-        {progress > 0 && progress < 95 ? (
+      {progress > 0 && progress < 95 ? (
+        <View
+          style={{
+            position: "absolute",
+            left: bar.inset,
+            right: bar.inset,
+            top: height - bar.inset - bar.height,
+            height: bar.height,
+            backgroundColor: bar.track,
+            borderRadius: bar.radius,
+          }}
+        >
           <View
             style={{
-              position: "absolute",
-              left: bar.inset,
-              right: bar.inset,
-              bottom: bar.inset,
+              width: `${progress}%`,
               height: bar.height,
-              backgroundColor: bar.track,
+              backgroundColor: bar.fill,
               borderRadius: bar.radius,
             }}
-          >
-            <View
-              style={{
-                width: `${progress}%`,
-                height: bar.height,
-                backgroundColor: bar.fill,
-                borderRadius: bar.radius,
-              }}
-            />
-          </View>
-        ) : null}
-      </View>
+          />
+        </View>
+      ) : null}
 
       <View style={{ gap: poster.captionGap }}>
         <Text class="text-foreground font-medium line-clamp-1" style={{ fontSize: poster.title }}>
