@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/nexus.png" alt="Nexus Logo" width="120" height="120" />
   <h1>Nexus</h1>
-  <p>基于 NSH、GTK 4、Rust 与 <code>libmpv</code> 构建的 Linux 原生 <strong>Emby</strong> / <strong>Jellyfin</strong> 媒体客户端。</p>
+  <p>基于 NSH、Rust 与 <code>libmpv</code> 构建的原生 <strong>Emby</strong> / <strong>Jellyfin</strong> 媒体客户端。</p>
   <p>
     <a href="README.md">English</a> | <strong>简体中文</strong>
   </p>
@@ -15,9 +15,9 @@
 
 ## 简介与核心特性
 
-Nexus 结合了原生 GTK 4 桌面壳层（[NSH](https://nsh.dev)）、Rust 原生扩展与 `libmpv` 播放引擎，为 Emby 与 Jellyfin 用户提供流畅的媒体库浏览与高质量本地视频播放体验。
+Nexus 结合了原生桌面壳层（[NSH](https://nsh.dev)）、Rust 原生扩展与 `libmpv` 播放引擎，为 Emby 与 Jellyfin 用户提供流畅的媒体库浏览与高质量本地视频播放体验。
 
-- **Emby 与 Jellyfin 双后端**：共享 MediaBrowser 协议核心与独立适配器，支持多服务器配置与系统凭据安全存储（`secret-tool` 与本地回退）。
+- **Emby 与 Jellyfin 双后端**：共享 MediaBrowser 协议核心与独立适配器，支持多服务器配置与系统凭据安全存储（Windows 凭据管理器，Linux `secret-tool` 与本地回退）。
 - **局域网自动发现**：内置 UDP `7359` 双探针，自动发现局域网内的 Emby 与 Jellyfin 服务器。
 - **Linux 原生 `libmpv` 播放体验**：
   - 优先采用 Wayland DMA-BUF / HDR 视频平面并自动回退至 `GtkGLArea`，全屏切换时保持 SDR 输出与视频宽高比。
@@ -27,9 +27,22 @@ Nexus 结合了原生 GTK 4 桌面壳层（[NSH](https://nsh.dev)）、Rust 原�
 
 ## 平台支持与运行依赖
 
-由于 `nexus-mpv` 视频后端目前仅面向 Linux Wayland / GTK 4 实现，Nexus 当前仅支持 **Linux（`x86_64`）**。
+正式发行包面向 **Linux x86_64**。**Windows x64** 目前提供实验性源码构建。
 
-### 运行环境要求
+### Windows 开发预览
+
+安装 NSH 0.11.1、Rust MSVC x64 工具链（1.97 或以上）、Visual Studio C++ 生成工具和 Windows SDK。在仓库根目录用 PowerShell 运行以下命令。
+
+```powershell
+./scripts/windows.ps1 check
+./scripts/windows.ps1 run
+```
+
+脚本首次运行时会下载并校验 [libmpv 0.42.0 官方 x64 LGPL 包](https://github.com/mpv-player/mpv/releases/tag/v0.42.0)，缓存到 `.nsh/libmpv-0.42.0`。播放器使用 D3D11 和 DirectComposition 合成 SDR 画面与控制栏。可在播放统计中查看实际硬解方式。Windows HDR 和安装包尚未提供。
+
+新凭据存入 Windows 凭据管理器。系统拒绝写入或单条凭据超过 2560 字节时，保存会失败。
+
+### Linux 运行环境要求
 
 - **GTK 4.16+**（`libgtk-4`）
 - **`libmpv`**（运行时动态链接）
@@ -113,7 +126,7 @@ mise run dev
 │   ├── sources/                  # 播放源适配器（Emby、Jellyfin）
 │   └── theme/                    # 主题 token 与视觉基础定义
 ├── ext/
-│   ├── nexus-mpv/                # Linux libmpv + Wayland DMA-BUF/HDR + GTK4 GLArea 扩展
+│   ├── nexus-mpv/                # libmpv 播放核心和 Wayland、GTK、D3D11 视频后端
 │   ├── nexus-native/             # 原生服务扩展（blocking、cache、config、device、
 │   │                             #   diagnostics、discovery、oauth、secret、storage）
 │   └── nexus-diagnostics/        # 共享结构化诊断日志 crate（SQLite 存储）

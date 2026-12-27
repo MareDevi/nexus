@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/nexus.png" alt="Nexus Logo" width="120" height="120" />
   <h1>Nexus</h1>
-  <p>A native Linux media client for <strong>Emby</strong> and <strong>Jellyfin</strong>, built with NSH, GTK 4, Rust, and <code>libmpv</code>.</p>
+  <p>A native media client for <strong>Emby</strong> and <strong>Jellyfin</strong>, built with NSH, Rust, and <code>libmpv</code>.</p>
   <p>
     <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
   </p>
@@ -15,9 +15,9 @@
 
 ## Overview & Features
 
-Nexus pairs a native GTK 4 desktop shell ([NSH](https://nsh.dev)) with custom Rust extensions and `libmpv` to deliver fast library browsing and high-quality local video playback for Emby and Jellyfin servers.
+Nexus pairs a native desktop shell ([NSH](https://nsh.dev)) with custom Rust extensions and `libmpv` to deliver fast library browsing and high-quality local video playback for Emby and Jellyfin servers.
 
-- **Emby & Jellyfin Support**: Shared MediaBrowser protocol core with dedicated Emby and Jellyfin adapters, multi-server profiles, and secure credential storage (`secret-tool` / local fallback).
+- **Emby & Jellyfin Support**: Shared MediaBrowser protocol core with dedicated Emby and Jellyfin adapters, multi-server profiles, and secure credential storage (Windows Credential Manager or Linux `secret-tool` with local fallback).
 - **LAN Auto-Discovery**: Dual-probe UDP `7359` discovery for finding Emby and Jellyfin servers on your local network.
 - **Native `libmpv` Playback on Linux**:
   - Wayland DMA-BUF / HDR video surface with automatic fallback to `GtkGLArea`, preserving SDR output and aspect ratio across fullscreen transitions.
@@ -27,9 +27,22 @@ Nexus pairs a native GTK 4 desktop shell ([NSH](https://nsh.dev)) with custom Ru
 
 ## Platform Support & Requirements
 
-Nexus currently supports **Linux (`x86_64`) only**, because the `nexus-mpv` video backend targets Linux Wayland / GTK 4 directly.
+Release packages target **Linux x86_64**. Experimental **Windows x64** builds are available from source.
 
-### Runtime Requirements
+### Windows development preview
+
+Install NSH 0.11.1, Rust 1.97 or later with the x64 MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. Run these commands in PowerShell from the checkout.
+
+```powershell
+./scripts/windows.ps1 check
+./scripts/windows.ps1 run
+```
+
+On first use the script downloads and verifies the [official libmpv 0.42.0 x64 LGPL build](https://github.com/mpv-player/mpv/releases/tag/v0.42.0) and caches it under `.nsh/libmpv-0.42.0`. The player uses D3D11 and DirectComposition to composite SDR video with the playback controls. Check playback statistics for the active decoder. Windows HDR output and installers are still pending.
+
+New credentials go to Windows Credential Manager. Saving fails if Windows rejects the write or a single credential exceeds 2560 bytes.
+
+### Linux runtime requirements
 
 - **GTK 4.16+** (`libgtk-4`)
 - **`libmpv`** (dynamic library linked at runtime)
@@ -113,7 +126,7 @@ mise run dev
 │   ├── sources/                  # Source adapters (Emby, Jellyfin)
 │   └── theme/                    # Theme tokens and visual primitives
 ├── ext/
-│   ├── nexus-mpv/                # Linux libmpv + Wayland DMA-BUF/HDR + GTK4 GLArea nshm crate
+│   ├── nexus-mpv/                # Shared libmpv core and Wayland, GTK and D3D11 surfaces
 │   ├── nexus-native/             # Native services nshm crate (blocking, cache, config, device,
 │   │                             #   diagnostics, discovery, oauth, secret, storage)
 │   └── nexus-diagnostics/        # Shared structured diagnostics crate (SQLite-backed)
