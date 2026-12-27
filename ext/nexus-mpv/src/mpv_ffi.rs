@@ -266,6 +266,132 @@ pub unsafe fn configure_keyboard(handle: *mut mpv_handle, has_config_dir: bool) 
     }
 }
 
+/// High-quality mpv baseline options applied in Nexus built-in shader mode
+/// (when no external `mpvConfigDir` is configured).
+pub const BUILTIN_QUALITY_BASELINE: &[(&str, &str)] = &[
+    ("scale", "ewa_lanczos"),
+    ("cscale", "mitchell"),
+    ("dscale", "catmull_rom"),
+    ("linear-downscaling", "no"),
+    ("sigmoid-upscaling", "yes"),
+    ("correct-downscaling", "yes"),
+    ("deband", "yes"),
+    ("deband-iterations", "2"),
+    ("deband-threshold", "32"),
+    ("deband-range", "16"),
+    ("dither", "fruit"),
+    ("dither-depth", "auto"),
+];
+
+/// Applies Nexus's built-in high-quality scaling and debanding baseline before `mpv_initialize()`.
+#[cfg(target_os = "linux")]
+pub unsafe fn apply_builtin_quality_baseline(handle: *mut mpv_handle) {
+    for &(name, value) in BUILTIN_QUALITY_BASELINE {
+        let _ = unsafe { set_option_str(handle, name, value) };
+    }
+}
+
+/// Validates that a shader filename is a plain leaf `.glsl` or `.hook` name
+/// with no path traversal or separator characters.
+pub fn is_valid_builtin_shader_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed != name {
+        return false;
+    }
+    if !(trimmed.ends_with(".glsl") || trimmed.ends_with(".hook")) {
+        return false;
+    }
+    if trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains(':')
+        || trimmed.contains(';')
+        || trimmed.contains('\0')
+    {
+        return false;
+    }
+    true
+}
+
+/// Resolves the bundled `assets/shaders` directory across dev, packaged, and test environments.
+pub fn resolve_builtin_shaders_dir() -> Option<std::path::PathBuf> {
+    if let Ok(env_dir) = std::env::var("NEXUS_SHADERS_DIR") {
+        let trimmed = env_dir.trim();
+        if !trimmed.is_empty() {
+            let p = std::path::PathBuf::from(trimmed);
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        for candidate in [
+            exe_dir.join("assets/shaders"),
+            exe_dir.join("../assets/shaders"),
+            exe_dir.join("../share/nexus/shaders"),
+            exe_dir.join("../../assets/shaders"),
+        ] {
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let candidate = cwd.join("assets/shaders");
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+    }
+    let manifest_fallback = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/shaders");
+    if manifest_fallback.is_dir() {
+        return Some(manifest_fallback);
+    }
+    None
+}
+
+/// Validates and resolves an ordered list of built-in shader filenames inside `shaders_dir`.
+pub fn resolve_builtin_shader_paths(
+    shaders_dir: &std::path::Path,
+    filenames: &[String],
+) -> Result<Vec<std::path::PathBuf>, String> {
+    let mut resolved = Vec::with_capacity(filenames.len());
+    for name in filenames {
+        if !is_valid_builtin_shader_name(name) {
+            return Err(format!("invalid shader filename: {name}"));
+        }
+        let path = shaders_dir.join(name);
+        if !path.is_file() {
+            return Err(format!("builtin shader not found: {}", path.display()));
+        }
+        resolved.push(path);
+    }
+    Ok(resolved)
+}
+
+/// Clears and applies an ordered list of built-in shaders on a live `mpv_handle`.
+/// Uses `change-list glsl-shaders clr` + `append` so paths containing `:` remain safe.
+#[cfg(target_os = "linux")]
+pub unsafe fn apply_builtin_shaders(
+    handle: *mut mpv_handle,
+    shaders_dir: &std::path::Path,
+    filenames: &[String],
+) -> Result<String, String> {
+    let paths = resolve_builtin_shader_paths(shaders_dir, filenames)?;
+    unsafe {
+        run_command(handle, &["no-osd", "change-list", "glsl-shaders", "clr", ""])?;
+        for path in &paths {
+            let path_str = path.to_string_lossy();
+            run_command(
+                handle,
+                &["no-osd", "change-list", "glsl-shaders", "append", path_str.as_ref()],
+            )?;
+        }
+        Ok(get_property_str(handle, "glsl-shaders").unwrap_or_default())
+    }
+}
+
 /// Safe helper for `mpv_set_property_string`.
 #[cfg(target_os = "linux")]
 pub unsafe fn set_property_str(handle: *mut mpv_handle, name: &str, value: &str) -> Result<(), String> {
@@ -534,5 +660,70 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn validates_builtin_shader_filenames_and_rejects_traversal() {
+        assert!(is_valid_builtin_shader_name("CfL_Prediction.glsl"));
+        assert!(is_valid_builtin_shader_name("ravu-zoom-ar-r3.hook"));
+        assert!(!is_valid_builtin_shader_name(""));
+        assert!(!is_valid_builtin_shader_name("../secret.glsl"));
+        assert!(!is_valid_builtin_shader_name("sub/shader.glsl"));
+        assert!(!is_valid_builtin_shader_name("a:b.glsl"));
+        assert!(!is_valid_builtin_shader_name("readme.md"));
+        assert!(!is_valid_builtin_shader_name(" CfL_Prediction.glsl"));
+    }
+
+    #[test]
+    fn resolves_builtin_shaders_dir_and_bundled_files() {
+        let dir = resolve_builtin_shaders_dir().expect("assets/shaders should resolve");
+        let files = vec![
+            "CfL_Prediction.glsl".to_owned(),
+            "SSimDownscaler.glsl".to_owned(),
+            "ravu-zoom-ar-r3.hook".to_owned(),
+        ];
+        let paths = resolve_builtin_shader_paths(&dir, &files).expect("bundled shaders should exist");
+        assert_eq!(paths.len(), 3);
+        assert!(paths.iter().all(|p| p.is_file()));
+
+        let err = resolve_builtin_shader_paths(&dir, &["../etc/passwd.glsl".to_owned()]);
+        assert!(err.is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn libmpv_applies_builtin_quality_baseline_and_hot_switches_shaders() {
+        let dir = resolve_builtin_shaders_dir().expect("assets/shaders should resolve");
+        ensure_c_numeric_locale();
+        let handle = unsafe { mpv_create() };
+        assert!(!handle.is_null());
+
+        unsafe {
+            let _ = set_option_str(handle, "vo", "libmpv");
+            let _ = set_option_str(handle, "ao", "null");
+            let _ = set_option_str(handle, "osc", "no");
+            apply_builtin_quality_baseline(handle);
+            let rc = mpv_initialize(handle);
+            assert!(rc >= 0, "mpv_initialize failed: {}", error_message(rc));
+
+            assert_eq!(get_property_str(handle, "scale").as_deref(), Some("ewa_lanczos"));
+            assert_eq!(get_property_str(handle, "linear-downscaling").as_deref(), Some("no"));
+            assert_eq!(get_property_str(handle, "deband").as_deref(), Some("yes"));
+
+            let applied = apply_builtin_shaders(
+                handle,
+                &dir,
+                &["CfL_Prediction.glsl".to_owned(), "SSimDownscaler.glsl".to_owned()],
+            )
+            .expect("apply_builtin_shaders should succeed");
+            assert!(applied.contains("CfL_Prediction.glsl"), "got: {applied}");
+            assert!(applied.contains("SSimDownscaler.glsl"), "got: {applied}");
+
+            let cleared = apply_builtin_shaders(handle, &dir, &[])
+                .expect("clearing shaders should succeed");
+            assert!(cleared.is_empty(), "expected empty glsl-shaders after clr, got: {cleared}");
+
+            mpv_terminate_destroy(handle);
+        }
     }
 }

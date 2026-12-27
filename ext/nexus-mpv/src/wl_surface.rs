@@ -327,6 +327,8 @@ struct WaylandSurfaceInner {
     hwdec: String,
     sub_fonts_dir: String,
     mpv_config_dir: String,
+    initial_shaders: Vec<String>,
+    external_config_active: bool,
 }
 
 pub struct MpvWaylandSurface {
@@ -357,6 +359,8 @@ impl MpvWaylandSurface {
             hwdec: "auto-safe".to_owned(),
             sub_fonts_dir: String::new(),
             mpv_config_dir: String::new(),
+            initial_shaders: Vec::new(),
+            external_config_active: false,
         }));
 
         {
@@ -427,6 +431,10 @@ impl NativeComponent for MpvWaylandSurface {
             "mpvConfigDir" => {
                 let dir = value.and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
                 self.inner.borrow_mut().mpv_config_dir = dir;
+            }
+            "initialShaders" => {
+                let shaders = crate::gl_surface::parse_shader_list(value);
+                self.inner.borrow_mut().initial_shaders = shaders;
             }
             _ => {}
         }
@@ -539,6 +547,23 @@ impl NativeComponent for MpvWaylandSurface {
                     });
                 }
             }
+            "setShaders" => {
+                let shaders = crate::gl_surface::parse_shader_list(args.get("shaders"));
+                let mut guard = self.inner.borrow_mut();
+                if guard.external_config_active {
+                    return;
+                }
+                guard.initial_shaders = shaders.clone();
+                if let Some(live) = guard.live.as_ref()
+                    && let Some(dir) = mpv_ffi::resolve_builtin_shaders_dir()
+                {
+                    let res = unsafe { mpv_ffi::apply_builtin_shaders(live.handle.0, &dir, &shaders) };
+                    match res {
+                        Ok(glsl) => guard.ctx.emit("debug", json!({ "kind": "setShaders", "ok": true, "glslShaders": glsl })),
+                        Err(err) => guard.ctx.emit("debug", json!({ "kind": "setShaders", "ok": false, "error": err })),
+                    }
+                }
+            }
             "stop" => {
                 with_live_handle(&self.inner, |h| {
                     let _ = unsafe { mpv_ffi::run_command(h, &["stop"]) };
@@ -561,7 +586,7 @@ fn init_wayland_mpv_on_realize(
     container: &NexusVideoContainer,
     inner: &Rc<RefCell<WaylandSurfaceInner>>,
 ) {
-    let (hwdec, sub_fonts_dir, mpv_config_dir, ctx, pending_load) = {
+    let (hwdec, sub_fonts_dir, mpv_config_dir, initial_shaders, ctx, pending_load) = {
         let mut guard = inner.borrow_mut();
         if guard.live.is_some() {
             return;
@@ -570,6 +595,7 @@ fn init_wayland_mpv_on_realize(
             guard.hwdec.clone(),
             guard.sub_fonts_dir.clone(),
             guard.mpv_config_dir.clone(),
+            guard.initial_shaders.clone(),
             guard.ctx.clone(),
             guard.pending_load.take(),
         )
@@ -607,6 +633,8 @@ fn init_wayland_mpv_on_realize(
     };
     let custom_conf = mpv_ffi::resolve_mpv_conf_in_dir(&effective_mpv_config_dir);
     let custom_conf = custom_conf.filter(|paths| paths.dir.is_dir());
+    let is_external = custom_conf.is_some();
+    inner.borrow_mut().external_config_active = is_external;
     let mut has_input_conf = false;
 
     unsafe {
@@ -632,6 +660,8 @@ fn init_wayland_mpv_on_realize(
                 let _ = mpv_ffi::set_option_str(handle, "input-conf", &input_str);
                 has_input_conf = true;
             }
+        } else {
+            mpv_ffi::apply_builtin_quality_baseline(handle);
         }
         let _ = mpv_ffi::set_option_str(handle, "osc", "no");
         let _ = mpv_ffi::set_option_str(handle, "load-scripts", "no");
@@ -671,6 +701,12 @@ fn init_wayland_mpv_on_realize(
             "osd-level",
             if has_input_conf { "1" } else { "0" },
         );
+        if !is_external
+            && !initial_shaders.is_empty()
+            && let Some(dir) = mpv_ffi::resolve_builtin_shaders_dir()
+        {
+            let _ = mpv_ffi::apply_builtin_shaders(handle, &dir, &initial_shaders);
+        }
         mpv_ffi::request_log_messages(handle, "warn");
         mpv_ffi::observe_property(handle, 1, "time-pos", MPV_FORMAT_DOUBLE);
         mpv_ffi::observe_property(handle, 2, "duration", MPV_FORMAT_DOUBLE);

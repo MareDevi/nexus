@@ -103,6 +103,8 @@ struct SurfaceInner {
     hwdec: String,
     sub_fonts_dir: String,
     mpv_config_dir: String,
+    initial_shaders: Vec<String>,
+    external_config_active: bool,
 }
 
 pub struct MpvGlSurface {
@@ -126,6 +128,8 @@ impl MpvGlSurface {
             hwdec: "auto-safe".to_owned(),
             sub_fonts_dir: String::new(),
             mpv_config_dir: String::new(),
+            initial_shaders: Vec::new(),
+            external_config_active: false,
         }));
 
         {
@@ -198,6 +202,10 @@ impl NativeComponent for MpvGlSurface {
             "mpvConfigDir" => {
                 let dir = value.and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
                 self.inner.borrow_mut().mpv_config_dir = dir;
+            }
+            "initialShaders" => {
+                let shaders = parse_shader_list(value);
+                self.inner.borrow_mut().initial_shaders = shaders;
             }
             _ => {}
         }
@@ -310,6 +318,23 @@ impl NativeComponent for MpvGlSurface {
                     });
                 }
             }
+            "setShaders" => {
+                let shaders = parse_shader_list(args.get("shaders"));
+                let mut guard = self.inner.borrow_mut();
+                if guard.external_config_active {
+                    return;
+                }
+                guard.initial_shaders = shaders.clone();
+                if let Some(live) = guard.live.as_ref()
+                    && let Some(dir) = mpv_ffi::resolve_builtin_shaders_dir()
+                {
+                    let res = unsafe { mpv_ffi::apply_builtin_shaders(live.handle.0, &dir, &shaders) };
+                    match res {
+                        Ok(glsl) => guard.ctx.emit("debug", json!({ "kind": "setShaders", "ok": true, "glslShaders": glsl })),
+                        Err(err) => guard.ctx.emit("debug", json!({ "kind": "setShaders", "ok": false, "error": err })),
+                    }
+                }
+            }
             "stop" => {
                 with_live_handle(&self.inner, |h| {
                     let _ = unsafe { mpv_ffi::run_command(h, &["stop"]) };
@@ -324,6 +349,29 @@ fn with_live_handle<F: FnOnce(*mut mpv_handle)>(inner: &Rc<RefCell<SurfaceInner>
     let guard = inner.borrow();
     if let Some(live) = guard.live.as_ref() {
         f(live.handle.0);
+    }
+}
+
+pub(crate) fn parse_shader_list(value: Option<&JsonValue>) -> Vec<String> {
+    match value {
+        Some(JsonValue::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim().to_owned()))
+            .filter(|s| !s.is_empty())
+            .collect(),
+        Some(JsonValue::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                trimmed
+                    .split(':')
+                    .map(|part| part.trim().to_owned())
+                    .filter(|part| !part.is_empty())
+                    .collect()
+            }
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -415,7 +463,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         return;
     }
 
-    let (hwdec, sub_fonts_dir, mpv_config_dir, ctx, pending_load) = {
+    let (hwdec, sub_fonts_dir, mpv_config_dir, initial_shaders, ctx, pending_load) = {
         let mut guard = inner.borrow_mut();
         if guard.live.is_some() {
             return;
@@ -424,6 +472,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
             guard.hwdec.clone(),
             guard.sub_fonts_dir.clone(),
             guard.mpv_config_dir.clone(),
+            guard.initial_shaders.clone(),
             guard.ctx.clone(),
             guard.pending_load.take(),
         )
@@ -445,6 +494,8 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     };
     let custom_conf = mpv_ffi::resolve_mpv_conf_in_dir(&effective_mpv_config_dir);
     let custom_conf = custom_conf.filter(|paths| paths.dir.is_dir());
+    let is_external = custom_conf.is_some();
+    inner.borrow_mut().external_config_active = is_external;
     let mut has_input_conf = false;
 
     unsafe {
@@ -471,6 +522,8 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
                 let _ = mpv_ffi::set_option_str(handle, "input-conf", &input_str);
                 has_input_conf = true;
             }
+        } else {
+            mpv_ffi::apply_builtin_quality_baseline(handle);
         }
         let _ = mpv_ffi::set_option_str(handle, "vo", "libmpv");
         let _ = mpv_ffi::set_option_str(handle, "osc", "no");
@@ -499,6 +552,12 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
             "osd-level",
             if has_input_conf { "1" } else { "0" },
         );
+        if !is_external
+            && !initial_shaders.is_empty()
+            && let Some(dir) = mpv_ffi::resolve_builtin_shaders_dir()
+        {
+            let _ = mpv_ffi::apply_builtin_shaders(handle, &dir, &initial_shaders);
+        }
     }
 
     let resolver = Box::new(GlProcResolver::new());
