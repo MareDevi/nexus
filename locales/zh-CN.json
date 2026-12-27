@@ -564,11 +564,11 @@
     "hwdecNo": "关闭（软解）"
   },
   "emby": {
-    "addressRequired": "请输入 Emby 服务器地址",
+    "addressRequired": "请输入服务器地址",
     "invalidPort": "端口格式无效",
     "invalidAddress": "服务器地址格式无效",
     "connectFailed": "无法连接服务器（HTTP %{status}）",
-    "notEmbyServer": "目标地址不是有效的 Emby 服务器",
+    "notEmbyServer": "目标地址不是有效的媒体服务器",
     "usernameRequired": "请输入用户名",
     "badCredentials": "用户名或密码不正确",
     "loginFailed": "登录失败（HTTP %{status}）",

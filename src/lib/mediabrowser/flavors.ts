@@ -54,11 +54,14 @@ export interface MediaBrowserFlavor {
 }
 
 function resolveDeliveryUrl(baseUrl: string, deliveryUrl: string, token: string): string {
+  const parsedBase = URL.parse(baseUrl);
   let resolved: string;
   if (/^https?:\/\//i.test(deliveryUrl)) {
     resolved = deliveryUrl;
+  } else if (deliveryUrl.startsWith("//")) {
+    const scheme = parsedBase?.protocol ?? "https:";
+    resolved = `${scheme}${deliveryUrl}`;
   } else {
-    const parsedBase = URL.parse(baseUrl);
     const normalizedPath = deliveryUrl.startsWith("/") ? deliveryUrl : `/${deliveryUrl}`;
     const basePath = parsedBase?.pathname.replace(/\/+$/, "") ?? "";
     if (
@@ -72,7 +75,12 @@ function resolveDeliveryUrl(baseUrl: string, deliveryUrl: string, token: string)
     }
   }
   const parsedResolved = URL.parse(resolved);
-  if (parsedResolved && !parsedResolved.searchParams.has("api_key")) {
+  if (
+    parsedResolved &&
+    parsedBase &&
+    parsedResolved.origin === parsedBase.origin &&
+    !parsedResolved.searchParams.has("api_key")
+  ) {
     parsedResolved.searchParams.set("api_key", token);
     return parsedResolved.toString();
   }

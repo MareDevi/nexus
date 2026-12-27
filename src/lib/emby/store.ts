@@ -242,11 +242,12 @@ export async function updateSavedServer(
     );
     const key = secretKeyForServer(updated);
     const nextServers = savedServers().map((s) => (sameServer(s, serverId, serverKind) ? updated : s));
+    const shouldActivate = wasActive || !activeServerRef();
     try {
       if (!SecretStore.setSecret(key, auth.AccessToken) || serverToken(updated) !== auth.AccessToken) {
         throw new Error(t("emby.saveCredentialFailed"));
       }
-      if (wasActive || !activeServerRef()) {
+      if (shouldActivate) {
         if (!commitSelection(nextServers, updated, views)) {
           throw new Error(t("emby.saveConnectionFailed"));
         }
@@ -262,7 +263,7 @@ export async function updateSavedServer(
     }
     if (existing.credentialId) clearCredential(existing);
     if (SecretStore.usesFallback(key)) toast(t("emby.secretFallback"));
-    return { server: updated, switchedActive: wasActive || !activeServerRef() };
+    return { server: updated, switchedActive: shouldActivate };
   });
 }
 

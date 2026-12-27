@@ -150,35 +150,50 @@ impl CacheStore {
         read_cache_in_dir(&resolve_cache_dir(), &key).unwrap_or_default()
     }
 
-    /// Remove only versioned Emby snapshots under a complete source or user prefix.
+    /// Remove only versioned Emby/Jellyfin snapshots under a complete source or user prefix.
     pub fn remove_snapshots(prefix: String) -> bool {
-        let Some(scope) = prefix.strip_prefix("v2-emby-").and_then(|s| s.strip_suffix('-')) else {
-            return false;
-        };
-        if scope.split('-').any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')) {
-            return false;
-        }
-        let entries = match fs::read_dir(resolve_cache_dir()) {
-            Ok(entries) => entries,
-            Err(err) => return err.kind() == std::io::ErrorKind::NotFound,
-        };
-        let mut ok = true;
-        for entry in entries {
-            let Ok(entry) = entry else {
-                ok = false;
-                continue;
-            };
-            if entry.file_name().to_str().is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".json")) {
-                ok &= fs::remove_file(entry.path()).is_ok();
-            }
-        }
-        ok
+        remove_snapshots_in_dir(&resolve_cache_dir(), &prefix)
     }
 
     /// Atomically writes a JSON cache payload under `key`.
     pub fn write_cache(key: String, json: String) -> bool {
         write_cache_in_dir(&resolve_cache_dir(), &key, &json)
     }
+}
+
+fn remove_snapshots_in_dir(dir: &Path, prefix: &str) -> bool {
+    let Some(scope) = prefix
+        .strip_prefix("v2-emby-")
+        .or_else(|| prefix.strip_prefix("v2-jellyfin-"))
+        .and_then(|s| s.strip_suffix('-'))
+    else {
+        return false;
+    };
+    if scope
+        .split('-')
+        .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+    {
+        return false;
+    }
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) => return err.kind() == std::io::ErrorKind::NotFound,
+    };
+    let mut ok = true;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            ok = false;
+            continue;
+        };
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(prefix) && name.ends_with(".json"))
+        {
+            ok &= fs::remove_file(entry.path()).is_ok();
+        }
+    }
+    ok
 }
 
 fn cache_file_path(dir: &Path, key: &str) -> PathBuf {
@@ -563,8 +578,8 @@ impl LanDiscovery {
             if let Ok(sock) = UdpSocket::bind("0.0.0.0:0")
                 && sock.set_broadcast(true).is_ok()
                 && sock.set_nonblocking(true).is_ok()
+                && sock.send_to(payload, "255.255.255.255:7359").is_ok()
             {
-                let _ = sock.send_to(payload, "255.255.255.255:7359");
                 sockets.push((kind, sock));
             }
         }
@@ -572,14 +587,15 @@ impl LanDiscovery {
             return "[]".to_owned();
         }
 
+        const MAX_DISCOVERY_PACKETS: usize = 128;
         let deadline = Instant::now() + Duration::from_millis(u64::from(clamped_ms));
         let mut buf = [0u8; 4096];
         let mut tagged_packets: Vec<(&str, String)> = Vec::new();
 
-        while Instant::now() < deadline {
+        while Instant::now() < deadline && tagged_packets.len() < MAX_DISCOVERY_PACKETS {
             let mut got_any = false;
             for (kind, sock) in &sockets {
-                loop {
+                while tagged_packets.len() < MAX_DISCOVERY_PACKETS {
                     match sock.recv_from(&mut buf) {
                         Ok((len, _addr)) => {
                             got_any = true;
@@ -627,7 +643,12 @@ fn dedup_tagged_discovery_packets(packets: &[(&str, String)]) -> String {
             .and_then(|v| v.as_str())
             .map(str::trim)
             .unwrap_or("");
-        if id.is_empty() {
+        let address = obj
+            .get("Address")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        if id.is_empty() || address.is_empty() {
             continue;
         }
         if !seen.insert(((*kind).to_owned(), id.to_owned())) {
@@ -1026,6 +1047,10 @@ mod tests {
         let packets = vec![
             (
                 "emby",
+                r#"{"Id":"srv1","Name":"Missing Address"}"#.to_owned(),
+            ),
+            (
+                "emby",
                 r#"{"Address":"http://192.168.1.8:8096","Id":"srv1","Name":"Home Emby"}"#.to_owned(),
             ),
             (
@@ -1046,6 +1071,28 @@ mod tests {
         assert_eq!(parsed[0]["Name"], "Home Emby");
         assert_eq!(parsed[1]["Kind"], "jellyfin");
         assert_eq!(parsed[1]["Name"], "Home Jellyfin");
+    }
+
+    #[test]
+    fn remove_snapshots_supports_emby_and_jellyfin_and_rejects_unknown_prefixes() {
+        let temp_dir = std::env::temp_dir().join(format!("nexus-snap-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&temp_dir);
+
+        assert!(write_cache_in_dir(&temp_dir, "v2-emby-srv1-u1-home", r#"{"ok":1}"#));
+        assert!(write_cache_in_dir(&temp_dir, "v2-jellyfin-srv1-u1-home", r#"{"ok":2}"#));
+        assert!(write_cache_in_dir(&temp_dir, "v2-jellyfin-srv2-u1-home", r#"{"ok":3}"#));
+
+        assert!(!remove_snapshots_in_dir(&temp_dir, "v2-plex-srv1-"));
+        assert!(!remove_snapshots_in_dir(&temp_dir, "v2-jellyfin-srv1"));
+        assert!(remove_snapshots_in_dir(&temp_dir, "v2-jellyfin-srv1-"));
+        assert_eq!(read_cache_in_dir(&temp_dir, "v2-jellyfin-srv1-u1-home"), None);
+        assert!(read_cache_in_dir(&temp_dir, "v2-jellyfin-srv2-u1-home").is_some());
+        assert!(read_cache_in_dir(&temp_dir, "v2-emby-srv1-u1-home").is_some());
+
+        assert!(remove_snapshots_in_dir(&temp_dir, "v2-emby-srv1-"));
+        assert_eq!(read_cache_in_dir(&temp_dir, "v2-emby-srv1-u1-home"), None);
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 
     #[test]

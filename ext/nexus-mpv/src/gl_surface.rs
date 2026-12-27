@@ -686,10 +686,7 @@ pub(crate) fn apply_load_request_raw(
     req: &LoadRequest,
     ctx: &ComponentContext,
 ) {
-    let header_str = mpv_ffi::format_mpv_http_headers(&req.headers);
-    if !header_str.is_empty() {
-        let _ = unsafe { mpv_ffi::set_property_str(handle, "http-header-fields", &header_str) };
-    }
+    let _ = unsafe { mpv_ffi::set_http_header_fields(handle, &req.headers) };
 
     if let Some(start) = req.start_seconds
         && start > 0.5

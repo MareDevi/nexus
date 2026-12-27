@@ -564,11 +564,11 @@
     "hwdecNo": "Off (software)"
   },
   "emby": {
-    "addressRequired": "Enter an Emby server address",
+    "addressRequired": "Enter a server address",
     "invalidPort": "Invalid port",
     "invalidAddress": "Invalid server address",
     "connectFailed": "Could not connect to server (HTTP %{status})",
-    "notEmbyServer": "The target address is not a valid Emby server",
+    "notEmbyServer": "The target address is not a valid media server",
     "usernameRequired": "Enter a username",
     "badCredentials": "Incorrect username or password",
     "loginFailed": "Login failed (HTTP %{status})",

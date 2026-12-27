@@ -145,6 +145,13 @@ unsafe extern "C" {
     ) -> c_int;
     pub fn mpv_load_config_file(ctx: *mut mpv_handle, filename: *const c_char) -> c_int;
     pub fn mpv_get_property_string(ctx: *mut mpv_handle, name: *const c_char) -> *mut c_char;
+    pub fn mpv_get_property(
+        ctx: *mut mpv_handle,
+        name: *const c_char,
+        format: c_int,
+        data: *mut c_void,
+    ) -> c_int;
+    pub fn mpv_free_node_contents(node: *mut mpv_node);
     pub fn mpv_command(ctx: *mut mpv_handle, args: *const *const c_char) -> c_int;
     pub fn mpv_command_async(
         ctx: *mut mpv_handle,
@@ -495,6 +502,64 @@ pub unsafe fn apply_builtin_shaders(
     Ok(unsafe { get_property_str(handle, "glsl-shaders") }.unwrap_or_default())
 }
 
+/// Sets `http-header-fields` as a libmpv string array (`MPV_FORMAT_NODE_ARRAY`) so
+/// header values containing commas (such as `Authorization: MediaBrowser Client=..., Token=...`)
+/// are preserved intact instead of split by mpv's string-list parser.
+#[cfg(target_os = "linux")]
+pub unsafe fn set_http_header_fields(
+    handle: *mut mpv_handle,
+    headers: &[(String, String)],
+) -> Result<(), String> {
+    let entries = format_mpv_http_header_entries(headers);
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let c_prop = CString::new("http-header-fields").unwrap();
+    let mut c_strings = Vec::with_capacity(entries.len());
+    for entry in &entries {
+        c_strings.push(
+            CString::new(entry.as_str())
+                .map_err(|_| "invalid NUL byte in http-header-fields".to_owned())?,
+        );
+    }
+    let mut nodes: Vec<mpv_node> = c_strings
+        .iter()
+        .map(|cs| mpv_node {
+            u: mpv_node_u {
+                string: cs.as_ptr() as *mut c_char,
+            },
+            format: MPV_FORMAT_STRING,
+        })
+        .collect();
+    let mut list = mpv_node_list {
+        num: nodes.len() as c_int,
+        values: nodes.as_mut_ptr(),
+        keys: ptr::null_mut(),
+    };
+    let mut root = mpv_node {
+        u: mpv_node_u {
+            list: &mut list as *mut mpv_node_list,
+        },
+        format: MPV_FORMAT_NODE_ARRAY,
+    };
+    let rc = unsafe {
+        mpv_set_property(
+            handle,
+            c_prop.as_ptr(),
+            MPV_FORMAT_NODE,
+            (&mut root as *mut mpv_node).cast(),
+        )
+    };
+    if rc < 0 {
+        Err(format!(
+            "mpv property `http-header-fields` failed: {}",
+            error_message(rc)
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// Safe helper for `mpv_set_property_string`.
 #[cfg(target_os = "linux")]
 pub unsafe fn set_property_str(handle: *mut mpv_handle, name: &str, value: &str) -> Result<(), String> {
@@ -658,14 +723,18 @@ pub unsafe extern "C" fn mpv_gl_get_proc_address(
     unsafe { resolver.resolve(name) }
 }
 
-/// Formats an HTTP header map into mpv's `http-header-fields` option format (`K: V,K2: V2`).
-pub fn format_mpv_http_headers(headers: &[(String, String)]) -> String {
+/// Formats an HTTP header map into individual `Key: Value` entries for mpv's `http-header-fields` array.
+pub fn format_mpv_http_header_entries(headers: &[(String, String)]) -> Vec<String> {
     headers
         .iter()
         .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
         .map(|(k, v)| format!("{}: {}", k.trim(), v.trim()))
-        .collect::<Vec<_>>()
-        .join(",")
+        .collect()
+}
+
+/// Formats an HTTP header map into mpv's `http-header-fields` option format (`K: V,K2: V2`).
+pub fn format_mpv_http_headers(headers: &[(String, String)]) -> String {
+    format_mpv_http_header_entries(headers).join(",")
 }
 
 #[cfg(test)]
@@ -676,6 +745,45 @@ mod tests {
     fn formats_packed_api_version() {
         assert_eq!(format_api_version((2 << 16) | 6), "2.6");
         assert_eq!(format_api_version((2 << 16) | 3), "2.3");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn libmpv_preserves_commas_in_jellyfin_authorization_header() {
+        unsafe {
+            let handle = mpv_create();
+            assert!(!handle.is_null());
+            let _ = set_property_str(handle, "vo", "null");
+            let _ = set_property_str(handle, "ao", "null");
+            assert!(mpv_initialize(handle) >= 0);
+
+            let auth_val = r#"MediaBrowser Client="Nexus", Device="Arch", DeviceId="dev-1", Version="1.0.0", Token="tok-123""#;
+            let headers = vec![("Authorization".to_owned(), auth_val.to_owned())];
+            set_http_header_fields(handle, &headers).expect("set_http_header_fields");
+
+            let c_prop = CString::new("http-header-fields").unwrap();
+            let mut node = mpv_node {
+                u: mpv_node_u { int64: 0 },
+                format: 0,
+            };
+            let rc = mpv_get_property(
+                handle,
+                c_prop.as_ptr(),
+                MPV_FORMAT_NODE,
+                (&mut node as *mut mpv_node).cast(),
+            );
+            assert!(rc >= 0, "mpv_get_property failed: {rc}");
+            assert_eq!(node.format, MPV_FORMAT_NODE_ARRAY);
+            let list = &*node.u.list;
+            assert_eq!(list.num, 1);
+            let first_node = &*list.values;
+            assert_eq!(first_node.format, MPV_FORMAT_STRING);
+            let first = CStr::from_ptr(first_node.u.string).to_string_lossy().into_owned();
+            mpv_free_node_contents(&mut node);
+            mpv_terminate_destroy(handle);
+
+            assert_eq!(first, format!("Authorization: {auth_val}"));
+        }
     }
 
     #[test]

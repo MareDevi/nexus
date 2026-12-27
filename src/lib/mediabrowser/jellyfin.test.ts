@@ -195,6 +195,26 @@ test("Jellyfin direct stream, DeliveryUrl subtitles, and /0/Stream fallback hand
     "https://media.example.com/jellyfin/Videos/mv-1/src-1/Subtitles/3/0/Stream.ass?api_key=jf-tok-123",
   );
 
+  // Cross-origin absolute DeliveryUrl must NOT leak api_key
+  const crossOriginSub = buildExternalSubtitleUrl(JF_SESSION, "mv-1", "src-1", {
+    Index: 5,
+    Type: "Subtitle",
+    Codec: "srt",
+    IsExternal: true,
+    DeliveryUrl: "https://cdn.other-host.example/subs/en.srt",
+  });
+  expect(crossOriginSub).toBe("https://cdn.other-host.example/subs/en.srt");
+
+  // Protocol-relative DeliveryUrl must NOT join onto baseUrl or leak api_key cross-origin
+  const protoRelativeSub = buildExternalSubtitleUrl(JF_SESSION, "mv-1", "src-1", {
+    Index: 6,
+    Type: "Subtitle",
+    Codec: "ass",
+    IsExternal: true,
+    DeliveryUrl: "//cdn.other-host.example/subs/zh.ass",
+  });
+  expect(protoRelativeSub).toBe("https://cdn.other-host.example/subs/zh.ass");
+
   // Fallback when DeliveryUrl is absent
   const subFallback = buildExternalSubtitleUrl(JF_SESSION, "mv-1", "src-1", {
     Index: 4,
