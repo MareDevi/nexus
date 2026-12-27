@@ -107,12 +107,14 @@ function clearCredential(server: EmbyServerConfig): void {
   }
 }
 
-export function scanLanEmbyServers(timeoutMs = 800): DiscoveredEmbyServer[] {
-  const raw = LanDiscovery.discoverEmbyServers(timeoutMs);
+export function scanLanMediaServers(timeoutMs = 800): DiscoveredEmbyServer[] {
+  const raw = LanDiscovery.discoverMediaServers(timeoutMs);
   const found = parseDiscoveredServers(raw);
   discoveredServers.set(found);
   return found;
 }
+
+export const scanLanEmbyServers = scanLanMediaServers;
 
 export async function connectAndSaveServer(
   rawUrl: string,

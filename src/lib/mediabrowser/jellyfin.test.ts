@@ -3,6 +3,7 @@ import type { FetchLike } from "../http";
 import {
   authenticateByName,
   fetchUserViews,
+  parseDiscoveredServers,
   pingServer,
 } from "./client";
 import {
@@ -285,4 +286,16 @@ test("snapshotKey isolates caches by server kind", () => {
   const jfKey = snapshotKey({ id: "s1", userId: "u1", kind: "jellyfin" }, "home");
   expect(embyKey).toBe("v2-emby-s1-u1-home");
   expect(jfKey).toBe("v2-jellyfin-s1-u1-home");
+});
+
+test("parseDiscoveredServers preserves Kind for mixed Emby and Jellyfin LAN discovery packets", () => {
+  const raw = JSON.stringify([
+    { Id: "srv-1", Name: "Living Room Emby", Address: "http://192.168.1.8:8096/", Kind: "emby" },
+    { Id: "srv-1", Name: "Living Room Jellyfin", Address: "http://192.168.1.9:8096/", Kind: "jellyfin" },
+    { Id: "srv-1", Name: "Duplicate Jellyfin", Address: "http://192.168.1.9:8096", Kind: "jellyfin" },
+  ]);
+  expect(parseDiscoveredServers(raw)).toEqual([
+    { id: "srv-1", name: "Living Room Emby", address: "http://192.168.1.8:8096", kind: "emby" },
+    { id: "srv-1", name: "Living Room Jellyfin", address: "http://192.168.1.9:8096", kind: "jellyfin" },
+  ]);
 });
