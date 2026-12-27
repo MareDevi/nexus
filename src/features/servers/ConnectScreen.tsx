@@ -1,3 +1,4 @@
+import { MotionDialog } from "../../components/MotionDialog";
 import { contentMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { Scroll, Text, View, signal } from "nsh";
@@ -5,12 +6,6 @@ import {
   Alert,
   AlertDescription,
   Button,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
   Field,
   FieldLabel,
   Input,
@@ -285,12 +280,20 @@ export function ConnectScreen(props: ConnectScreenProps) {
         </View>
       </Scroll>
 
-      <Dialog open={addDialogOpen()} onOpenChange={(e) => addDialogOpen.set(e.open)}>
-        <DialogContent class="text-foreground">
-          <DialogHeader>
-            <DialogTitle text={t("source.addEmby")} />
-            <DialogDescription text={t("source.hint")} />
-          </DialogHeader>
+      <MotionDialog
+        open={addDialogOpen()}
+        label={t("source.addEmby")}
+        description={t("source.hint")}
+        onOpenChange={open => addDialogOpen.set(open)}
+      >
+        <View class="w-full sm:max-w-lg max-h-full gap-4 rounded-lg border border-border bg-background p-6 shadow-lg text-foreground" style={{ pointerEvents: "auto" }}>
+          <View class="gap-2">
+            <View class="flex-row items-center justify-between">
+              <Text class="text-lg font-semibold">{t("source.addEmby")}</Text>
+              <Button icon="x" size="icon-xs" variant="ghost" accessibilityLabel={t("common.cancel")} onPress={() => addDialogOpen.set(false)} />
+            </View>
+            <Text class="text-sm text-muted-foreground">{t("source.hint")}</Text>
+          </View>
 
           <View style={{ gap: 14, paddingTop: 8, paddingBottom: 8 }}>
             {errorText() ? (
@@ -375,7 +378,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
             </Field>
           </View>
 
-          <DialogFooter>
+          <View class="flex-row justify-end gap-2">
             <Button
               style={transition()}
               label={t("common.cancel")}
@@ -391,9 +394,9 @@ export function ConnectScreen(props: ConnectScreenProps) {
               disabled={connecting()}
               onPress={() => void handleConnect()}
             />
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+          </View>
+        </View>
+      </MotionDialog>
     </View>
   );
 }

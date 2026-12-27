@@ -1,6 +1,7 @@
+import { MotionDialog } from "./MotionDialog";
 import { t } from "nsh/i18n";
 import { effect, keymap, View } from "nsh";
-import { Command, Dialog, DialogContent, type CommandItem } from "nsh-shadcn";
+import { Command, type CommandItem } from "nsh-shadcn";
 import { cancelGlobalSearch, runGlobalSearch, searchResults, searchState } from "../features/media/store";
 
 export interface CommandSearchProps {
@@ -51,32 +52,30 @@ export function CommandSearch(props: CommandSearchProps) {
   };
 
   return (
-    <Dialog open={props.open} onOpenChange={(e) => changeOpen(e.open)}>
-      <DialogContent class="p-0 overflow-hidden text-foreground sm:max-w-xl" showCloseButton={false}>
-        <View style={{ width: "100%" }}>
-          <Command
-            items={items()}
-            placeholder={t("library.search")}
-            empty={searchState() === "loading" ? t("library.searching") :
-              searchState() === "failed" ? t("library.searchFailed") :
-              t("library.noResults")}
-            autoFocus
-            onQueryChange={(e) => runGlobalSearch(e.query)}
-            onSelect={(e) => {
-              if (e.id.startsWith("media:") &&
-                  !searchResults()?.items.some((item) => e.id === `media:${item.id}`)) return;
-              changeOpen(false);
-              if (e.id === "action:settings") {
-                props.onOpenSettings();
-              } else if (e.id === "action:connect") {
-                props.onOpenConnect();
-              } else if (e.id.startsWith("media:")) {
-                props.onSelectMedia(e.id.slice("media:".length));
-              }
-            }}
-          />
-        </View>
-      </DialogContent>
-    </Dialog>
+    <MotionDialog open={props.open} label={t("common.search")} onOpenChange={changeOpen}>
+      <View class="w-full rounded-lg border border-border bg-background shadow-lg overflow-hidden text-foreground sm:max-w-xl" style={{ pointerEvents: "auto" }}>
+        <Command
+          items={items()}
+          placeholder={t("library.search")}
+          empty={searchState() === "loading" ? t("library.searching") :
+            searchState() === "failed" ? t("library.searchFailed") :
+            t("library.noResults")}
+          autoFocus
+          onQueryChange={(e) => runGlobalSearch(e.query)}
+          onSelect={(e) => {
+            if (e.id.startsWith("media:") &&
+                !searchResults()?.items.some((item) => e.id === `media:${item.id}`)) return;
+            changeOpen(false);
+            if (e.id === "action:settings") {
+              props.onOpenSettings();
+            } else if (e.id === "action:connect") {
+              props.onOpenConnect();
+            } else if (e.id.startsWith("media:")) {
+              props.onSelectMedia(e.id.slice("media:".length));
+            }
+          }}
+        />
+      </View>
+    </MotionDialog>
   );
 }
