@@ -1,3 +1,4 @@
+#[cfg(any(unix, test))]
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
