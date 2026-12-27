@@ -256,3 +256,166 @@ export function heroDotStyle(active: boolean) {
     transitionTimingFunction: "ease-out",
   } as const;
 }
+
+export function posterInnerStyle(hovered: boolean, pressed: boolean) {
+  if (reducedMotion()) {
+    return {
+      transitionProperty: "opacity" as const,
+      transitionDuration: 0,
+    };
+  }
+  const scale = pressed
+    ? motionOffset.posterPressScale
+    : hovered
+      ? motionOffset.posterHoverScale
+      : 1;
+  const translateY = !pressed && hovered ? motionOffset.posterHoverY : 0;
+  return {
+    transform: [{ translateY }, { scale }],
+    transitionProperty: "transform" as const,
+    transitionDuration: pressed ? 0 : duration.fast,
+    transitionTimingFunction: "ease-out" as const,
+  };
+}
+
+export function favoriteAccentMotion(itemId: () => string | undefined) {
+  const scale = createAnimatedValue(1);
+  const ringOpacity = createAnimatedValue(0);
+  const ringScale = createAnimatedValue(0.9);
+  let bounceRevision = 0;
+  let sparkleRevision = 0;
+  let activeBounce: ReturnType<typeof Animated.sequence> | undefined;
+  let activeSparkle: ReturnType<typeof Animated.parallel> | undefined;
+
+  function reset() {
+    bounceRevision++;
+    sparkleRevision++;
+    activeBounce?.stop();
+    activeSparkle?.stop();
+    activeBounce = undefined;
+    activeSparkle = undefined;
+    scale.set(1);
+    ringOpacity.set(0);
+    ringScale.set(0.9);
+  }
+
+  effect(() => {
+    itemId();
+    reset();
+    return reset;
+  });
+
+  function bounce() {
+    if (reducedMotion()) {
+      scale.set(1);
+      return;
+    }
+    const id = ++bounceRevision;
+    activeBounce?.stop();
+    const anim = Animated.sequence([
+      Animated.timing(scale, {
+        toValue: 0.92,
+        duration: 70,
+        easing: Easing.out(Easing.quad),
+      }),
+      Animated.timing(scale, {
+        toValue: 1.08,
+        duration: 110,
+        easing: Easing.out(Easing.cubic),
+      }),
+      Animated.timing(scale, {
+        toValue: 1,
+        duration: 120,
+        easing: Easing.inOut(Easing.quad),
+      }),
+    ]);
+    activeBounce = anim;
+    void anim.start(() => {
+      if (id === bounceRevision) activeBounce = undefined;
+    });
+  }
+
+  function sparkle() {
+    if (reducedMotion()) {
+      ringOpacity.set(0);
+      return;
+    }
+    const id = ++sparkleRevision;
+    activeSparkle?.stop();
+    ringOpacity.set(0);
+    ringScale.set(0.9);
+    const anim = Animated.parallel([
+      Animated.sequence([
+        Animated.timing(ringOpacity, {
+          toValue: 0.85,
+          duration: 100,
+          easing: Easing.out(Easing.cubic),
+        }),
+        Animated.timing(ringOpacity, {
+          toValue: 0,
+          duration: 200,
+          easing: Easing.in(Easing.quad),
+        }),
+      ]),
+      Animated.timing(ringScale, {
+        toValue: 1.22,
+        duration: duration.accent,
+        easing: Easing.out(Easing.cubic),
+      }),
+    ]);
+    activeSparkle = anim;
+    void anim.start(() => {
+      if (id === sparkleRevision) {
+        activeSparkle = undefined;
+        ringOpacity.set(0);
+      }
+    });
+  }
+
+  return {
+    bounce,
+    sparkle,
+    buttonStyle: { transform: [{ scale }] },
+    sparkleStyle: {
+      position: "absolute" as const,
+      top: -2,
+      left: -2,
+      right: -2,
+      bottom: -2,
+      borderRadius: 8,
+      borderWidth: 1.5,
+      borderColor: "var(--ring)",
+      pointerEvents: "none" as const,
+      opacity: ringOpacity,
+      transform: [{ scale: ringScale }],
+    },
+  };
+}
+
+export function dialogPanelMotion(open: () => boolean) {
+  const progress = createAnimatedValue(untracked(open) ? 1 : 0);
+  effect(() => {
+    const isOpen = open();
+    if (reducedMotion()) {
+      progress.set(isOpen ? 1 : 0);
+      return;
+    }
+    const animation = Animated.timing(progress, {
+      toValue: isOpen ? 1 : 0,
+      duration: isOpen ? duration.enter : duration.exit,
+      easing: isOpen ? Easing.out(Easing.cubic) : Easing.in(Easing.quad),
+    });
+    void animation.start();
+    return () => {
+      animation.stop();
+    };
+  });
+  const scale = progress.interpolate({ inputRange: [0, 1], outputRange: [0.98, 1] });
+  const translateY = progress.interpolate({ inputRange: [0, 1], outputRange: [-6, 0] });
+  return {
+    style: () => ({
+      transform: [{ translateY }, { scale }],
+      pointerEvents: open() ? ("auto" as const) : ("none" as const),
+    }),
+  };
+}

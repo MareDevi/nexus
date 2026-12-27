@@ -1,4 +1,5 @@
 import { MotionDialog } from "./MotionDialog";
+import { dialogPanelMotion } from "../theme/motion";
 import { t } from "nsh/i18n";
 import { effect, keymap, View } from "nsh";
 import { Command, type CommandItem } from "nsh-shadcn";
@@ -13,6 +14,8 @@ export interface CommandSearchProps {
 }
 
 export function CommandSearch(props: CommandSearchProps) {
+  const panelMotion = dialogPanelMotion(() => props.open);
+
   function changeOpen(open: boolean) {
     if (!open) cancelGlobalSearch();
     props.onOpenChange(open);
@@ -53,7 +56,10 @@ export function CommandSearch(props: CommandSearchProps) {
 
   return (
     <MotionDialog open={props.open} label={t("common.search")} onOpenChange={changeOpen}>
-      <View class="w-full rounded-lg border border-border bg-background shadow-lg overflow-hidden text-foreground sm:max-w-xl" style={{ pointerEvents: "auto" }}>
+      <View
+        class="w-full rounded-lg border border-border bg-background shadow-lg overflow-hidden text-foreground sm:max-w-xl"
+        style={panelMotion.style()}
+      >
         <Command
           items={items()}
           placeholder={t("library.search")}

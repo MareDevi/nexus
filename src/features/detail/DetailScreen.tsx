@@ -1,4 +1,4 @@
-import { contentMotion, staggeredReveal, transition } from "../../theme/motion";
+import { contentMotion, favoriteAccentMotion, staggeredReveal, transition } from "../../theme/motion";
 import { MotionPopover } from "../../components/MotionPopover";
 import { t } from "nsh/i18n";
 import { sources } from "../../sources";
@@ -111,6 +111,17 @@ export function DetailScreen(props: DetailScreenProps) {
   const pair = preview && props.poster?.image === posterImage(preview) ? props.poster : undefined;
   const entrance = contentMotion(() => detailItem()?.Id, props.animateEntry && !pair);
   const reveal = staggeredReveal(3, props.animateEntry && !!pair);
+  const favAccent = favoriteAccentMotion(() => detailItem()?.Id);
+
+  async function handleToggleFavorite() {
+    const targetId = detailItem()?.Id;
+    if (!targetId) return;
+    favAccent.bounce();
+    const result = await toggleDetailFavorite();
+    if (result.status === "confirmed" && result.favorite === true && detailItem()?.Id === targetId) {
+      favAccent.sparkle();
+    }
+  }
 
   function matchingPoster(url: string | null) {
     return matchingPosterKey(pair, url, windowSize());
@@ -358,13 +369,16 @@ export function DetailScreen(props: DetailScreenProps) {
                             />
                           ) : null}
                           {detailActions().favorite ? (
-                            <Button
-                              label={isFav ? t("detail.favorited") : t("detail.favorite")}
-                              icon="heart"
-                              variant={isFav ? "secondary" : "ghost"}
-                              size="sm"
-                              onPress={() => void toggleDetailFavorite()}
-                            />
+                            <View style={{ position: "relative", ...favAccent.buttonStyle }}>
+                              <View style={favAccent.sparkleStyle} />
+                              <Button
+                                label={isFav ? t("detail.favorited") : t("detail.favorite")}
+                                icon="heart"
+                                variant={isFav ? "secondary" : "ghost"}
+                                size="sm"
+                                onPress={() => void handleToggleFavorite()}
+                              />
+                            </View>
                           ) : null}
                           {detailActions().played ? (
                             <Button

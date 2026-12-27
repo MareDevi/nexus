@@ -1,4 +1,4 @@
-import { cardFeedback, duration, reducedMotion, transition } from "../../theme/motion";
+import { cardFeedback, duration, posterInnerStyle, reducedMotion, transition } from "../../theme/motion";
 import { mediaLayout, posterHeight } from "../../theme/media";
 import { Image, signal, Text, View, windowSize } from "nsh";
 import type { MediaCard } from "../../sources/catalog";
@@ -54,8 +54,12 @@ export function PosterTile(props: PosterTileProps) {
     : undefined;
   const previous = restore?.poster;
   const ready = key ? signal(previous?.key === key && previous.image === imageUrl) : undefined;
+  const hovered = signal(false);
+  const pressed = signal(false);
 
   function open() {
+    hovered.set(false);
+    pressed.set(false);
     const poster = key && imageUrl && ready?.() && !reducedMotion()
       ? { key, image: imageUrl, viewport: windowSize() }
       : undefined;
@@ -85,6 +89,13 @@ export function PosterTile(props: PosterTileProps) {
         target = undefined;
       } : undefined}
       onPress={open}
+      onMouseEnter={() => hovered.set(true)}
+      onMouseLeave={() => {
+        hovered.set(false);
+        pressed.set(false);
+      }}
+      onPressDown={() => pressed.set(true)}
+      onPressUp={() => pressed.set(false)}
       hoverStyle={cardFeedback.hover}
       activeStyle={cardFeedback.pressed}
       focusVisibleStyle={cardFeedback.focus}
@@ -99,7 +110,7 @@ export function PosterTile(props: PosterTileProps) {
           <Image
             src={imageUrl}
             class="object-cover"
-            style={{ width, height }}
+            style={{ width, height, ...posterInnerStyle(hovered(), pressed()) }}
             onLoad={ready ? () => ready.set(true) : undefined}
             onError={ready ? () => ready.set(false) : undefined}
           />
