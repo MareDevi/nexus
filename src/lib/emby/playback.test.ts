@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { expect, test } from "nsh/test";
 import type { FetchLike } from "./client";
 import type { EmbyMediaItem, EmbySessionAuth } from "./media";
@@ -235,13 +236,13 @@ test("extractSkipSegmentsFromChapters and findActiveSkipSegment detect OP/ED int
     kind: "intro",
     startSeconds: 60,
     endSeconds: 150,
-    label: "跳过片头",
+    label: t("player.skipIntro"),
   });
   expect(segments[1]).toEqual({
     kind: "outro",
     startSeconds: 1320,
     endSeconds: 1410,
-    label: "跳过片尾",
+    label: t("player.skipOutro"),
   });
 
   expect(findActiveSkipSegment(segments, 30)).toBeNull();

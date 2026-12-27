@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import type { WorkMetadata } from "../../sources/catalog";
 import type { CatalogPage, LibrarySortKey } from "../../sources/catalog";
 export type { LibrarySortKey } from "../../sources/catalog";
@@ -160,7 +161,7 @@ export async function fetchResumeItems(
     `${baseUrl}/emby/Users/${encodeURIComponent(session.userId)}/Items/Resume?${params.toString()}`,
     { method: "GET", headers: authHeaders(session) },
   );
-  if (!res.ok) throw new Error(`加载继续观看失败（HTTP ${res.status}）`);
+  if (!res.ok) throw new Error(t("emby.resumeFailed", { status: res.status }));
   const data = (await res.json()) as { Items?: EmbyMediaItem[] };
   return Array.isArray(data?.Items) ? data.Items : [];
 }
@@ -183,7 +184,7 @@ export async function fetchLatestItems(
     `${baseUrl}/emby/Users/${encodeURIComponent(session.userId)}/Items/Latest?${params.toString()}`,
     { method: "GET", headers: authHeaders(session) },
   );
-  if (!res.ok) throw new Error(`加载最近入库失败（HTTP ${res.status}）`);
+  if (!res.ok) throw new Error(t("emby.latestFailed", { status: res.status }));
   const data = (await res.json()) as EmbyMediaItem[] | { Items?: EmbyMediaItem[] };
   if (Array.isArray(data)) return data;
   return Array.isArray(data?.Items) ? data.Items : [];
@@ -223,7 +224,7 @@ export async function fetchLibraryItems(
   fetcher: FetchLike = fetch,
 ): Promise<CatalogPage<EmbyMediaItem>> {
   const offset = options.cursor === undefined ? options.startIndex ?? 0 : Number(options.cursor);
-  if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("无效的分页位置");
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new Error(t("emby.invalidPageOffset"));
   const limit = options.limit ?? 60;
   const baseUrl = normalizeServerUrl(session.url);
   const sortBy = options.sortBy ?? "DateCreated";
@@ -251,9 +252,9 @@ export async function fetchLibraryItems(
     `${baseUrl}/emby/Users/${encodeURIComponent(session.userId)}/Items?${params.toString()}`,
     { method: "GET", headers: authHeaders(session) },
   );
-  if (!res.ok) throw new Error(`加载媒体库条目失败（HTTP ${res.status}）`);
+  if (!res.ok) throw new Error(t("emby.libraryFailed", { status: res.status }));
   const data = (await res.json()) as { Items?: EmbyMediaItem[]; TotalRecordCount?: number };
-  if (!Array.isArray(data?.Items)) throw new Error("媒体列表响应无效");
+  if (!Array.isArray(data?.Items)) throw new Error(t("emby.invalidLibraryResponse"));
   const items = data.Items;
   const total = data.TotalRecordCount;
   const totalCount = typeof total === "number" && Number.isSafeInteger(total) && total >= 0
@@ -273,7 +274,7 @@ export async function fetchItemDetail(
     `${baseUrl}/emby/Users/${encodeURIComponent(session.userId)}/Items/${encodeURIComponent(itemId)}`,
     { method: "GET", headers: authHeaders(session) },
   );
-  if (!res.ok) throw new Error(`加载影片详情失败（HTTP ${res.status}）`);
+  if (!res.ok) throw new Error(t("emby.detailFailed", { status: res.status }));
   return (await res.json()) as EmbyMediaItem;
 }
 
@@ -291,7 +292,7 @@ export async function fetchSeriesEpisodes(
     `${baseUrl}/emby/Shows/${encodeURIComponent(seriesId)}/Episodes?${params.toString()}`,
     { method: "GET", headers: authHeaders(session) },
   );
-  if (!res.ok) throw new Error(`加载剧集分集失败（HTTP ${res.status}）`);
+  if (!res.ok) throw new Error(t("emby.episodesFailed", { status: res.status }));
   const data = (await res.json()) as { Items?: EmbyMediaItem[] };
   return Array.isArray(data?.Items) ? data.Items : [];
 }
@@ -337,7 +338,7 @@ export async function searchEmbyItems(
     `${baseUrl}/emby/Users/${encodeURIComponent(session.userId)}/Items?${params.toString()}`,
     { method: "GET", headers: authHeaders(session) },
   );
-  if (!res.ok) throw new Error(`搜索失败（HTTP ${res.status}）`);
+  if (!res.ok) throw new Error(t("emby.searchFailed", { status: res.status }));
   const data = (await res.json()) as { Items?: EmbyMediaItem[] };
   return Array.isArray(data?.Items) ? data.Items : [];
 }
@@ -353,7 +354,7 @@ export async function setItemFavorite(
     `${baseUrl}/emby/Users/${encodeURIComponent(session.userId)}/FavoriteItems/${encodeURIComponent(itemId)}`,
     { method: favorite ? "POST" : "DELETE", headers: authHeaders(session) },
   );
-  if (!res.ok) throw new Error(`更新收藏状态失败（HTTP ${res.status}）`);
+  if (!res.ok) throw new Error(t("emby.favoriteUpdateFailed", { status: res.status }));
 }
 
 export async function setItemPlayed(
@@ -367,5 +368,5 @@ export async function setItemPlayed(
     `${baseUrl}/emby/Users/${encodeURIComponent(session.userId)}/PlayedItems/${encodeURIComponent(itemId)}`,
     { method: played ? "POST" : "DELETE", headers: authHeaders(session) },
   );
-  if (!res.ok) throw new Error(`更新观看状态失败（HTTP ${res.status}）`);
+  if (!res.ok) throw new Error(t("emby.playedUpdateFailed", { status: res.status }));
 }

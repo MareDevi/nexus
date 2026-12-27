@@ -11,7 +11,7 @@ pub fn set_path(path: Option<PathBuf>) {
 
 pub(super) fn emit(row: &Record) {
     let e = &row.event;
-    let Some((_, level, _)) = definition(&e.code) else {
+    let Some((_, level)) = definition(&e.code) else {
         return;
     };
     let target = match e.code.split('.').next() {
@@ -58,7 +58,8 @@ fn parse(line: &str) -> Option<serde_json::Value> {
         _ => "native",
     };
     let mut sid = "";
-    let mut label = "原文已隐藏".to_string();
+    let mut code = "";
+    let mut http = 0u16;
     if target.starts_with("nexus::")
         && let Some(id) = parts.next().and_then(|s| s.strip_prefix("sid="))
         && id.len() <= 48
@@ -66,7 +67,7 @@ fn parse(line: &str) -> Option<serde_json::Value> {
         && id
             .split('-')
             .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_hexdigit()))
-        && let Some((_, _, title)) = parts.next().and_then(definition)
+        && let Some(known) = parts.next().filter(|code| definition(code).is_some())
         && let Some(status) = parts
             .next()
             .and_then(|s| s.strip_prefix("http="))
@@ -74,13 +75,10 @@ fn parse(line: &str) -> Option<serde_json::Value> {
         && parts.next().is_none()
     {
         sid = id;
-        label = if (100..600).contains(&status) {
-            format!("{title} · HTTP {status}")
-        } else {
-            title.into()
-        };
+        code = known;
+        http = status;
     }
-    Some(json!({"time":at,"level":level,"source":target,"sid":sid,"label":label}))
+    Some(json!({"time":at,"level":level,"source":target,"sid":sid,"code":code,"http":http}))
 }
 
 pub(super) fn tail() -> String {
@@ -132,5 +130,6 @@ fn only_safe_templates_reach_preview() {
     )
     .unwrap();
     assert_eq!(r["sid"], "AB-1-2");
-    assert!(r["label"].as_str().unwrap().contains("503"));
+    assert_eq!(r["code"], "progress.stop_failed");
+    assert_eq!(r["http"], 503);
 }

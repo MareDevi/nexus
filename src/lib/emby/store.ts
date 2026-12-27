@@ -1,5 +1,6 @@
 import { invalidateSnapshots } from "./snapshots";
 import { traceConnection } from "../diagnostics";
+import { t } from "nsh/i18n";
 import { toast } from "nsh-shadcn";
 import { signal } from "nsh";
 import { LanDiscovery, SecretStore } from "nexus-native";
@@ -57,7 +58,7 @@ function commitSelection(servers: EmbyServerConfig[], target: EmbyServerConfig |
 function clearCredential(server: EmbyServerConfig): void {
   const key = secretKeyForServer(server);
   if (!SecretStore.deleteSecret(key) || SecretStore.getSecret(key)) {
-    toast("无法清除旧服务器凭证，请检查系统密钥服务");
+    toast(t("emby.clearCredentialFailed"));
   }
 }
 
@@ -110,17 +111,17 @@ export async function connectAndSaveServer(
     const others = savedServers().filter(s => s.id !== serverId);
     try {
       if (!SecretStore.setSecret(key, auth.AccessToken) || serverToken(server) !== auth.AccessToken) {
-        throw new Error("无法保存服务器凭证");
+        throw new Error(t("emby.saveCredentialFailed"));
       }
       if (!commitSelection([server, ...others], server, views)) {
-        throw new Error("无法保存连接配置，已保留原连接");
+        throw new Error(t("emby.saveConnectionFailed"));
       }
     } catch (error) {
       clearCredential(server);
       throw error;
     }
     if (previous?.credentialId) clearCredential(previous);
-    if (SecretStore.usesFallback(key)) toast("系统密钥服务不可用，凭证已保存到仅当前用户可读的本地文件");
+    if (SecretStore.usesFallback(key)) toast(t("emby.secretFallback"));
     return server;
   });
 }
@@ -131,7 +132,7 @@ export async function activateSavedServer(serverId: string): Promise<boolean> {
     if (!target) return false;
     const token = serverToken(target);
     if (!token) {
-      throw new Error("该服务器的登录凭证已失效，请重新输入密码连接");
+      throw new Error(t("emby.credentialExpired"));
     }
     const views = await fetchUserViews(
       target.url,
@@ -142,7 +143,7 @@ export async function activateSavedServer(serverId: string): Promise<boolean> {
     );
     if (!savedServers().includes(target)) return false;
     if (!commitSelection(savedServers(), target, views)) {
-      throw new Error("无法保存当前服务器，已保留原连接");
+      throw new Error(t("emby.saveActiveServerFailed"));
     }
     return true;
   });
@@ -154,7 +155,7 @@ export function removeSavedServer(serverId: string): void {
   const next = savedServers().filter(s => s.id !== serverId);
   const target = activeServerId() === serverId ? null : activeServer();
   if (!commitSelection(next, target, target ? activeLibraryViews() : [])) {
-    toast("无法保存配置，未移除服务器");
+    toast(t("emby.saveConfigFailed"));
     return;
   }
   invalidateSnapshots(removed, true);
@@ -163,6 +164,6 @@ export function removeSavedServer(serverId: string): void {
 
 export function disconnectActiveServer(): boolean {
   if (commitSelection(savedServers(), null, [])) return true;
-  toast("无法保存配置，已保留原连接");
+  toast(t("emby.saveConfigKeptConnection"));
   return false;
 }

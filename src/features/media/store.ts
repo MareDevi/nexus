@@ -2,6 +2,7 @@ import { currentCatalog } from "../../app/catalog";
 import type { CatalogPage, MediaCard } from "../../sources/catalog";
 import { nextSession, record } from "../../lib/diagnostics";
 import { signal } from "nsh";
+import { t } from "nsh/i18n";
 import { CacheStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
 import { snapshotKey, invalidateSnapshots } from "../../lib/emby/snapshots";
@@ -232,7 +233,7 @@ export async function loadHomeFeed(force = false): Promise<void> {
     if (!current()) return;
     record("library.failed", sid, { ms: Date.now() - begin });
     if (!hasCache) {
-      toast(err instanceof Error ? err.message : "加载首页内容失败");
+      toast(err instanceof Error ? err.message : t("library.loadHomeFailed"));
     }
   }
 }
@@ -377,7 +378,7 @@ export async function loadMediaDetail(itemId: string, force = false): Promise<vo
         catalog.similar(itemId),
       ]);
       if (!current()) return;
-      if (item.Id !== itemId) throw new Error("影片详情与请求不符");
+      if (item.Id !== itemId) throw new Error(t("library.detailMismatch"));
       const episodes = await catalog.episodes(item);
       if (!current()) return;
       detailItem.set(item);
@@ -390,7 +391,7 @@ export async function loadMediaDetail(itemId: string, force = false): Promise<vo
   } catch (err) {
     if (!current()) return;
     if (!hasFullCache) {
-      toast(err instanceof Error ? err.message : "加载影片详情失败");
+      toast(err instanceof Error ? err.message : t("library.loadDetailFailed"));
     }
   } finally {
     record(!current() ? "library.detail_stale" : loaded ? "library.detail_ready" : "library.detail_failed",
@@ -476,14 +477,14 @@ export async function toggleDetailFavorite(): Promise<void> {
       detailCache.set(cacheKey, { ...existing.data, item: updated });
     }
     if (!nextFav) favoriteItems.set(favoriteItems().filter(item => item.Id !== current.Id));
-    toast(nextFav ? "已加入收藏" : "已取消收藏");
+    toast(nextFav ? t("library.favoriteAdded") : t("library.favoriteRemoved"));
   } catch (err) {
     if (detailItem() !== updated || activeServer() !== srv) return;
     detailItem.set({
       ...current,
       UserData: { ...(current.UserData ?? {}), IsFavorite: prevFav },
     });
-    toast(err instanceof Error ? err.message : "收藏操作失败，已还原");
+    toast(err instanceof Error ? err.message : t("library.favoriteFailed"));
   }
 }
 
@@ -512,7 +513,7 @@ export async function toggleDetailPlayed(): Promise<void> {
     if (existing) {
       detailCache.set(cacheKey, { ...existing.data, item: updated });
     }
-    toast(nextPlayed ? "已标记为看过" : "已标记为未看");
+    toast(nextPlayed ? t("library.markedPlayed") : t("library.markedUnplayed"));
     if (nextPlayed) {
       void syncPlaybackProgressToTrackers(current, 1);
     }
@@ -522,6 +523,6 @@ export async function toggleDetailPlayed(): Promise<void> {
       ...current,
       UserData: { ...(current.UserData ?? {}), Played: prevPlayed },
     });
-    toast(err instanceof Error ? err.message : "观看状态更新失败，已还原");
+    toast(err instanceof Error ? err.message : t("library.playedFailed"));
   }
 }

@@ -576,7 +576,7 @@ fn init_wayland_mpv_on_realize(
     };
 
     let Some(display) = gdk::Display::default() else {
-        ctx.emit("error", json!({ "message": "无法连接 Wayland 显示服务" }));
+        ctx.emit("error", json!({ "code": "waylandDisplayFailed" }));
         return;
     };
 
@@ -584,7 +584,7 @@ fn init_wayland_mpv_on_realize(
     let proxy_sid = pending_load.as_ref().map_or(0, |req| req.diagnostic_id);
     let Some(mut proxy) = WlProxySession::spawn_for_session(allowed_formats, proxy_sid) else {
         record(Event::new("mpv.proxy_init_failed", proxy_sid));
-        ctx.emit("error", json!({ "message": "无法启动 Wayland 视频渲染代理" }));
+        ctx.emit("error", json!({ "code": "waylandProxyFailed" }));
         return;
     };
 
@@ -596,7 +596,7 @@ fn init_wayland_mpv_on_realize(
             "mpv.error",
             pending_load.as_ref().map_or(0, |req| req.diagnostic_id),
         ));
-        ctx.emit("error", json!({ "message": "无法创建播放器实例" }));
+        ctx.emit("error", json!({ "code": "createPlayerFailed" }));
         return;
     }
 
@@ -648,7 +648,7 @@ fn init_wayland_mpv_on_realize(
     if !proxy.arm_wayland_display() {
         record(Event::new("mpv.proxy_init_failed", proxy_sid));
         unsafe { mpv_ffi::mpv_terminate_destroy(handle) };
-        ctx.emit("error", json!({ "message": "Wayland 视频渲染代理正在使用中" }));
+        ctx.emit("error", json!({ "code": "waylandProxyBusy" }));
         return;
     }
     container.set_viewport_sender(Some(proxy.viewport_tx.clone()));
@@ -662,7 +662,7 @@ fn init_wayland_mpv_on_realize(
             "mpv.error",
             pending_load.as_ref().map_or(0, |req| req.diagnostic_id),
         ));
-        ctx.emit("error", json!({ "message": format!("播放器初始化失败: {msg}") }));
+        ctx.emit("error", json!({ "code": "initFailed", "detail": msg }));
         return;
     }
 

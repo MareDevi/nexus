@@ -1,5 +1,5 @@
 import type { SourceKind } from "../sources";
-import { setLocale } from "nsh/i18n";
+import { setLocale, t } from "nsh/i18n";
 import { signal } from "nsh";
 import { ConfigStore, DeviceInfo } from "nexus-native";
 import { toast } from "nsh-shadcn";
@@ -79,7 +79,7 @@ export function writeProfile(servers: EmbyServerConfig[], activeId: string | nul
 
 export function persistAppConfig(): boolean {
   if (!writeProfile(savedServers(), activeServerId(), snapshotTrackerPreferences())) {
-    toast("配置未保存，请检查配置文件和目录权限");
+    toast(t("config.saveFailed"));
     return false;
   }
   return true;
@@ -89,25 +89,25 @@ registerTrackerPersistHook(persistAppConfig, activeServer);
 
 function decodeProfile(raw: string, legacy: boolean): Partial<PersistedNexusConfig> {
   const data = JSON.parse(raw);
-  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("配置格式错误");
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error(t("config.invalidFormat"));
   if (!legacy && (data.version !== 2 || !data.app || !Array.isArray(data.sources?.emby) ||
       (data.sources.active != null && data.sources.active.kind !== "emby"))) {
-    throw new Error("不支持的配置版本");
+    throw new Error(t("config.unsupportedVersion"));
   }
   const servers = legacy ? data.servers ?? [] : data.sources.emby;
   const activeId = legacy ? data.activeServerId : data.sources.active?.id;
   const ids = new Set<string>();
-  if (!Array.isArray(servers)) throw new Error("来源列表错误");
+  if (!Array.isArray(servers)) throw new Error(t("config.invalidSources"));
   for (const server of servers) {
     if (![server?.id, server?.url, server?.userId].every(v => typeof v === "string" && v.trim()) ||
-        ids.has(server.id)) throw new Error("来源身份错误");
+        ids.has(server.id)) throw new Error(t("config.invalidSourceIdentity"));
     if (server.credentialId !== undefined && (typeof server.credentialId !== "string" ||
         !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(server.credentialId))) {
-      throw new Error("凭证引用错误");
+      throw new Error(t("config.invalidCredentialRef"));
     }
     ids.add(server.id);
   }
-  if (activeId != null && !ids.has(activeId)) throw new Error("当前来源不存在");
+  if (activeId != null && !ids.has(activeId)) throw new Error(t("config.activeSourceMissing"));
   return { ...(legacy ? data : data.app), servers, activeServerId: activeId ?? null };
 }
 
@@ -134,6 +134,6 @@ export function bootstrapAppState(): void {
     hydrateThemePreferences(null);
     hydratePlaybackPreferences(null);
     hydrateTrackerPreferences(null);
-    toast("配置读取失败，已保留原文件并暂停保存");
+    toast(t("config.loadFailed"));
   }
 }

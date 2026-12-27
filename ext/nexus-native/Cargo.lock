@@ -902,6 +902,7 @@ dependencies = [
  "nexus-diagnostics",
  "nsh-base",
  "nsh-core",
+ "serde_json",
 ]
 
 [[package]]

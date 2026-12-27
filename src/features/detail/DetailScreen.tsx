@@ -92,10 +92,10 @@ export function DetailScreen(props: DetailScreenProps) {
       if (!current()) return;
       bindSearchResults.set(results);
       if (results.length === 0) {
-        toast("未找到匹配条目，可尝试更换原名或译名");
+        toast(t("detail.trackerSearchEmpty"));
       }
     } catch (err) {
-      if (current()) toast(err instanceof Error ? err.message : "检索条目失败");
+      if (current()) toast(err instanceof Error ? err.message : t("detail.trackerSearchFailed"));
     } finally {
       if (current()) bindSearching.set(false);
     }
@@ -167,17 +167,17 @@ export function DetailScreen(props: DetailScreenProps) {
 
             const sourceOptions = sources.map((s) => ({
               value: s.Id,
-              title: s.Name ?? s.Container?.toUpperCase() ?? "默认版本",
+              title: s.Name ?? s.Container?.toUpperCase() ?? t("detail.defaultSource"),
             }));
             const audioOptions = audioStreams.map((a) => ({
               value: String(a.Index),
-              title: a.DisplayTitle ?? a.Title ?? a.Language ?? `音轨 ${a.Index}`,
+              title: a.DisplayTitle ?? a.Title ?? a.Language ?? t("detail.audioTrackFallback", { index: a.Index }),
             }));
             const subOptions = [
-              { value: "off", title: "关闭字幕" },
+              { value: "off", title: t("detail.subtitlesOff") },
               ...subStreams.map((s) => ({
                 value: String(s.Index),
-                title: s.DisplayTitle ?? s.Title ?? s.Language ?? `字幕 ${s.Index}`,
+                title: s.DisplayTitle ?? s.Title ?? s.Language ?? t("detail.subtitleTrackFallback", { index: s.Index }),
               })),
             ];
 
@@ -328,24 +328,26 @@ export function DetailScreen(props: DetailScreenProps) {
                           <Button
                             label={
                               resumeTicks > 0
-                                ? `继续播放${activeEpTag ? ` ${activeEpTag}` : ""} · ${formatPositionTicks(resumeTicks)}`
+                                ? activeEpTag
+                                  ? t("detail.resumeWithEpisode", { episode: activeEpTag, time: formatPositionTicks(resumeTicks) })
+                                  : t("detail.resume", { time: formatPositionTicks(resumeTicks) })
                                 : activeEpTag
-                                  ? `播放 ${activeEpTag}`
-                                  : "立即播放"
+                                  ? t("detail.playEpisode", { episode: activeEpTag })
+                                  : t("detail.playNow")
                             }
                             variant="default"
                             onPress={() => props.onPlayItem(playableTarget, buildPlaySelection(false))}
                           />
                           {resumeTicks > 0 ? (
                             <Button
-                              label="从头播放"
+                              label={t("detail.playFromStart")}
                               variant="secondary"
                               onPress={() => props.onPlayItem(playableTarget, buildPlaySelection(true))}
                             />
                           ) : null}
                           {detailActions().favorite ? (
                             <Button
-                              label={isFav ? "已收藏" : "收藏"}
+                              label={isFav ? t("detail.favorited") : t("detail.favorite")}
                               icon="heart"
                               variant={isFav ? "secondary" : "ghost"}
                               size="sm"
@@ -354,7 +356,7 @@ export function DetailScreen(props: DetailScreenProps) {
                           ) : null}
                           {detailActions().played ? (
                             <Button
-                              label={isPlayed ? "已看" : "标为已看"}
+                              label={isPlayed ? t("detail.played") : t("detail.markPlayed")}
                               icon="check"
                               variant={isPlayed ? "secondary" : "ghost"}
                               size="sm"
@@ -369,20 +371,22 @@ export function DetailScreen(props: DetailScreenProps) {
                       <View style={{ gap: 8, maxWidth: 960 }}>
                         {activeEpisode ? (
                           <Text class="text-foreground/75" style={{ fontSize: 12 }}>
-                            当前剧集：{activeEpTag ? `${activeEpTag} · ` : ""}
-                            {activeEpisode.Name}
+                            {t("detail.currentEpisode", {
+                              episode: activeEpTag ? `${activeEpTag} · ` : "",
+                              name: activeEpisode.Name,
+                            })}
                           </Text>
                         ) : null}
                         <View style={{ flexDirection: "row", gap: 16 }}>
                           <View style={{ flex: 1, gap: 5 }}>
                             <Text class="text-foreground/65" style={{ fontSize: 11 }}>
-                              版本 / 视频轨
+                              {t("detail.versionVideoTrack")}
                             </Text>
                             <Select
                               items={sourceOptions}
                               value={activeSource?.Id ?? null}
                               size="sm"
-                              placeholder="选择版本"
+                              placeholder={t("detail.chooseVersion")}
                               onValueChange={(e) => {
                                 selectedSourceId.set(e.value);
                                 selectedAudioIdx.set(null);
@@ -392,25 +396,25 @@ export function DetailScreen(props: DetailScreenProps) {
                           </View>
                           <View style={{ flex: 1, gap: 5 }}>
                             <Text class="text-foreground/65" style={{ fontSize: 11 }}>
-                              音频轨
+                              {t("detail.audioTrack")}
                             </Text>
                             <Select
                               items={audioOptions}
                               value={selectedAudioIdx() ?? (audioOptions[0]?.value ?? null)}
                               size="sm"
-                              placeholder="默认音轨"
+                              placeholder={t("detail.defaultAudioTrack")}
                               onValueChange={(e) => selectedAudioIdx.set(e.value)}
                             />
                           </View>
                           <View style={{ flex: 1, gap: 5 }}>
                             <Text class="text-foreground/65" style={{ fontSize: 11 }}>
-                              字幕轨
+                              {t("detail.subtitleTrack")}
                             </Text>
                             <Select
                               items={subOptions}
                               value={selectedSubIdx() ?? (subOptions[1]?.value ?? "off")}
                               size="sm"
-                              placeholder="默认字幕"
+                              placeholder={t("detail.defaultSubtitleTrack")}
                               onValueChange={(e) => selectedSubIdx.set(e.value)}
                             />
                           </View>
@@ -426,7 +430,7 @@ export function DetailScreen(props: DetailScreenProps) {
                     {/* Episodes shelf (Tsukimi-style horizontal 16:9 cards + season selector) */}
                     {allEps.length > 0 ? (
                       <HorizontalShelf
-                        title={`分集 (${seasonEps.length})`}
+                        title={t("detail.episodesCount", { count: seasonEps.length })}
                         cardWidth={mediaLayout.poster.episode}
                         action={
                           seasonNumbers.length > 1 ? (
@@ -434,7 +438,7 @@ export function DetailScreen(props: DetailScreenProps) {
                               {seasonNumbers.map((num) => (
                                 <Button
                                   style={transition()}
-                                  label={num === 0 ? "特别篇" : `第 ${num} 季`}
+                                  label={num === 0 ? t("detail.specials") : t("detail.seasonNumber", { number: num })}
                                   size="sm"
                                   variant={activeSeason === num ? "secondary" : "ghost"}
                                   onPress={() => selectedSeason.set(num)}
@@ -539,7 +543,7 @@ export function DetailScreen(props: DetailScreenProps) {
                                     {ep.Name}
                                   </Text>
                                   <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-                                    {[epPlayed ? "已看" : "", formatRuntimeTicks(ep.RunTimeTicks)]
+                                    {[epPlayed ? t("detail.played") : "", formatRuntimeTicks(ep.RunTimeTicks)]
                                       .filter(Boolean)
                                       .join(" · ")}
                                   </Text>
@@ -561,7 +565,7 @@ export function DetailScreen(props: DetailScreenProps) {
 
                     {/* Actors & Voice Cast with real Emby portraits */}
                     {actors.length > 0 ? (
-                      <HorizontalShelf title="演职员" cardWidth={mediaLayout.poster.person}>
+                      <HorizontalShelf title={t("detail.cast")} cardWidth={mediaLayout.poster.person}>
                         {actors.map((person) => {
                           const portraitUrl =
                             serverUrl && person.Id && person.PrimaryImageTag
@@ -627,7 +631,7 @@ export function DetailScreen(props: DetailScreenProps) {
 
                     {/* Similar / Recommended shelf */}
                     {similarCards().length > 0 ? (
-                      <HorizontalShelf title="相似推荐">
+                      <HorizontalShelf title={t("detail.similar")}>
                         {similarCards().map((sim) => (
                           <PosterTile
                             item={sim}
@@ -646,11 +650,11 @@ export function DetailScreen(props: DetailScreenProps) {
                     {activeSource ? (
                       <View style={{ gap: 10 }}>
                         <Text class="text-muted-foreground font-semibold" style={{ fontSize: 12 }}>
-                          媒体规格
+                          {t("detail.mediaSpecs")}
                         </Text>
                         <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
                           <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                            文件
+                            {t("detail.file")}
                           </Text>
                           <Text class="text-foreground" style={{ fontSize: 12 }}>
                             {[
@@ -663,7 +667,7 @@ export function DetailScreen(props: DetailScreenProps) {
                         </View>
                         <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
                           <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                            视频
+                            {t("detail.video")}
                           </Text>
                           <Text class="text-foreground line-clamp-1" style={{ fontSize: 12 }}>
                             {videoStream?.DisplayTitle ??
@@ -680,7 +684,7 @@ export function DetailScreen(props: DetailScreenProps) {
                         </View>
                         <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
                           <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                            动态范围
+                            {t("detail.dynamicRange")}
                           </Text>
                           <Text class="text-foreground" style={{ fontSize: 12 }}>
                             {videoStream?.VideoRange ?? "SDR"}
@@ -688,7 +692,7 @@ export function DetailScreen(props: DetailScreenProps) {
                         </View>
                         <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
                           <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                            码率
+                            {t("detail.bitrate")}
                           </Text>
                           <Text class="text-foreground" style={{ fontSize: 12 }}>
                             {formatBitrateMbps(activeSource.Bitrate) || "—"}
@@ -696,7 +700,7 @@ export function DetailScreen(props: DetailScreenProps) {
                         </View>
                         <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
                           <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                            音频
+                            {t("detail.audio")}
                           </Text>
                           <Text class="text-foreground line-clamp-1" style={{ fontSize: 12 }}>
                             {primaryAudio?.DisplayTitle ??
@@ -712,10 +716,10 @@ export function DetailScreen(props: DetailScreenProps) {
                         </View>
                         <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
                           <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                            字幕轨
+                            {t("detail.subtitleTrack")}
                           </Text>
                           <Text class="text-foreground" style={{ fontSize: 12 }}>
-                            {subStreams.length > 0 ? `${subStreams.length} 条` : "无"}
+                            {subStreams.length > 0 ? t("detail.trackCount", { count: subStreams.length }) : t("detail.none")}
                           </Text>
                         </View>
                       </View>
@@ -725,12 +729,12 @@ export function DetailScreen(props: DetailScreenProps) {
 
                     <View style={{ gap: 10 }}>
                       <Text class="text-muted-foreground font-semibold" style={{ fontSize: 12 }}>
-                        制作与信息
+                        {t("detail.productionInfo")}
                       </Text>
                       {directors ? (
                         <View style={{ gap: 2 }}>
                           <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-                            导演
+                            {t("detail.director")}
                           </Text>
                           <Text class="text-foreground" style={{ fontSize: 12.5 }}>
                             {directors}
@@ -740,7 +744,7 @@ export function DetailScreen(props: DetailScreenProps) {
                       {studios.length > 0 ? (
                         <View style={{ gap: 2 }}>
                           <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-                            制作方
+                            {t("detail.studio")}
                           </Text>
                           <Text class="text-foreground" style={{ fontSize: 12.5 }}>
                             {studios.join(" · ")}
@@ -750,7 +754,7 @@ export function DetailScreen(props: DetailScreenProps) {
                       {item.Genres && item.Genres.length > 0 ? (
                         <View style={{ gap: 2 }}>
                           <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-                            类型
+                            {t("detail.genres")}
                           </Text>
                           <Text class="text-foreground" style={{ fontSize: 12.5 }}>
                             {item.Genres.join(" · ")}
@@ -760,7 +764,7 @@ export function DetailScreen(props: DetailScreenProps) {
                       {externalLinks.length > 0 ? (
                         <View style={{ gap: 2 }}>
                           <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-                            外部数据库
+                            {t("detail.externalLinks")}
                           </Text>
                           <Text class="text-foreground" style={{ fontSize: 12.5 }}>
                             {externalLinks.map((l) => l.Name).join(" · ")}
@@ -780,11 +784,11 @@ export function DetailScreen(props: DetailScreenProps) {
                         }}
                       >
                         <Text class="text-muted-foreground font-semibold" style={{ fontSize: 12 }}>
-                          追踪平台同步
+                          {t("detail.trackerSync")}
                         </Text>
                         {detailTrackerLoading() ? (
                           <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-                            同步中…
+                            {t("detail.syncing")}
                           </Text>
                         ) : null}
                       </View>
@@ -853,7 +857,7 @@ export function DetailScreen(props: DetailScreenProps) {
                                   offset={8}
                                   trigger={
                                     <Button
-                                      label={detailTrackerSaving()[id] ? "提交中…" : "状态与评分"}
+                                      label={detailTrackerSaving()[id] ? t("detail.saving") : t("detail.statusAndScore")}
                                       onPress={openEditor}
                                       disabled={!ready || !boundId || detailTrackerLoading() || detailTrackerSaving()[id]}
                                       size="sm"
@@ -882,7 +886,7 @@ export function DetailScreen(props: DetailScreenProps) {
                                     </View>
                                     <Separator />
                                     <Text class="text-muted-foreground font-medium" style={{ fontSize: 11.5 }}>
-                                      评分（1–10）
+                                      {t("detail.scoreRange")}
                                     </Text>
                                     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
                                       {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((score) => (
@@ -912,7 +916,7 @@ export function DetailScreen(props: DetailScreenProps) {
                                   offset={8}
                                   trigger={
                                     <Button
-                                      label={boundId ? "重绑" : "绑定"}
+                                      label={boundId ? t("detail.rebind") : t("detail.bind")}
                                       onPress={openBinding}
                                       disabled={!ready}
                                       size="sm"
@@ -922,13 +926,13 @@ export function DetailScreen(props: DetailScreenProps) {
                                 >
                                   <PopoverContent style={{ width: 296, padding: 12, gap: 10 }}>
                                     <Text class="text-foreground font-semibold" style={{ fontSize: 12.5 }}>
-                                      绑定 {adapter.displayName} 条目
+                                      {t("detail.bindTitle", { name: adapter.displayName })}
                                     </Text>
                                     <View style={{ flexDirection: "row", gap: 6 }}>
                                       <View style={{ flex: 1 }}>
                                         <Input
                                           value={bindSearchQuery()}
-                                          placeholder="输入片名或原名"
+                                          placeholder={t("detail.searchPlaceholder")}
                                           onChange={(e) => {
                                             searchVersion++;
                                             bindSearchQuery.set(e.value);
@@ -938,7 +942,7 @@ export function DetailScreen(props: DetailScreenProps) {
                                         />
                                       </View>
                                       <Button
-                                        label={bindSearching() ? "搜索中" : "搜索"}
+                                        label={bindSearching() ? t("detail.searching") : t("detail.search")}
                                         size="sm"
                                         variant="secondary"
                                         disabled={bindSearching()}
@@ -952,7 +956,7 @@ export function DetailScreen(props: DetailScreenProps) {
                                             label={[
                                               cand.title,
                                               cand.year ? `(${cand.year})` : "",
-                                              cand.totalEpisodes ? `${cand.totalEpisodes}集` : "",
+                                              cand.totalEpisodes ? t("detail.episodeShort", { count: cand.totalEpisodes }) : "",
                                             ]
                                               .filter(Boolean)
                                               .join(" ")}
@@ -964,7 +968,7 @@ export function DetailScreen(props: DetailScreenProps) {
                                                   !bindSearchResults().includes(cand)) return;
                                               binding.set(null);
                                               if (!bindTrackerRemoteId(bKey, id, cand.remoteId)) return;
-                                              toast(`已绑定 ${adapter.displayName} · ${cand.title}`);
+                                              toast(t("detail.boundToast", { tracker: adapter.displayName, title: cand.title }));
                                               void loadDetailTrackerStatuses(item);
                                             }}
                                           />

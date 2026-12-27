@@ -1,5 +1,6 @@
 import { overlayMotion, reducedMotion } from "../../theme/motion";
 import { MotionPopover } from "../../components/MotionPopover";
+import { t } from "nsh/i18n";
 import {
   computed,
   effect,
@@ -17,7 +18,7 @@ import {
   Slider,
   Spinner,
 } from "nsh-shadcn";
-import { MpvSurface } from "./MpvSurface";
+import { MpvSurface, type MpvErrorEvent } from "./MpvSurface";
 import {
   playbackAutoSkipIntro,
   playbackHwdec,
@@ -72,6 +73,32 @@ import {
 
 export interface PlayerScreenProps {
   onExit: () => void;
+}
+
+function playerErrorMessage(event: MpvErrorEvent): string {
+  const detail = event.detail?.trim() ?? "";
+  switch (event.code) {
+    case "glContextFailed":
+      return t("player.error.glContextFailed", { detail });
+    case "createPlayerFailed":
+      return t("player.error.createPlayerFailed");
+    case "initFailed":
+      return t("player.error.initFailed", { detail });
+    case "renderContextFailed":
+      return t("player.error.renderContextFailed", { detail });
+    case "loadFailed":
+      return t("player.error.loadFailed", { detail });
+    case "playbackInterrupted":
+      return t("player.error.playbackInterrupted", { detail });
+    case "waylandDisplayFailed":
+      return t("player.error.waylandDisplayFailed");
+    case "waylandProxyFailed":
+      return t("player.error.waylandProxyFailed");
+    case "waylandProxyBusy":
+      return t("player.error.waylandProxyBusy");
+    default:
+      return detail || t("player.error.unknown");
+  }
 }
 
 export function PlayerScreen(props: PlayerScreenProps) {
@@ -299,41 +326,41 @@ export function PlayerScreen(props: PlayerScreenProps) {
 
   const audioItems = computed(() => {
     const liveTracks = playerTracks();
-    const liveAudio = liveTracks.filter((t) => t.type === "audio");
+    const liveAudio = liveTracks.filter((track) => track.type === "audio");
     if (liveAudio.length > 0) {
-      return liveAudio.map((t) => ({
-        mpvId: t.id,
+      return liveAudio.map((track) => ({
+        mpvId: track.id,
         label:
-          [t.title, t.lang?.toUpperCase(), t.codec?.toUpperCase()]
+          [track.title, track.lang?.toUpperCase(), track.codec?.toUpperCase()]
             .filter(Boolean)
-            .join(" · ") || `音轨 ${t.id}`,
+            .join(" · ") || t("player.audioTrackFallback", { id: track.id }),
       }));
     }
-    return (playerPlan()?.audioTracks ?? []).map((t) => ({
-      mpvId: t.mpvId,
-      label: t.label,
+    return (playerPlan()?.audioTracks ?? []).map((track) => ({
+      mpvId: track.mpvId,
+      label: track.label,
     }));
   });
 
   const subItems = computed(() => {
     const liveTracks = playerTracks();
-    const liveSub = liveTracks.filter((t) => t.type === "sub");
+    const liveSub = liveTracks.filter((track) => track.type === "sub");
     if (liveSub.length > 0) {
-      return liveSub.map((t) => ({
-        mpvId: String(t.id),
+      return liveSub.map((track) => ({
+        mpvId: String(track.id),
         label:
-          [t.title, t.lang?.toUpperCase(), t.codec?.toUpperCase()]
+          [track.title, track.lang?.toUpperCase(), track.codec?.toUpperCase()]
             .filter(Boolean)
-            .join(" · ") || `字幕 ${t.id}`,
-        badge: t.external ? "外挂" : "",
+            .join(" · ") || t("player.subtitleTrackFallback", { id: track.id }),
+        badge: track.external ? t("player.externalBadge") : "",
       }));
     }
     return (playerPlan()?.subtitleTracks ?? [])
-      .filter((t) => t.mpvId !== null)
-      .map((t) => ({
-        mpvId: String(t.mpvId),
-        label: t.label,
-        badge: t.isExternal ? "外挂" : "",
+      .filter((track) => track.mpvId !== null)
+      .map((track) => ({
+        mpvId: String(track.mpvId),
+        label: track.label,
+        badge: track.isExternal ? t("player.externalBadge") : "",
       }));
   });
 
@@ -386,7 +413,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
         onState={(ev) => applyMpvState(ev)}
         onTracks={(ev) => applyMpvTracks(ev.tracks)}
         onStats={(ev) => playerStats.set(ev)}
-        onError={(ev) => playerError.set(ev.message)}
+        onError={(ev) => playerError.set(playerErrorMessage(ev))}
       />
 
       {/* Clickable center stage for play/pause toggle */}
@@ -424,10 +451,10 @@ export function PlayerScreen(props: PlayerScreenProps) {
             {reducedMotion() ? null : <Spinner />}
             <Text style={{ color: "#f4f4f5", fontSize: 13 }}>
               {playerLoading()
-                ? "正在连接直连视频流…"
+                ? t("player.connectingStream")
                 : playerBufferPercent() > 0 && playerBufferPercent() < 100
-                  ? `缓冲中 ${playerBufferPercent()}%`
-                  : "正在缓冲…"}
+                  ? t("player.bufferingPercent", { percent: playerBufferPercent() })
+                  : t("player.buffering")}
             </Text>
           </View>
         ) : null}
@@ -446,12 +473,12 @@ export function PlayerScreen(props: PlayerScreenProps) {
             }}
           >
             <Text style={{ color: "#f4f4f5", fontSize: 15, fontWeight: "600" }}>
-              无法播放此影片
+              {t("player.cannotPlay")}
             </Text>
             <Text style={{ color: "rgba(244,244,245,0.72)", fontSize: 13, textAlign: "center" }}>
               {playerError()}
             </Text>
-            <Button label="返回详情页" variant="secondary" size="sm" onPress={handleExitPlayer} />
+            <Button label={t("player.backToDetails")} variant="secondary" size="sm" onPress={handleExitPlayer} />
           </View>
         ) : null}
       </View>
@@ -484,7 +511,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12, flex: 1 }}>
             <Button
-              label="返回"
+              label={t("common.back")}
               icon="chevron-left"
               variant="secondary"
               size="sm"
@@ -495,7 +522,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                 class="line-clamp-1"
                 style={{ color: "#fafafa", fontSize: 16, fontWeight: "600" }}
               >
-                {playerPlan()?.title ?? "正在加载影片"}
+                {playerPlan()?.title ?? t("player.loadingTitle")}
               </Text>
               {(() => {
                 const subline = [playerPlan()?.subtitle, activeChapter()?.name ?? ""]
@@ -529,19 +556,19 @@ export function PlayerScreen(props: PlayerScreenProps) {
               }}
             >
               <Text style={{ color: "rgba(244,244,245,0.55)", fontSize: 10.5 }}>
-                播放统计信息（按 I 切换）
+                {t("player.statsHint")}
               </Text>
               <Text style={{ color: "#e4e4e7", fontSize: 11.5 }}>
                 {(() => {
                   const stats = playerStats();
                   return [
                     stats ? formatResolutionTag(stats.width, stats.height) : "",
-                    stats?.videoCodec ? stats.videoCodec.toUpperCase() : "检测中",
+                    stats?.videoCodec ? stats.videoCodec.toUpperCase() : t("player.detecting"),
                     stats && stats.fps > 0 ? `${stats.fps.toFixed(3)} fps` : "",
                     stats?.hwdec && stats.hwdec !== "software"
-                      ? `硬件解码 (${stats.hwdec})`
-                      : "软件解码",
-                    stats ? `${stats.droppedFrames} 丢帧` : "",
+                      ? t("player.hwdec", { mode: stats.hwdec })
+                      : t("player.swdec"),
+                    stats ? t("player.droppedFrames", { count: stats.droppedFrames }) : "",
                   ]
                     .filter(Boolean)
                     .join(" · ");
@@ -551,9 +578,9 @@ export function PlayerScreen(props: PlayerScreenProps) {
                 {(() => {
                   const stats = playerStats();
                   return [
-                    `缓冲: ${formatCacheSizeMb(stats?.cacheBytes ?? 0)}`,
-                    stats?.audioCodec ? `音轨: ${stats.audioCodec.toUpperCase()}` : "",
-                    "原画直连",
+                    t("player.bufferMetric", { size: formatCacheSizeMb(stats?.cacheBytes ?? 0) }),
+                    stats?.audioCodec ? t("player.audioMetric", { codec: stats.audioCodec.toUpperCase() }) : "",
+                    t("player.directOriginal"),
                   ]
                     .filter(Boolean)
                     .join(" · ");
@@ -589,7 +616,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
           }}
         >
           <Button
-            label={`${skipLabel()}（Enter）`}
+            label={t("player.skipWithKey", { label: skipLabel() })}
             disabled={!skipPrompt.shown()}
             size="sm"
             variant="default"
@@ -601,7 +628,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
             }}
           />
           <Button
-            label="忽略"
+            label={t("player.ignore")}
             disabled={!skipPrompt.shown()}
             size="sm"
             variant="ghost"
@@ -635,7 +662,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
         >
           <View style={{ gap: 3 }}>
             <Text style={{ color: "rgba(244,244,245,0.68)", fontSize: 11.5 }}>
-              即将播放下一集 · {countdown()} 秒
+              {t("player.nextEpisodeCountdown", { seconds: countdown() })}
             </Text>
             <Text
               class="line-clamp-1"
@@ -646,14 +673,14 @@ export function PlayerScreen(props: PlayerScreenProps) {
           </View>
           <View style={{ flexDirection: "row", gap: 8 }}>
             <Button
-              label="立即播放"
+              label={t("player.playNow")}
               disabled={!nextPrompt.shown()}
               size="sm"
               variant="default"
               onPress={() => void playNextEpisodeNow()}
             />
             <Button
-              label="本集不连播"
+              label={t("player.disableAutoPlay")}
               disabled={!nextPrompt.shown()}
               size="sm"
               variant="ghost"
@@ -732,7 +759,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                 min={0}
                 max={playerDuration() > 0 ? playerDuration() : 100}
                 step={1}
-                accessibilityLabel="播放进度"
+                accessibilityLabel={t("player.progressLabel")}
                 onValueChange={(e) => {
                   const val = e.value[0];
                   if (typeof val === "number") {
@@ -780,7 +807,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                 onPress={() => handleSeekRelative(-10)}
               />
               <Button
-                label={playerPaused() ? "▶ 播放" : "❚❚ 暂停"}
+                label={playerPaused() ? t("player.playLabel") : t("player.pauseLabel")}
                 variant="default"
                 size="sm"
                 onPress={handleTogglePause}
@@ -803,7 +830,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                 }}
               >
                 <Button
-                  label={playerMuted() ? "取消静音" : "静音"}
+                  label={playerMuted() ? t("player.unmute") : t("player.mute")}
                   icon={playerMuted() || playerVolume() === 0 ? "slash" : "audio-waveform"}
                   variant="ghost"
                   size="sm"
@@ -815,7 +842,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                     min={0}
                     max={100}
                     step={2}
-                    accessibilityLabel="音量"
+                    accessibilityLabel={t("player.volume")}
                     onValueChange={(e) => {
                       const v = e.value[0];
                       if (typeof v === "number") handleVolumeChange(v);
@@ -847,7 +874,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                     class="text-muted-foreground font-semibold px-2 py-1"
                     style={{ fontSize: 11 }}
                   >
-                    播放倍速
+                    {t("player.speed")}
                   </Text>
                   {SPEED_PRESETS.map((rate) => (
                     <Button
@@ -868,7 +895,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                 offset={10}
                 trigger={
                   <Button
-                    label="音轨与字幕"
+                    label={t("player.tracks")}
                     icon="file-text"
                     onPress={() => setActivePlayerPopover("tracks")}
                     variant={playerActivePopover() === "tracks" ? "secondary" : "ghost"}
@@ -881,10 +908,10 @@ export function PlayerScreen(props: PlayerScreenProps) {
                     class="text-muted-foreground font-semibold px-2"
                     style={{ fontSize: 11 }}
                   >
-                    字幕轨道（即时切换）
+                    {t("player.subtitleTracksInstant")}
                   </Text>
                   <Button
-                    label="关闭字幕"
+                    label={t("player.subtitlesOff")}
                     variant={playerSelectedSubId() === "no" ? "secondary" : "ghost"}
                     size="sm"
                     onPress={() => handleSelectSubtitle("no")}
@@ -904,7 +931,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                       class="text-muted-foreground font-semibold px-2"
                       style={{ fontSize: 11 }}
                     >
-                      音频轨道
+                      {t("player.audioTracks")}
                     </Text>
                   ) : null}
                   {audioItems().map((aud) => (
@@ -919,7 +946,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
               </MotionPopover>
 
               <Button
-                label="统计信息"
+                label={t("player.stats")}
                 icon="info"
                 variant={playerStatsVisible() ? "secondary" : "ghost"}
                 size="sm"
@@ -930,7 +957,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
               />
 
               <Button
-                label={isFullscreen() ? "退出全屏" : "全屏"}
+                label={isFullscreen() ? t("player.exitFullscreen") : t("player.fullscreen")}
                 icon="frame"
                 variant="ghost"
                 size="sm"

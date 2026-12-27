@@ -1,5 +1,5 @@
 import { contentMotion, transition } from "../../theme/motion";
-import { t } from "nsh/i18n";
+import { t, type TranslationKey } from "nsh/i18n";
 import { appInfo, cleanup, Clipboard, computed, Scroll, signal, Text, View } from "nsh";
 import { FileDialog } from "nsh/desktop";
 import { writeFile } from "fs/promises";
@@ -28,21 +28,136 @@ interface Entry {
 
 interface HostLine {
   time: string;
-  label: string;
+  label?: string;
   level: string;
   source: string;
   sid: string;
+  code?: string;
+  http?: number;
 }
 
-const tabs = ["按会话", "全部事件", "运行日志"];
+const tabs = ["diagnostics.tabSession", "diagnostics.tabAllEvents", "diagnostics.tabRuntimeLog"] as const;
 const moduleCodes = ["", "app", "auth", "library", "cache", "playback", "mpv", "progress"] as const;
 function moduleLabel(code: string) {
   const known = moduleCodes.find(value => value === code);
   return known ? t(`diagnostics.${known}`) : t("diagnostics.all");
 }
-const levels = ["全部级别", "异常与恢复", "错误", "警告", "信息", "调试"];
+
+const EVENT_LABEL_KEYS: Record<string, TranslationKey> = {
+  "app.start": "diagnostics.event.app_start",
+  "app.quit": "diagnostics.event.app_quit",
+  "app.gap": "diagnostics.event.app_gap",
+  "app.unfinished": "diagnostics.event.app_unfinished",
+  "auth.connect": "diagnostics.event.auth_connect",
+  "auth.ready": "diagnostics.event.auth_ready",
+  "auth.failed": "diagnostics.event.auth_failed",
+  "cache.memory": "diagnostics.event.cache_memory",
+  "cache.disk": "diagnostics.event.cache_disk",
+  "library.search_start": "diagnostics.event.library_search_start",
+  "library.search_ready": "diagnostics.event.library_search_ready",
+  "library.search_failed": "diagnostics.event.library_search_failed",
+  "library.search_stale": "diagnostics.event.library_search_stale",
+  "library.search_cancelled": "diagnostics.event.library_search_cancelled",
+  "library.detail_start": "diagnostics.event.library_detail_start",
+  "library.detail_ready": "diagnostics.event.library_detail_ready",
+  "library.detail_failed": "diagnostics.event.library_detail_failed",
+  "library.detail_stale": "diagnostics.event.library_detail_stale",
+  "library.refresh": "diagnostics.event.library_refresh",
+  "library.failed": "diagnostics.event.library_failed",
+  "playback.prepare": "diagnostics.event.playback_prepare",
+  "playback.info": "diagnostics.event.playback_info",
+  "playback.fallback": "diagnostics.event.playback_fallback",
+  "playback.failed": "diagnostics.event.playback_failed",
+  "mpv.proxy_init_failed": "diagnostics.event.mpv_proxy_init_failed",
+  "mpv.proxy_poll_failed": "diagnostics.event.mpv_proxy_poll_failed",
+  "mpv.proxy_dispatch_failed": "diagnostics.event.mpv_proxy_dispatch_failed",
+  "mpv.proxy_client_failed": "diagnostics.event.mpv_proxy_client_failed",
+  "mpv.proxy_listening": "diagnostics.event.mpv_proxy_listening",
+  "mpv.proxy_connected": "diagnostics.event.mpv_proxy_connected",
+  "mpv.proxy_closed": "diagnostics.event.mpv_proxy_closed",
+  "mpv.proxy_viewport": "diagnostics.event.mpv_proxy_viewport",
+  "mpv.proxy_frame": "diagnostics.event.mpv_proxy_frame",
+  "mpv.load": "diagnostics.event.mpv_load",
+  "mpv.loaded": "diagnostics.event.mpv_loaded",
+  "mpv.started": "diagnostics.event.mpv_started",
+  "mpv.buffer": "diagnostics.event.mpv_buffer",
+  "mpv.resume": "diagnostics.event.mpv_resume",
+  "mpv.backend_error": "diagnostics.event.mpv_backend_error",
+  "mpv.error": "diagnostics.event.mpv_error",
+  "mpv.end": "diagnostics.event.mpv_end",
+  "progress.start": "diagnostics.event.progress_start",
+  "progress.start_failed": "diagnostics.event.progress_start_failed",
+  "progress.saved": "diagnostics.event.progress_saved",
+  "progress.failed": "diagnostics.event.progress_failed",
+  "progress.recovered": "diagnostics.event.progress_recovered",
+  "progress.stopped": "diagnostics.event.progress_stopped",
+  "progress.stop_failed": "diagnostics.event.progress_stop_failed",
+};
+
+const EVENT_CODES = Object.keys(EVENT_LABEL_KEYS);
+
+function eventBaseLabel(code: string): string {
+  const key = EVENT_LABEL_KEYS[code];
+  return key ? t(key) : t("diagnostics.unknownEvent");
+}
+
+function eventLabel(
+  event: { code: string; http?: number; ms?: number; count?: number },
+  fallback = "",
+): string {
+  const key = EVENT_LABEL_KEYS[event.code];
+  if (!key) return fallback || t("diagnostics.unknownEvent");
+  let label = t(key);
+  if (event.http != null) label += ` · HTTP ${event.http}`;
+  if (event.ms != null) label += ` · ${event.ms} ms`;
+  if ((event.count ?? 0) > 1) {
+    label += event.code === "progress.recovered"
+      ? ` · ${t("diagnostics.eventRecoveredSuffix", { count: event.count ?? 0 })}`
+      : ` × ${event.count}`;
+  }
+  return label;
+}
+
+function runtimeLabel(row: HostLine): string {
+  if (!row.code) return row.label || t("diagnostics.runtimeRedacted");
+  const base = eventBaseLabel(row.code);
+  return row.http != null && row.http >= 100 && row.http < 600
+    ? `${base} · HTTP ${row.http}`
+    : base;
+}
+
+function matchingEventCodes(query: string): string {
+  const needle = query.toLowerCase();
+  if (!needle) return "";
+  const matches = EVENT_CODES.filter((code) =>
+    code.toLowerCase().includes(needle) || eventBaseLabel(code).toLowerCase().includes(needle));
+  return matches.length ? `,${matches.join(",")},` : "";
+}
+
+function buildReport(rows: Entry[], more: boolean, sid: string): string {
+  let report = `${t("diagnostics.reportTitle")}\n${sid}\n`;
+  if (more) report += `${t("diagnostics.reportTruncated")}\n`;
+  for (const row of [...rows].reverse()) {
+    const event = row.event;
+    let fields = "";
+    for (const key of ["position", "confirmed", "sinceAckMs", "request"] as const) {
+      const value = event[key];
+      if (typeof value === "number") fields += `  ${key}=${value}`;
+    }
+    report += `+${row.elapsed} ms  ${row.module}  ${event.code}  ${eventLabel(event, row.label)}${fields}\n`;
+  }
+  return report;
+}
+const levels = [
+  "diagnostics.levelAll",
+  "diagnostics.levelIssues",
+  "diagnostics.levelError",
+  "diagnostics.levelWarn",
+  "diagnostics.levelInfo",
+  "diagnostics.levelDebug",
+] as const;
 const levelKeys = ["", "issues", "error", "warn", "info", "debug"];
-const ranges = ["近 7 天", "近 24 小时", "近 1 小时"];
+const ranges = ["diagnostics.range7d", "diagnostics.range24h", "diagnostics.range1h"] as const;
 const horizontal = { flexDirection: "row", alignItems: "center", gap: 10 } as const;
 const muted = "text-muted-foreground";
 const pad = (value: number) => String(value).padStart(2, "0");
@@ -56,15 +171,18 @@ function clock(at: number, date = false) {
 function explanation(row: Entry) {
   const e = row.event;
   if (e.code === "progress.stop_failed") {
-    return e.confirmed == null ? "未收到保存确认，下次续播位置可能偏早。"
-      : `最后确认 ${formatPlaybackClock(e.confirmed)}，退出位置 ${formatPlaybackClock(e.position ?? 0)}。下次续播位置可能有偏差。`;
+    return e.confirmed == null ? t("diagnostics.explainStopNoConfirm")
+      : t("diagnostics.explainStopConfirmed", {
+          confirmed: formatPlaybackClock(e.confirmed),
+          position: formatPlaybackClock(e.position ?? 0),
+        });
   }
-  if (e.code === "playback.fallback") return "已尝试使用直连地址。查看后续播放器事件，确认是否开始播放。";
-  if (e.code === "progress.failed") return "服务器没有确认这次进度。请查看后续恢复或退出记录。";
-  if (e.code === "mpv.started") return "播放器已加载文件，播放位置开始向前移动。";
-  if (e.code === "library.failed") return "刷新没有完成。请检查服务器连接，已有的本机快照仍可查看。";
-  if (e.code === "app.unfinished") return "上次运行缺少退出记录，原因未知。";
-  if (e.code === "app.gap") return "此时间段的记录可能不完整。";
+  if (e.code === "playback.fallback") return t("diagnostics.explainFallback");
+  if (e.code === "progress.failed") return t("diagnostics.explainProgressFailed");
+  if (e.code === "mpv.started") return t("diagnostics.explainMpvStarted");
+  if (e.code === "library.failed") return t("diagnostics.explainLibraryFailed");
+  if (e.code === "app.unfinished") return t("diagnostics.explainUnfinished");
+  if (e.code === "app.gap") return t("diagnostics.explainGap");
   return "";
 }
 
@@ -74,29 +192,29 @@ function Detail(props: { row: Entry; open: () => void; stream: boolean }) {
   async function copySummary() {
     const event = row();
     try {
-      const status = await Clipboard.writeText([clock(event.at, true), event.sid, event.event.code, event.label, explanation(event)].filter(Boolean).join("  "));
-      toast(status === "failed" ? "暂时无法写入剪贴板" : "已复制脱敏摘要");
+      const status = await Clipboard.writeText([clock(event.at, true), event.sid, event.event.code, eventLabel(event.event, event.label), explanation(event)].filter(Boolean).join("  "));
+      toast(status === "failed" ? t("diagnostics.clipboardFailed") : t("diagnostics.copiedSummary"));
     } catch {
-      toast("暂时无法写入剪贴板");
+      toast(t("diagnostics.clipboardFailed"));
     }
   }
   return (
     <View class="rounded-lg bg-card" style={{ padding: 22, gap: 14 }}>
       <View style={{ ...horizontal, justifyContent: "space-between" }}>
-        <Text class={muted}>事件详情</Text>
+        <Text class={muted}>{t("diagnostics.eventDetails")}</Text>
         <Text class={muted}>{clock(row().at)}</Text>
       </View>
-      <Text class="text-foreground font-semibold" style={{ fontSize: 18 }}>{row().label}</Text>
+      <Text class="text-foreground font-semibold" style={{ fontSize: 18 }}>{eventLabel(row().event, row().label)}</Text>
       {explanation(row()) ? <Text class={muted} style={{ fontSize: 13 }}>{explanation(row())}</Text> : null}
       {[
-        ["来源", moduleLabel(row().module)],
-        ["运行时间", "+" + row().elapsed + " ms"],
-        ["响应", e().http == null ? "" : "HTTP " + e().http],
-        ["请求序号", e().request == null ? "" : "#" + e().request],
-        ["播放位置", e().position == null ? "" : formatPlaybackClock(e().position!)],
-        ["最后确认", e().confirmed == null ? "" : formatPlaybackClock(e().confirmed!)],
-        ["距确认", e().sinceAckMs == null ? "" : e().sinceAckMs + " ms"],
-        ["会话编号", row().sid],
+        [t("diagnostics.fieldSource"), moduleLabel(row().module)],
+        [t("diagnostics.fieldElapsed"), "+" + row().elapsed + " ms"],
+        [t("diagnostics.fieldResponse"), e().http == null ? "" : "HTTP " + e().http],
+        [t("diagnostics.fieldRequest"), e().request == null ? "" : "#" + e().request],
+        [t("diagnostics.fieldPosition"), e().position == null ? "" : formatPlaybackClock(e().position!)],
+        [t("diagnostics.fieldConfirmed"), e().confirmed == null ? "" : formatPlaybackClock(e().confirmed!)],
+        [t("diagnostics.fieldSinceAck"), e().sinceAckMs == null ? "" : e().sinceAckMs + " ms"],
+        [t("diagnostics.fieldSession"), row().sid],
       ].filter((pair) => pair[1]).map((pair) => (
         <View class="border-b border-border" style={{ ...horizontal, justifyContent: "space-between", paddingBottom: 10 }}>
           <Text class={muted} style={{ fontSize: 12 }}>{pair[0]}</Text>
@@ -104,8 +222,8 @@ function Detail(props: { row: Entry; open: () => void; stream: boolean }) {
         </View>
       ))}
       <Text class={muted} style={{ fontSize: 12 }}>{e().code}</Text>
-      <Button label="复制事件摘要" variant="outline" size="sm" onPress={copySummary} />
-      {props.stream ? <Button label="查看所在会话" variant="outline" size="sm" onPress={props.open} /> : null}
+      <Button label={t("diagnostics.copyEventSummary")} variant="outline" size="sm" onPress={copySummary} />
+      {props.stream ? <Button label={t("diagnostics.viewSession")} variant="outline" size="sm" onPress={props.open} /> : null}
     </View>
   );
 }
@@ -164,15 +282,15 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
         const data = JSON.parse(await Diagnostics.runtimeTail());
         if (closed || ticket !== generation) return;
         const notes: Record<string, string> = {
-          host: "开发宿主没有提供日志文件，请在启动 Nexus 的终端查看 NSH 输出。",
-          waiting: "等待 NSH 写入运行日志",
-          unavailable: "暂时无法读取运行日志",
-          file: `只读最近 128 KiB · 已跳过 ${data.skipped} 行 · 非模板原文已隐藏`,
+          host: t("diagnostics.runtimeHostMissing"),
+          waiting: t("diagnostics.runtimeWaiting"),
+          unavailable: t("diagnostics.runtimeUnavailable"),
+          file: t("diagnostics.runtimeFileNote", { skipped: data.skipped }),
         };
         runtimeNote.set(notes[data.state]);
         const needle = search().trim().toLowerCase();
         host.set((data.rows ?? []).filter((r: HostLine) =>
-          [r.label, r.source, r.sid, r.level].join(" ").toLowerCase().includes(needle)));
+          [runtimeLabel(r), r.source, r.sid, r.level].join(" ").toLowerCase().includes(needle)));
         error.set("");
         return;
       }
@@ -195,6 +313,7 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
         sid: tab() === 0 ? session() : "",
         level: tab() === 0 ? (issues() ? "issues" : "") : levelKeys[level()],
         search: tab() === 1 ? search().trim() : "",
+        codes: tab() === 1 && search().trim() ? matchingEventCodes(search().trim()) : "",
         module: tab() === 1 && source() ? moduleCodes[source()] : "",
         since: tab() === 1 && range() ? Date.now() - (range() === 1 ? 24 : 1) * 3600000 : 0,
         before: older ? entries().at(-1)?.id : 0,
@@ -203,7 +322,9 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
       if (closed || ticket !== generation) return;
       error.set("");
       memoryOnly.set(data.memory);
-      health.set(data.memory ? `磁盘不可写 · 仅保留内存记录 · 已丢失 ${data.lost} 条` : "仅保存在本机  ·  最长 7 天");
+      health.set(data.memory
+        ? t("diagnostics.storageMemory", { lost: data.lost })
+        : t("diagnostics.storageLocal"));
       verbose.set(data.verbose);
       if (data.unchanged) return;
       const page: Entry[] = data.rows;
@@ -221,7 +342,7 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
       entries.set(older ? [...entries(), ...page] : page);
       if (!detail()) selected.set(page.find((r) => r.level === "error")?.id ?? page.find((r) => r.level === "warn")?.id ?? newest);
     } catch {
-      if (ticket === generation && !closed) error.set("暂时无法读取记录，请重试");
+      if (ticket === generation && !closed) error.set(t("diagnostics.loadFailed"));
     } finally {
       busy = false;
       if (!closed && ticket !== generation && !debounce) void refresh();
@@ -267,7 +388,7 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
   let snapshot = "";
   function showPreview(include: boolean) {
     version.set(include);
-    preview.set((include ? `Nexus ${appInfo().version ?? "开发版"} · Linux\n` : "") + snapshot);
+    preview.set((include ? `Nexus ${appInfo().version ?? t("diagnostics.devBuild")} · Linux\n` : "") + snapshot);
   }
 
   async function prepare() {
@@ -276,10 +397,10 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
     try {
       const data = await query({ sid, export: true });
       if (closed || session() !== sid || ticket !== generation) return;
-      snapshot = data.report;
+      snapshot = buildReport((data.rows ?? []) as Entry[], Boolean(data.more), sid);
       showPreview(true);
     } catch {
-      toast("无法生成诊断预览");
+      toast(t("diagnostics.previewFailed"));
     }
   }
 
@@ -288,13 +409,13 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
     if (saving() || !report) return;
     saving.set(true);
     try {
-      const path = await FileDialog.saveFile({ title: "保存诊断记录", fileName: "Nexus-diagnostics.txt" });
+      const path = await FileDialog.saveFile({ title: t("diagnostics.saveDialogTitle"), fileName: "Nexus-diagnostics.txt" });
       if (path) {
         await writeFile(path, report);
-        toast("诊断记录已保存");
+        toast(t("diagnostics.reportSaved"));
       }
     } catch {
-      toast("保存失败，请选择可写入的位置");
+      toast(t("diagnostics.saveFailed"));
     } finally {
       saving.set(false);
     }
@@ -336,20 +457,20 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
         if (row) selected.set(row.id);
       }}>
       <View style={{ ...horizontal, flexWrap: "wrap" }}>
-        <Button label="返回" variant="outline" size="sm" icon="chevron-left" onPress={back} />
+        <Button label={t("common.back")} variant="outline" size="sm" icon="chevron-left" onPress={back} />
         <Text class="text-foreground font-semibold" style={{ fontSize: 24, flex: 1 }}>
-          {preview() ? "导出预览" : "日志与诊断"}
+          {preview() ? t("diagnostics.exportPreview") : t("common.diagnostics")}
         </Text>
-        {preview() ? <Button label="保存到本机" size="sm" onPress={save} disabled={saving()} /> :
-          tab() === 0 && session() ? <Button label="导出本次记录" variant="outline" size="sm" icon="download" onPress={() => prepare()} /> : null}
+        {preview() ? <Button label={t("diagnostics.saveToDevice")} size="sm" onPress={save} disabled={saving()} /> :
+          tab() === 0 && session() ? <Button label={t("diagnostics.exportSession")} variant="outline" size="sm" icon="download" onPress={() => prepare()} /> : null}
       </View>
       {preview() ? (
         <View style={{ flex: 1, gap: 16, ...panelMotion }}>
           <View style={horizontal}>
             <Switch checked={version()} onCheckedChange={(e) => showPreview(e.checked)} />
-            <Text class="text-foreground">附带应用版本与系统类型</Text>
+            <Text class="text-foreground">{t("diagnostics.includeVersion")}</Text>
           </View>
-          <Text class={muted}>仅含所选会话的脱敏摘要，最多 1000 条。保存后由你决定是否分享。</Text>
+          <Text class={muted}>{t("diagnostics.previewHint")}</Text>
           <Scroll style={{ flex: 1 }} smoothWheel>
             <View class="bg-card rounded-lg" style={{ padding: 22 }}>
               <Text class="text-foreground" style={{ fontSize: 13 }}>{preview()}</Text>
@@ -359,12 +480,12 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
       ) : (
         <View style={{ flex: 1, gap: 14, ...panelMotion }}>
           <View class="border-b border-border" style={{ ...horizontal, paddingBottom: 12, flexWrap: "wrap" }}>
-            {tabs.map((title, i) => (
-              <Button style={transition()} label={title} variant={tab() === i ? "secondary" : "ghost"} size="sm" onPress={() => switchTab(i)} />
+            {tabs.map((key, i) => (
+              <Button style={transition()} label={t(key)} variant={tab() === i ? "secondary" : "ghost"} size="sm" onPress={() => switchTab(i)} />
             ))}
             <View style={{ flex: 1 }} />
             <Text class={memoryOnly() ? "text-destructive" : muted} style={{ fontSize: 12 }}>{health()}</Text>
-            <Button label={verbose() ? `详细模式 · ${Math.ceil(verbose() / 60)} 分钟` : "详细模式 15 分钟"}
+            <Button label={verbose() ? t("diagnostics.verboseModeMinutes", { minutes: Math.ceil(verbose() / 60) }) : t("diagnostics.verboseMode15")}
               variant={verbose() ? "secondary" : "outline"} size="sm"
               onPress={() => { Diagnostics.setVerbose(!verbose()); void refresh(); }} />
           </View>
@@ -373,32 +494,32 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
             <View style={{ ...horizontal, flexWrap: "wrap" }}>
               <View style={{ width: 262 }}>
                 {active() ? (
-                  <Select accessibilityLabel="选择会话" value={session()}
+                  <Select accessibilityLabel={t("diagnostics.selectSession")} value={session()}
                     items={sessions().map((s) => ({ value: s.sid, title: t("diagnostics.session", { kind: moduleLabel(s.kind), time: clock(s.at, true) }) }))}
                     onValueChange={(e) => { if (e.value) { session.set(e.value); reset(); } }} />
-                ) : <Text class={muted}>暂无会话</Text>}
+                ) : <Text class={muted}>{t("diagnostics.noSessions")}</Text>}
               </View>
-              <Button label="较早" size="sm" variant="ghost" disabled={!active() || sessions().at(-1)?.sid === session() && !sessionMore()}
+              <Button label={t("diagnostics.older")} size="sm" variant="ghost" disabled={!active() || sessions().at(-1)?.sid === session() && !sessionMore()}
                 onPress={() => {
                   const i = sessions().findIndex((s) => s.sid === session());
                   if (sessions()[i + 1]) session.set(sessions()[i + 1].sid);
                   else { sessionCursor = sessions()[i].id; session.set(""); sessions.set([]); }
                   reset();
                 }} />
-              <Button label="较新" size="sm" variant="ghost" disabled={session() === sessions()[0]?.sid && !sessionCursor}
+              <Button label={t("diagnostics.newer")} size="sm" variant="ghost" disabled={session() === sessions()[0]?.sid && !sessionCursor}
                 onPress={() => {
                   const i = sessions().findIndex((s) => s.sid === session());
                   if (i > 0) { session.set(sessions()[i - 1].sid); reset(); }
                   else switchTab(0);
                 }} />
               <View style={{ flex: 1 }} />
-              {stopFailure() ? <Text class="text-destructive" style={{ fontSize: 13 }}>退出进度未确认</Text> : null}
-              <Button label={issues() ? "显示全部" : "仅看异常"} variant="outline" size="sm" onPress={() => { issues.set(!issues()); reset(); }} />
+              {stopFailure() ? <Text class="text-destructive" style={{ fontSize: 13 }}>{t("diagnostics.exitUnconfirmed")}</Text> : null}
+              <Button label={issues() ? t("diagnostics.showAll") : t("diagnostics.onlyIssues")} variant="outline" size="sm" onPress={() => { issues.set(!issues()); reset(); }} />
             </View>
           ) : (
             <View style={{ ...horizontal, flexWrap: "wrap" }}>
               <View style={{ flex: 1, minWidth: 160 }}>
-                <Input value={search()} placeholder={tab() === 2 ? "搜索来源、级别或会话编号" : "搜索摘要、状态码或会话编号"} onChange={(e) => { search.set(e.value); reset(220); }} />
+                <Input value={search()} placeholder={tab() === 2 ? t("diagnostics.searchRuntimePlaceholder") : t("diagnostics.searchEventsPlaceholder")} onChange={(e) => { search.set(e.value); reset(220); }} />
               </View>
               {tab() === 1 ? (
                 <View style={horizontal}>
@@ -408,18 +529,18 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
                       onValueChange={(e) => { source.set(Number(e.value)); reset(); }} />
                   </View>
                   <View style={{ width: 120 }}>
-                    <Select accessibilityLabel={levels[0]} value={String(level())}
-                      items={levels.map((title, i) => ({ title, value: String(i) }))}
+                    <Select accessibilityLabel={t(levels[0])} value={String(level())}
+                      items={levels.map((key, i) => ({ title: t(key), value: String(i) }))}
                       onValueChange={(e) => { level.set(Number(e.value)); reset(); }} />
                   </View>
                   <View style={{ width: 120 }}>
-                    <Select accessibilityLabel={ranges[0]} value={String(range())}
-                      items={ranges.map((title, i) => ({ title, value: String(i) }))}
+                    <Select accessibilityLabel={t(ranges[0])} value={String(range())}
+                      items={ranges.map((key, i) => ({ title: t(key), value: String(i) }))}
                       onValueChange={(e) => { range.set(Number(e.value)); reset(); }} />
                   </View>
                 </View>
               ) : null}
-              <Button label={following() ? "暂停跟随" : `继续跟随${pending() ? " · " + pending() : ""}`}
+              <Button label={following() ? t("diagnostics.pauseFollow") : t("diagnostics.resumeFollow", { pending: pending() ? " · " + pending() : "" })}
                 size="sm" variant="secondary" onPress={() => following() ? following.set(false) : reset()} />
             </View>
           )}
@@ -430,23 +551,23 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
                 <View class="border-b border-border" style={{ ...horizontal, paddingVertical: 12 }}>
                   <Text class={muted}>{clock(Date.parse(r.time))}</Text>
                   <Text class="text-foreground">{r.level}  ·  {r.source}</Text>
-                  <Text class={muted}>{r.label}  {r.sid}</Text>
+                  <Text class={muted}>{runtimeLabel(r)}  {r.sid}</Text>
                 </View>
               ))}
             </Scroll>
           ) : (
             <View style={{ flex: 1, gap: 10 }}>
             <View style={{ ...horizontal, justifyContent: "space-between" }}>
-              <Text class={muted} style={{ fontSize: 12 }}>{tab() === 0 ? "会话时间线" : "最新事件"}</Text>
-              <Text class={muted} style={{ fontSize: 12 }}>{rows().length + (more() ? "+" : "") + " 条记录"}</Text>
+              <Text class={muted} style={{ fontSize: 12 }}>{tab() === 0 ? t("diagnostics.sessionTimeline") : t("diagnostics.latestEvents")}</Text>
+              <Text class={muted} style={{ fontSize: 12 }}>{t("diagnostics.recordCount", { count: rows().length + (more() ? "+" : "") })}</Text>
             </View>
             <View style={{ flex: 1, flexDirection: "row", gap: 24 }}>
               <Scroll style={{ flex: 1 }} contentStyle={{ width: "100%" }} smoothWheel
                 onScroll={(e) => { if (tab() === 1 && e.offset.y > 10) following.set(false); }}>
                 {!rows().length ? (
                   <View style={{ padding: 30, gap: 14, alignItems: "center" }}>
-                    <Text class={muted}>{issues() ? "本次会话暂无异常" : "暂无匹配记录"}</Text>
-                    <Button label="重置筛选" size="sm" variant="outline" onPress={() => switchTab(tab())} />
+                    <Text class={muted}>{issues() ? t("diagnostics.noSessionIssues") : t("diagnostics.noMatchingRecords")}</Text>
+                    <Button label={t("diagnostics.resetFilters")} size="sm" variant="outline" onPress={() => switchTab(tab())} />
                   </View>
                 ) : null}
                 {rows().map((r) => (
@@ -459,13 +580,13 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
                         {r.level === "error" ? "⊗" : r.level === "warn" ? "△" : r.level === "recovered" ? "✓" : "●"}
                       </Text>
                       <Text class={muted} style={{ fontSize: 12 }}>{moduleLabel(r.module)}</Text>
-                      <Text class="text-foreground" style={{ flex: 1, fontSize: 14 }}>{r.label}</Text>
+                      <Text class="text-foreground" style={{ flex: 1, fontSize: 14 }}>{eventLabel(r.event, r.label)}</Text>
                       {!narrow() && tab() === 1 ? <Text class={muted} style={{ fontSize: 11 }}>{r.sid}</Text> : null}
                     </View>
                     {narrow() && selected() === r.id ? <Detail row={r} stream={tab() === 1} open={() => openSession(r.sid)} /> : null}
                   </View>
                 ))}
-                {more() ? <Button label="加载更早的记录" variant="ghost" onPress={() => { following.set(false); void refresh(true); }} /> : null}
+                {more() ? <Button label={t("diagnostics.loadOlder")} variant="ghost" onPress={() => { following.set(false); void refresh(true); }} /> : null}
               </Scroll>
               {!narrow() && detail() ? (
                 <Scroll style={{ width: 320 }} contentStyle={{ width: "100%" }} smoothWheel>
@@ -476,7 +597,7 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
             </View>
           )}
           <Text class={muted} style={{ fontSize: 12 }}>
-            {tab() === 2 ? "运行日志由 NSH 管理，仅显示安全摘要。" : "连续上报合并显示，保留异常和恢复记录。"}
+            {tab() === 2 ? t("diagnostics.runtimeFooter") : t("diagnostics.eventsFooter")}
           </Text>
         </View>
       )}

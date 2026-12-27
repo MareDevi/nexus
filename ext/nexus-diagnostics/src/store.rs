@@ -78,7 +78,7 @@ fn prune(db: &Connection, at: i64) -> Result<()> {
 fn insert(db: &Connection, r: &Record) -> Result<()> {
     let e = &r.event;
     let sid = format!("{}-{}", r.run, e.sid);
-    let (module, level, _) = definition(&e.code).ok_or(rusqlite::Error::InvalidQuery)?;
+    let (module, level) = definition(&e.code).ok_or(rusqlite::Error::InvalidQuery)?;
     let kind = if e.sid == 0 {
         "app"
     } else if matches!(module, "progress" | "mpv" | "playback") {
@@ -108,7 +108,7 @@ fn insert(db: &Connection, r: &Record) -> Result<()> {
         module,
         level,
         e.code,
-        e.label(),
+        e.summary(),
         json!(e).to_string()
     ])?;
     if e.code == "app.quit" {
@@ -234,6 +234,7 @@ impl Storage {
     }
 }
 
+// Historic persisted module identifiers, matched only to read legacy rows.
 const LEGACY_MODULES: &[(&str, &str)] = &[
     ("app", "应用"),
     ("auth", "连接"),
@@ -276,49 +277,28 @@ fn read(db: &Connection, f: &Filter) -> Result<Value> {
         "SELECT id,sid,at,module,level,summary,data,elapsed,seq FROM events
       WHERE (?1='' OR sid=?1) AND (?2='' OR module IN (?2,?8))
        AND (?3='' OR level=?3 OR (?3='issues' AND level IN ('warn','error','recovered')))
-       AND (?4='' OR instr(lower(summary||' '||sid||' '||code),lower(?4))>0)
+       AND (?4='' OR instr(lower(summary||' '||sid||' '||code),lower(?4))>0
+            OR (?9<>'' AND instr(?9, ','||code||',')>0))
        AND (?5=0 OR id<?5) AND at>=?6 ORDER BY id DESC LIMIT ?7",
     )?;
-    let mut rows=s.query_map(params![f.sid,f.module,f.level,f.search,f.before,f.since,limit,legacy],|r|{
+    let mut rows=s.query_map(params![f.sid,f.module,f.level,f.search,f.before,f.since,limit,legacy,f.codes],|r|{
         let raw:String=r.get(6)?;
         let event:Event=serde_json::from_str(&raw).map_err(|_|rusqlite::Error::InvalidQuery)?;
-        let (module,level,_)=definition(&event.code).ok_or(rusqlite::Error::InvalidQuery)?;
+        let (module,level)=definition(&event.code).ok_or(rusqlite::Error::InvalidQuery)?;
         Ok(json!({"id":r.get::<_,i64>(0)?,"sid":r.get::<_,String>(1)?,"at":r.get::<_,i64>(2)?,
             "module":module,"level":level,
-            "label":event.label(),"event":event,"elapsed":r.get::<_,i64>(7)?,"seq":r.get::<_,i64>(8)?}))
+            "label":event.summary(),"event":event,"elapsed":r.get::<_,i64>(7)?,"seq":r.get::<_,i64>(8)?}))
     })?.collect::<Result<Vec<_>>>()?;
     let more = rows.len() == limit as usize;
     rows.truncate((limit - 1) as usize);
-    if f.export {
-        let mut report = format!("Nexus · 本机诊断记录\n{}\n", f.sid);
-        if rows.is_empty()
+    if f.export
+        && (rows.is_empty()
             || !f
                 .sid
                 .split('-')
-                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            return Err(rusqlite::Error::InvalidQuery);
-        }
-        if more {
-            report.push_str("仅含最近 1000 条事件\n")
-        }
-        for row in rows.iter().rev() {
-            let e = &row["event"];
-            let mut fields = String::new();
-            for key in ["position", "confirmed", "sinceAckMs", "request"] {
-                if let Some(n) = e[key].as_u64() {
-                    fields.push_str(&format!("  {key}={n}"));
-                }
-            }
-            report.push_str(&format!(
-                "+{} ms  {}  {}  {}{fields}\n",
-                row["elapsed"],
-                row["module"].as_str().unwrap_or_default(),
-                e["code"].as_str().unwrap_or_default(),
-                row["label"].as_str().unwrap_or_default()
-            ));
-        }
-        return Ok(json!({"report":report}));
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_hexdigit())))
+    {
+        return Err(rusqlite::Error::InvalidQuery);
     }
     Ok(json!({"rows":rows,"more":more}))
 }
@@ -373,18 +353,23 @@ mod tests {
         assert_eq!(result["rows"][2]["event"]["count"], 2);
         f.level.clear();
         f.export = true;
-        let report = read(&db, &f)?["report"].as_str().unwrap().to_owned();
+        let exported = read(&db, &f)?;
+        let rows = exported["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 5);
+        let serialized = exported.to_string();
         for expected in [
             "playback.fallback",
             "mpv.started",
             "progress.recovered",
             "503",
-            "confirmed=42",
-            "position=49",
+            "confirmed",
+            "42",
+            "position",
+            "49",
         ] {
-            assert!(report.contains(expected));
+            assert!(serialized.contains(expected));
         }
-        assert!(!report.contains("private"));
+        assert!(!serialized.contains("private"));
         Ok(())
     }
 

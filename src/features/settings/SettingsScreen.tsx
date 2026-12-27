@@ -55,6 +55,7 @@ import { getTrackerAdapter, TRACKER_ORDER, type TrackerId } from "../../lib/trac
 import {
   RADIUS_PRESETS,
   findThemePreset,
+  themePresetName,
   type AppearanceMode,
   type RadiusPresetPx,
 } from "../../theme/presets";
@@ -107,11 +108,11 @@ export function SettingsScreen(props: SettingsScreenProps) {
     pickingDir.set("mpv");
     try {
       const initial = playbackMpvConfigDir() || ConfigStore.defaultMpvConfigDir();
-      const selected = await ConfigStore.pickDirectory("选择 MPV 配置目录", initial);
+      const selected = await ConfigStore.pickDirectory(t("settings.pickMpvDirTitle"), initial);
       if (selected.trim()) {
         playbackMpvConfigDir.set(selected.trim());
         persistAppConfig();
-        toast("已选择 MPV 配置目录，下次打开视频时生效");
+        toast(t("settings.mpvDirSelected"));
       }
     } finally {
       pickingDir.set(null);
@@ -121,11 +122,11 @@ export function SettingsScreen(props: SettingsScreenProps) {
   async function handlePickSubFontsDir() {
     pickingDir.set("fonts");
     try {
-      const selected = await ConfigStore.pickDirectory("选择外挂字幕字体目录", playbackSubFontsDir());
+      const selected = await ConfigStore.pickDirectory(t("settings.pickSubFontsDirTitle"), playbackSubFontsDir());
       if (selected.trim()) {
         playbackSubFontsDir.set(selected.trim());
         persistAppConfig();
-        toast("已选择字幕字体目录");
+        toast(t("settings.subFontsDirSelected"));
       }
     } finally {
       pickingDir.set(null);
@@ -141,11 +142,11 @@ export function SettingsScreen(props: SettingsScreenProps) {
     try {
       const res = await flushTrackerRetryQueue();
       if (res.succeeded > 0 && res.remaining === 0) {
-        toast(`已补发 ${res.succeeded} 条追踪同步记录`);
+        toast(t("settings.retrySynced", { count: res.succeeded }));
       } else if (res.succeeded > 0) {
-        toast(`已补发 ${res.succeeded} 条，仍有 ${res.remaining} 条待重试`);
+        toast(t("settings.retryPartial", { count: res.succeeded, remaining: res.remaining }));
       } else {
-        toast("重试仍未成功，请检查网络连接");
+        toast(t("settings.retryFailed"));
       }
     } finally {
       retryingTrackers.set(false);
@@ -169,7 +170,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
 
   function handleReloadCustomThemes() {
     const count = loadCustomThemesFromJsonList(ConfigStore.listCustomThemes());
-    toast(count > 0 ? `已加载 ${count} 套自定义主题` : "主题目录中暂无自定义 JSON 文件");
+    toast(count > 0 ? t("settings.customThemesLoaded", { count }) : t("settings.customThemesEmpty"));
   }
 
   return (
@@ -248,7 +249,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
                   <CardTitle title={t("common.colors")} />
                   <CardDescription
                     description={t("common.scheme", {
-                      name: findThemePreset(activePresetId(), allThemePresets()).name,
+                      name: themePresetName(findThemePreset(activePresetId(), allThemePresets())),
                       radius: activeRadiusPx(),
                       mode: appearanceMode() === "dark" ? t("common.dark") : appearanceMode() === "light" ? t("common.light") : t("common.system"),
                     })}
@@ -330,10 +331,10 @@ export function SettingsScreen(props: SettingsScreenProps) {
                         }}
                       >
                         <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
-                          配色方案
+                          {t("settings.colorSchemes")}
                         </Text>
                         <Button
-                          label="重新扫描自定义主题"
+                          label={t("settings.rescanThemes")}
                           icon="refresh-cw"
                           size="sm"
                           variant="outline"
@@ -344,7 +345,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
                       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
                         {allThemePresets().map((preset) => (
                           <Button
-                            label={preset.name}
+                            label={themePresetName(preset)}
                             variant={activePresetId() === preset.id ? "default" : "outline"}
                             size="sm"
                             onPress={() => handlePreset(preset.id)}
@@ -352,7 +353,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
                         ))}
                       </View>
                       <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                        自定义主题目录：{ConfigStore.configDir()}/themes/
+                        {t("settings.customThemeDir", { path: `${ConfigStore.configDir()}/themes/` })}
                       </Text>
                     </View>
 
@@ -360,12 +361,12 @@ export function SettingsScreen(props: SettingsScreenProps) {
 
                     <View style={{ gap: 10 }}>
                       <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
-                        组件圆角预设
+                        {t("settings.radiusPresets")}
                       </Text>
                       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
                         {RADIUS_PRESETS.map((item) => (
                           <Button
-                            label={item.label}
+                            label={t(item.labelKey)}
                             size="sm"
                             variant={activeRadiusPx() === item.px ? "default" : "outline"}
                             onPress={() => handleRadius(item.px)}
@@ -385,15 +386,15 @@ export function SettingsScreen(props: SettingsScreenProps) {
                     >
                       <View style={{ gap: 2 }}>
                         <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
-                          播放器始终保持深色观影模式
+                          {t("settings.playerForceDark")}
                         </Text>
                         <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                          浅色主题下进入全屏播放时自动切换为暗色控制栏
+                          {t("settings.playerForceDarkHint")}
                         </Text>
                       </View>
                       <Switch
                         checked={playerForceDark()}
-                        accessibilityLabel="播放器始终保持深色观影模式"
+                        accessibilityLabel={t("settings.playerForceDark")}
                         onCheckedChange={(e) => {
                           playerForceDark.set(e.checked);
                           persistAppConfig();
@@ -409,18 +410,18 @@ export function SettingsScreen(props: SettingsScreenProps) {
               <Card>
                 <CardHeader>
                   <CardTitle title={t("common.playback")} />
-                  <CardDescription description="配置硬件解码、剧集连播、片头片尾跳过、外挂字体目录与自定义高级参数" />
+                  <CardDescription description={t("settings.playbackDescription")} />
                 </CardHeader>
                 <CardContent>
                   <View style={{ gap: 18 }}>
                     <View style={{ gap: 8 }}>
                       <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
-                        硬件视频解码
+                        {t("settings.hwdec")}
                       </Text>
                       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
                         {HWDEC_OPTIONS.map((opt) => (
                           <Button
-                            label={opt.label}
+                            label={t(opt.labelKey)}
                             size="sm"
                             variant={playbackHwdec() === opt.value ? "default" : "outline"}
                             onPress={() => handleHwdec(opt.value)}
@@ -441,15 +442,15 @@ export function SettingsScreen(props: SettingsScreenProps) {
                     >
                       <View style={{ gap: 2, flex: 1 }}>
                         <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
-                          剧集自动连播
+                          {t("settings.autoPlayNext")}
                         </Text>
                         <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                          临近片尾时提示并自动播放下一集，暂停或缓冲时倒计时暂停
+                          {t("settings.autoPlayNextHint")}
                         </Text>
                       </View>
                       <Switch
                         checked={playbackAutoPlayNext()}
-                        accessibilityLabel="剧集自动连播"
+                        accessibilityLabel={t("settings.autoPlayNext")}
                         onCheckedChange={(e) => {
                           playbackAutoPlayNext.set(e.checked);
                           persistAppConfig();
@@ -459,28 +460,32 @@ export function SettingsScreen(props: SettingsScreenProps) {
 
                     {playbackAutoPlayNext() ? (
                       <View class="gap-3">
-                        <Text class="text-foreground">结束前 {playbackNoticeSeconds()} 秒提示</Text>
+                        <Text class="text-foreground">
+                          {t("settings.noticeBeforeEnd", { seconds: playbackNoticeSeconds() })}
+                        </Text>
                         <Slider
                           min={5} max={180} step={1}
-                          accessibilityLabel="结束前提示秒数"
+                          accessibilityLabel={t("settings.noticeSecondsLabel")}
                           value={[playbackNoticeSeconds()]}
                           onValueChange={(e) => playbackNoticeSeconds.set(e.value[0])}
                           onValueCommit={() => persistAppConfig()}
                         />
-                        <Text class="text-foreground">提示后 {playbackCountdownSeconds()} 秒播放下一集</Text>
+                        <Text class="text-foreground">
+                          {t("settings.playAfterCountdown", { seconds: playbackCountdownSeconds() })}
+                        </Text>
                         <Slider
                           min={3} max={30} step={1}
-                          accessibilityLabel="连播倒计时秒数"
+                          accessibilityLabel={t("settings.countdownSecondsLabel")}
                           value={[playbackCountdownSeconds()]}
                           onValueChange={(e) => playbackCountdownSeconds.set(e.value[0])}
                           onValueCommit={() => persistAppConfig()}
                         />
                         <Text class="text-muted-foreground">
                           {playbackNoticeSeconds() > playbackCountdownSeconds()
-                            ? `正常倍速连续播放时，约提前 ${playbackNoticeSeconds() - playbackCountdownSeconds()} 秒切集`
-                            : "本集播完时将直接播放下一集"}
+                            ? t("settings.advanceEarlier", { seconds: playbackNoticeSeconds() - playbackCountdownSeconds() })
+                            : t("settings.advanceAtEnd")}
                         </Text>
-                        <Button label="恢复连播默认值" size="sm" variant="outline" onPress={() => {
+                        <Button label={t("settings.restoreAutoPlayDefaults")} size="sm" variant="outline" onPress={() => {
                           playbackNoticeSeconds.set(15);
                           playbackCountdownSeconds.set(10);
                           persistAppConfig();
@@ -498,15 +503,15 @@ export function SettingsScreen(props: SettingsScreenProps) {
                     >
                       <View style={{ gap: 2, flex: 1 }}>
                         <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
-                          跳过片头 / 片尾提示
+                          {t("settings.skipIntroPrompt")}
                         </Text>
                         <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                          进入片头或片尾区间时在右下角显示快捷键跳过胶囊按钮（Enter）
+                          {t("settings.skipIntroPromptHint")}
                         </Text>
                       </View>
                       <Switch
                         checked={playbackSkipIntroEnabled()}
-                        accessibilityLabel="跳过片头片尾提示"
+                        accessibilityLabel={t("settings.skipIntroPromptLabel")}
                         onCheckedChange={(e) => {
                           playbackSkipIntroEnabled.set(e.checked);
                           persistAppConfig();
@@ -524,15 +529,15 @@ export function SettingsScreen(props: SettingsScreenProps) {
                     >
                       <View style={{ gap: 2, flex: 1 }}>
                         <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
-                          自动跳过片头
+                          {t("settings.autoSkipIntro")}
                         </Text>
                         <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                          检测到片头区间时无需按键直接跳过
+                          {t("settings.autoSkipIntroHint")}
                         </Text>
                       </View>
                       <Switch
                         checked={playbackAutoSkipIntro()}
-                        accessibilityLabel="自动跳过片头"
+                        accessibilityLabel={t("settings.autoSkipIntroLabel")}
                         onCheckedChange={(e) => {
                           playbackAutoSkipIntro.set(e.checked);
                           persistAppConfig();
@@ -544,16 +549,16 @@ export function SettingsScreen(props: SettingsScreenProps) {
 
                     <View style={{ gap: 8 }}>
                       <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
-                        外挂字幕字体目录
+                        {t("settings.subFontsDir")}
                       </Text>
                       <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                        用于特效字幕缺字回退（例如 ~/.local/share/fonts/anime）
+                        {t("settings.subFontsDirHint")}
                       </Text>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                         <View style={{ flex: 1 }}>
                           <Input
                             value={playbackSubFontsDir()}
-                            placeholder="留空则使用系统默认字体目录"
+                            placeholder={t("settings.subFontsDirPlaceholder")}
                             onChange={(e) => {
                               playbackSubFontsDir.set(e.value);
                               persistAppConfig();
@@ -561,7 +566,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
                           />
                         </View>
                         <Button
-                          label={pickingDir() === "fonts" ? "选择中…" : "选择目录"}
+                          label={pickingDir() === "fonts" ? t("settings.choosing") : t("settings.chooseFolder")}
                           icon="folder"
                           size="sm"
                           variant="outline"
@@ -570,7 +575,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
                         />
                         {playbackSubFontsDir() ? (
                           <Button
-                            label="清空"
+                            label={t("settings.clear")}
                             size="sm"
                             variant="ghost"
                             onPress={() => {
@@ -586,16 +591,16 @@ export function SettingsScreen(props: SettingsScreenProps) {
 
                     <View style={{ gap: 8 }}>
                       <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
-                        自定义 MPV 配置目录
+                        {t("settings.mpvConfigDir")}
                       </Text>
                       <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                        选择本机 MPV 配置文件夹（如 {ConfigStore.defaultMpvConfigDir()}），自动加载其中的 mpv.conf、input.conf（支持着色器切换快捷键）、着色器与字体，下次打开视频时生效
+                        {t("settings.mpvConfigDirHint", { path: ConfigStore.defaultMpvConfigDir() })}
                       </Text>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                         <View style={{ flex: 1 }}>
                           <Input
                             value={playbackMpvConfigDir()}
-                            placeholder="未选择（使用 Nexus 默认播放参数）"
+                            placeholder={t("settings.mpvConfigDirPlaceholder")}
                             onChange={(e) => {
                               playbackMpvConfigDir.set(e.value);
                               persistAppConfig();
@@ -603,7 +608,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
                           />
                         </View>
                         <Button
-                          label={pickingDir() === "mpv" ? "选择中…" : "选择目录"}
+                          label={pickingDir() === "mpv" ? t("settings.choosing") : t("settings.chooseFolder")}
                           icon="folder"
                           size="sm"
                           variant="default"
@@ -612,18 +617,18 @@ export function SettingsScreen(props: SettingsScreenProps) {
                         />
                         {!playbackMpvConfigDir() ? (
                           <Button
-                            label="使用 ~/.config/mpv"
+                            label={t("settings.useDefaultMpvDir")}
                             size="sm"
                             variant="outline"
                             onPress={() => {
                               playbackMpvConfigDir.set(ConfigStore.defaultMpvConfigDir());
                               persistAppConfig();
-                              toast("已选用默认 MPV 配置目录");
+                              toast(t("settings.defaultMpvDirSelected"));
                             }}
                           />
                         ) : (
                           <Button
-                            label="清除"
+                            label={t("settings.remove")}
                             size="sm"
                             variant="ghost"
                             onPress={() => {
@@ -642,24 +647,24 @@ export function SettingsScreen(props: SettingsScreenProps) {
             {section() === "servers" ? (
               <Card>
                 <CardHeader>
-                  <CardTitle title="已连接的 Emby 服务器" />
-                  <CardDescription description="管理已保存的服务器列表或切换当前会话" />
+                  <CardTitle title={t("settings.serversTitle")} />
+                  <CardDescription description={t("settings.serversDescription")} />
                 </CardHeader>
                 <CardContent>
                   <View style={{ gap: 12 }}>
                     <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
-                      当前已保存 {savedServers().length} 台服务器。
+                      {t("settings.savedServersCount", { count: savedServers().length })}
                     </Text>
                     <View style={{ flexDirection: "row", gap: 10 }}>
                       <Button
-                        label="添加或切换服务器"
+                        label={t("settings.addOrSwitchServer")}
                         variant="default"
                         size="sm"
                         onPress={props.onOpenConnect}
                       />
                       {activeServer() ? (
                         <Button
-                          label="断开当前连接"
+                          label={t("settings.disconnectCurrent")}
                           variant="outline"
                           size="sm"
                           onPress={() => {
@@ -677,7 +682,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
               <Card>
                 <CardHeader>
                   <CardTitle title={t("common.trackers")} />
-                  <CardDescription description="绑定 Bangumi、AniList 或 MyAnimeList 账号，自动同步观影进度与评分" />
+                  <CardDescription description={t("settings.trackersDescription")} />
                 </CardHeader>
                 <CardContent>
                   <View style={{ gap: 18 }}>
@@ -691,22 +696,22 @@ export function SettingsScreen(props: SettingsScreenProps) {
                     >
                       <View style={{ gap: 2, flex: 1 }}>
                         <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
-                          播放达标时自动同步进度
+                          {t("settings.autoSyncOnThreshold")}
                         </Text>
                         <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                          当前阈值：观看超过 {trackerAutoSyncThreshold()}% 时自动上报至已启用平台
+                          {t("settings.autoSyncThresholdHint", { percent: trackerAutoSyncThreshold() })}
                         </Text>
                       </View>
                       <Switch
                         checked={trackerAutoSyncEnabled()}
-                        accessibilityLabel="播放达标时自动同步进度"
+                        accessibilityLabel={t("settings.autoSyncOnThreshold")}
                         onCheckedChange={(e) => setTrackerAutoSync(e.checked)}
                       />
                     </View>
 
                     <View style={{ gap: 8 }}>
                       <Text class="text-foreground font-medium" style={{ fontSize: 12.5 }}>
-                        自动同步进度阈值
+                        {t("settings.autoSyncThreshold")}
                       </Text>
                       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
                         {DEFAULT_SYNC_THRESHOLD_OPTIONS.map((pct) => (
@@ -725,23 +730,23 @@ export function SettingsScreen(props: SettingsScreenProps) {
                       if (!bindings && !retries) return null;
                       return (
                         <View class="border-t border-border pt-4" style={{ gap: 8 }}>
-                          <Text class="text-foreground font-medium">待确认的追踪记录</Text>
+                          <Text class="text-foreground font-medium">{t("settings.pendingTrackerRecords")}</Text>
                           <Text class="text-muted-foreground">
-                            {bindings} 条绑定和 {retries} 条重试任务尚未确认归属，已暂停发送。可在作品详情重新绑定。
+                            {t("settings.pendingTrackerHint", { bindings, retries })}
                           </Text>
                           {confirmDiscard() ? (
                             <View style={{ gap: 8 }}>
-                              <Text class="text-foreground">丢弃全部待确认记录后无法恢复。当前绑定和同步队列不受影响。</Text>
+                              <Text class="text-foreground">{t("settings.discardPendingWarning")}</Text>
                               <View style={{ flexDirection: "row", gap: 8 }}>
                                 <Button label={t("common.cancel")} size="sm" variant="outline" onPress={() => confirmDiscard.set(false)} />
-                                <Button label="确认丢弃" size="sm" variant="destructive" onPress={() => {
+                                <Button label={t("settings.confirmDiscard")} size="sm" variant="destructive" onPress={() => {
                                   confirmDiscard.set(false);
                                   discardPendingTrackerData();
                                 }} />
                               </View>
                             </View>
                           ) : (
-                            <Button label="丢弃待确认记录" size="sm" variant="outline" onPress={() => confirmDiscard.set(true)} />
+                            <Button label={t("settings.discardPending")} size="sm" variant="outline" onPress={() => confirmDiscard.set(true)} />
                           )}
                         </View>
                       );
@@ -759,14 +764,17 @@ export function SettingsScreen(props: SettingsScreenProps) {
                       >
                         <View style={{ gap: 2, flex: 1 }}>
                           <Text class="text-foreground font-medium" style={{ fontSize: 13 }}>
-                            待重试同步任务（{trackerRetryQueue().length}）
+                            {t("settings.retryQueueTitle", { count: trackerRetryQueue().length })}
                           </Text>
                           <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                            最近失败：{trackerRetryQueue()[0]?.title} · {trackerRetryQueue()[0]?.lastError ?? "网络异常"}
+                            {t("settings.retryQueueLatest", {
+                              title: trackerRetryQueue()[0]?.title,
+                              error: trackerRetryQueue()[0]?.lastError ?? t("settings.networkError"),
+                            })}
                           </Text>
                         </View>
                         <Button
-                          label={retryingTrackers() ? "重试中…" : "立即重试"}
+                          label={retryingTrackers() ? t("settings.retrying") : t("settings.retryNow")}
                           size="sm"
                           variant="outline"
                           disabled={retryingTrackers()}
@@ -799,17 +807,17 @@ export function SettingsScreen(props: SettingsScreenProps) {
                                 {adapter.displayName}
                               </Text>
                               <Badge
-                                label={connected ? "已连接" : trackerExpired(id) ? "已过期，请重新授权" : "未授权"}
+                                label={connected ? t("settings.connected") : trackerExpired(id) ? t("settings.expiredReauthorize") : t("settings.unauthorized")}
                                 variant={connected ? "default" : "secondary"}
                               />
                             </View>
                             <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                               <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                                自动同步
+                                {t("settings.autoSync")}
                               </Text>
                               <Switch
                                 checked={cfg.enabled}
-                                accessibilityLabel={`启用 ${adapter.displayName} 自动同步`}
+                                accessibilityLabel={t("settings.enableAutoSyncLabel", { name: adapter.displayName })}
                                 onCheckedChange={(e) =>
                                   updateTrackerAccountConfig(id, { enabled: e.checked })
                                 }
@@ -819,19 +827,19 @@ export function SettingsScreen(props: SettingsScreenProps) {
 
                           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                             <Text class="text-muted-foreground" style={{ fontSize: 11.5 }}>
-                              平台应用回调地址（Redirect URL）请填写：{redirectUri}
+                              {t("settings.redirectUrlHint", { uri: redirectUri })}
                             </Text>
                             <Button
                               icon="copy"
                               size="icon-sm"
                               variant="ghost"
-                              accessibilityLabel={`复制 ${adapter.displayName} 回调地址`}
+                              accessibilityLabel={t("settings.copyRedirectLabel", { name: adapter.displayName })}
                               onPress={() => {
                                 void Clipboard.writeText(redirectUri).then((res) => {
                                   toast(
                                     res === "failed"
-                                      ? "复制回调地址失败"
-                                      : `已复制 ${adapter.displayName} 回调地址`,
+                                      ? t("settings.copyRedirectFailed")
+                                      : t("settings.copyRedirectDone", { name: adapter.displayName }),
                                   );
                                 });
                               }}
@@ -841,11 +849,11 @@ export function SettingsScreen(props: SettingsScreenProps) {
                           <View style={{ flexDirection: "row", gap: 10 }}>
                             <View style={{ flex: 1, gap: 4 }}>
                               <Text class="text-muted-foreground" style={{ fontSize: 11.5 }}>
-                                应用 Client ID
+                                {t("settings.clientId")}
                               </Text>
                               <Input
                                 value={cfg.clientId}
-                                placeholder={`填写 ${adapter.displayName} Client ID`}
+                                placeholder={t("settings.clientIdPlaceholder", { name: adapter.displayName })}
                                 onChange={(e) =>
                                   updateTrackerAccountConfig(id, { clientId: e.value })
                                 }
@@ -853,12 +861,12 @@ export function SettingsScreen(props: SettingsScreenProps) {
                             </View>
                             <View style={{ flex: 1, gap: 4 }}>
                               <Text class="text-muted-foreground" style={{ fontSize: 11.5 }}>
-                                {id === "mal" ? "应用 Client Secret（可选）" : "应用 Client Secret"}
+                                {id === "mal" ? t("settings.clientSecretOptional") : t("settings.clientSecret")}
                               </Text>
                               <Input
                                 value={secretVal}
                                 type="password"
-                                placeholder={`填写 ${adapter.displayName} Client Secret`}
+                                placeholder={t("settings.clientSecretPlaceholder", { name: adapter.displayName })}
                                 onChange={(e) => saveTrackerClientSecret(id, e.value)}
                               />
                             </View>
@@ -867,17 +875,17 @@ export function SettingsScreen(props: SettingsScreenProps) {
                           <View style={{ flexDirection: "row", gap: 10, alignItems: "flex-end" }}>
                             <View style={{ flex: 1, gap: 4 }}>
                               <Text class="text-muted-foreground" style={{ fontSize: 11.5 }}>
-                                或直接粘贴个人访问令牌（无需配置回调地址）
+                                {t("settings.manualTokenHint")}
                               </Text>
                               <Input
                                 value={tokenDraft}
                                 type="password"
-                                placeholder="粘贴访问令牌后点击保存"
+                                placeholder={t("settings.manualTokenPlaceholder")}
                                 onChange={(e) => setManualTokenDraft(id, e.value)}
                               />
                             </View>
                             <Button
-                              label="保存令牌"
+                              label={t("settings.saveToken")}
                               size="sm"
                               variant="outline"
                               disabled={!tokenDraft.trim()}
@@ -891,7 +899,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
 
                           <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
                             <Button
-                              label={busy ? "等待浏览器授权…" : "浏览器授权"}
+                              label={busy ? t("settings.waitingBrowserAuth") : t("settings.browserAuth")}
                               size="sm"
                               variant="default"
                               disabled={busy}
@@ -899,7 +907,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
                             />
                             {busy ? (
                               <Button
-                                label="取消等待"
+                                label={t("settings.cancelWaiting")}
                                 size="sm"
                                 variant="outline"
                                 onPress={() => cancelTrackerAuthorization()}
@@ -907,7 +915,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
                             ) : null}
                             {connected || trackerExpired(id) ? (
                               <Button
-                                label="断开连接"
+                                label={t("settings.disconnect")}
                                 size="sm"
                                 variant="ghost"
                                 onPress={() => disconnectTracker(id)}

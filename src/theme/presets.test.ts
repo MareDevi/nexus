@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { expect, test } from "nsh/test";
 import {
   BUILTIN_THEME_PRESETS,
@@ -53,7 +54,7 @@ test("parseCustomThemeJson accepts valid theme and rejects incomplete tokens", (
   expect(parsed.id).toBe("custom-gruvbox-minimal");
   expect(parsed.name).toBe("Gruvbox Minimal");
 
-  expect(() => parseCustomThemeJson("{bad json")).toThrow("JSON 格式无效");
+  expect(() => parseCustomThemeJson("{bad json")).toThrow(t("theme.invalidJson"));
   expect(() =>
     parseCustomThemeJson(
       JSON.stringify({
@@ -61,5 +62,5 @@ test("parseCustomThemeJson accepts valid theme and rejects incomplete tokens", (
         cssVars: { light: { background: "#fff" }, dark: { background: "#000" } },
       }),
     ),
-  ).toThrow("缺少必需语义色");
+  ).toThrow(t("theme.missingLightToken", { token: "foreground" }));
 });

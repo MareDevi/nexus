@@ -1,4 +1,5 @@
 import { signal } from "nsh";
+import { t } from "nsh/i18n";
 import { OAuthCallback, SecretStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
 import type { FetchLike } from "../http";
@@ -69,7 +70,7 @@ export function discardPendingTrackerData(): void {
     pending.set(previous);
     return;
   }
-  toast("已丢弃待确认记录，当前绑定和同步队列未变");
+  toast(t("tracker.discardedPending"));
 }
 
 let sourceGeneration = 0;
@@ -189,7 +190,7 @@ export function saveTrackerClientSecret(id: TrackerId, secret: string): void {
   const key = clientSecretKey(id);
   const ok = clean ? SecretStore.setSecret(key, clean) : SecretStore.deleteSecret(key);
   if (!ok || getTrackerClientSecret(id) !== clean) {
-    toast("无法保存平台应用密钥，请检查系统密钥服务");
+    toast(t("tracker.saveClientSecretFailed"));
     return;
   }
   trackerClientSecrets.set({ ...trackerClientSecrets(), [id]: clean });
@@ -239,15 +240,15 @@ export function refreshTrackerAuthFlags(): void {
 
 export function saveTrackerTokens(id: TrackerId, bundle: TrackerTokenBundle): void {
   const token = bundle.accessToken.trim();
-  if (bundle.expiresAt !== undefined && bundle.expiresAt <= Date.now()) throw new Error("授权已过期，请重新授权");
+  if (bundle.expiresAt !== undefined && bundle.expiresAt <= Date.now()) throw new Error(t("tracker.authExpired"));
   if (!token || !SecretStore.setSecret(accessTokenKey(id), token) ||
-      SecretStore.getSecret(accessTokenKey(id)) !== token) throw new Error("无法保存追踪凭证");
+      SecretStore.getSecret(accessTokenKey(id)) !== token) throw new Error(t("tracker.saveTokenFailed"));
   suspendTrackerData(id);
   const refresh = bundle.refreshToken?.trim();
   const saved = refresh ? SecretStore.setSecret(refreshTokenKey(id), refresh)
     : SecretStore.deleteSecret(refreshTokenKey(id));
-  if (!saved) toast("刷新凭证未能更新，下次可能需要重新授权");
-  if (SecretStore.usesFallback(accessTokenKey(id))) toast("系统密钥服务不可用，授权凭证已保存在本地私有文件");
+  if (!saved) toast(t("tracker.refreshSaveFailed"));
+  if (SecretStore.usesFallback(accessTokenKey(id))) toast(t("tracker.secretFallback"));
   trackerAccounts.set({ ...trackerAccounts(), [id]: { ...trackerAccounts()[id], expiresAt: bundle.expiresAt } });
   notifyPersist();
   refreshTrackerAuthFlags();
@@ -260,10 +261,10 @@ export function saveTrackerManualToken(id: TrackerId, accessToken: string): bool
   try {
     saveTrackerTokens(id, { accessToken: clean });
   } catch {
-    toast("无法保存追踪凭证");
+    toast(t("tracker.saveTokenFailed"));
     return false;
   }
-  toast(`${getTrackerAdapter(id).displayName} 令牌已保存`);
+  toast(t("tracker.saveTokenToast", { name: getTrackerAdapter(id).displayName }));
   return true;
 }
 
@@ -278,10 +279,10 @@ export function disconnectTracker(id: TrackerId): void {
   notifyPersist();
   refreshTrackerAuthFlags();
   if (!accessCleared || !refreshCleared || trackerAuthStatus()[id]) {
-    toast("未能完全清除平台凭证，请检查系统密钥服务");
+    toast(t("tracker.clearFailed"));
     return;
   }
-  toast(`已断开 ${getTrackerAdapter(id).displayName}`);
+  toast(t("tracker.disconnected", { name: getTrackerAdapter(id).displayName }));
 }
 
 export function updateTrackerAccountConfig(
@@ -320,7 +321,7 @@ export function bindTrackerRemoteId(
   if (clean) {
     const proof = bindingOwner(trackerId);
     if (currentServer && !proof) {
-      toast("请先连接媒体源并授权追踪平台");
+      toast(t("tracker.connectSourceFirst"));
       return false;
     }
     if (bindingOwners[trackerId] && bindingOwners[trackerId] !== proof) suspendTrackerData(trackerId);
@@ -382,7 +383,7 @@ export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | 
           const secret = account.clientSecret?.trim();
           if (secret && !SecretStore.getSecret(clientSecretKey(id))) {
             if (!SecretStore.setSecret(clientSecretKey(id), secret) || getTrackerClientSecret(id) !== secret) {
-              throw new Error("平台密钥迁移失败");
+              throw new Error(t("tracker.migrationFailed"));
             }
           }
           if (account.clientSecret !== undefined) migrated = true;
@@ -415,6 +416,26 @@ export function cancelTrackerAuthorization(): void {
   trackerAuthorizingId.set(null);
 }
 
+function trackerOAuthError(result: { error?: string; detail?: string }, name: string): string {
+  const detail = result.detail?.trim() ?? "";
+  switch (result.error) {
+    case "denied":
+      return t("tracker.oauthDenied", { detail });
+    case "state_mismatch":
+      return t("tracker.oauthStateMismatch");
+    case "missing_code":
+      return t("tracker.oauthMissingCode");
+    case "cancelled":
+      return t("tracker.oauthCancelled");
+    case "listen_failed":
+      return t("tracker.oauthListenFailed", { detail });
+    case "timeout":
+      return t("tracker.oauthTimeout");
+    default:
+      return detail || t("tracker.authIncomplete", { name });
+  }
+}
+
 export async function authorizeTrackerWithBrowser(
   id: TrackerId,
   fetcher: FetchLike = fetch,
@@ -425,11 +446,11 @@ export async function authorizeTrackerWithBrowser(
   const config: TrackerAccountConfig = { ...baseConfig, clientSecret: secret };
 
   if (!config.clientId.trim()) {
-    toast(`请先填写 ${adapter.displayName} 的 Client ID`);
+    toast(t("tracker.missingClientId", { name: adapter.displayName }));
     return false;
   }
   if ((id === "anilist" || id === "bangumi") && !secret) {
-    toast(`${adapter.displayName} 浏览器授权需要同时填写 Client Secret`);
+    toast(t("tracker.missingClientSecret", { name: adapter.displayName }));
     return false;
   }
 
@@ -443,22 +464,29 @@ export async function authorizeTrackerWithBrowser(
     const port = config.redirectPort || adapter.defaultRedirectPort;
 
     if (!OAuthCallback.listen(port, state)) {
-      toast(`无法监听本地回调端口 ${port}，请检查端口是否被占用`);
+      toast(t("tracker.listenFailed", { port }));
       return false;
     }
     callbackState = state;
     const opened = OAuthCallback.openBrowser(auth.url);
     if (!opened) {
-      toast("无法拉起系统浏览器，请检查桌面环境配置");
+      toast(t("tracker.browserFailed"));
       return false;
     }
 
-    const rawResult = await OAuthCallback.awaitCallback(state, 120);
+    const rawResult = await OAuthCallback.awaitCallback(state, 120, JSON.stringify({
+      successTitle: t("tracker.oauthPageSuccessTitle"),
+      successHeading: t("tracker.oauthPageSuccessHeading"),
+      successBody: t("tracker.oauthPageSuccessBody"),
+      errorTitle: t("tracker.oauthPageErrorTitle"),
+      errorHeading: t("tracker.oauthPageErrorHeading"),
+      errorBody: t("tracker.oauthPageErrorBody"),
+    }));
     if (gen !== authGeneration) return false;
 
-    const parsed = JSON.parse(rawResult) as { ok?: boolean; code?: string; error?: string };
+    const parsed = JSON.parse(rawResult) as { ok?: boolean; code?: string; error?: string; detail?: string };
     if (!parsed.ok || !parsed.code) {
-      toast(parsed.error || `${adapter.displayName} 授权未完成`);
+      toast(trackerOAuthError(parsed, adapter.displayName));
       return false;
     }
 
@@ -471,11 +499,11 @@ export async function authorizeTrackerWithBrowser(
     );
     if (gen !== authGeneration) return false;
     saveTrackerTokens(id, tokens);
-    toast(`${adapter.displayName} 授权成功`);
+    toast(t("tracker.authSuccess", { name: adapter.displayName }));
     return true;
   } catch (err) {
     if (gen === authGeneration) {
-      toast(err instanceof Error ? err.message : `${adapter.displayName} 授权失败`);
+      toast(err instanceof Error ? err.message : t("tracker.authFailed", { name: adapter.displayName }));
     }
     return false;
   } finally {
@@ -590,11 +618,11 @@ async function updateDetailTrackerStatus(
         updatedAt: saved.updatedAt ?? optimistic.updatedAt,
       },
     });
-    toast(`${adapter.displayName} 已更新`);
+    toast(t("tracker.updated", { name: adapter.displayName }));
   } catch (err) {
     if (!current()) return;
     detailTrackerEntries.set({ ...detailTrackerEntries(), [trackerId]: prev });
-    toast(err instanceof Error ? err.message : `${adapter.displayName} 更新失败，已还原`);
+    toast(err instanceof Error ? err.message : t("tracker.updateFailed", { name: adapter.displayName }));
   } finally {
     if (detailTrackerEntries()[trackerId] === optimistic || current()) {
       detailTrackerSaving.set({ ...detailTrackerSaving(), [trackerId]: false });
@@ -687,7 +715,7 @@ export async function syncPlaybackProgressToTrackers(
             trackerId: id, embyItemId: key, remoteId,
             title: item.SeriesName ?? item.Name,
             update,
-            lastError: err instanceof Error ? err.message : "网络异常",
+            lastError: err instanceof Error ? err.message : t("tracker.networkError"),
           });
           queuedForRetry.push(id);
         }
@@ -700,10 +728,10 @@ export async function syncPlaybackProgressToTrackers(
   if (!options?.silent) {
     if (succeeded.length > 0 && queuedForRetry.length === 0) {
       const names = succeeded.map((id) => getTrackerAdapter(id).displayName).join(" / ");
-      toast(`已同步进度至 ${names}`);
+      toast(t("tracker.syncedProgress", { names }));
     } else if (queuedForRetry.length > 0) {
       const names = queuedForRetry.map((id) => getTrackerAdapter(id).displayName).join(" / ");
-      toast(`${names} 同步失败，已加入本地重试队列`);
+      toast(t("tracker.syncFailedQueued", { names }));
     }
   }
 
@@ -732,7 +760,7 @@ export async function flushTrackerRetryQueue(
         if (!trackerRetryQueue().includes(job)) return;
         trackerRetryQueue.set(trackerRetryQueue().map(j => j.id !== job.id ? j : {
           ...job, attempts: job.attempts + 1,
-          lastError: err instanceof Error ? err.message : "重试失败",
+          lastError: err instanceof Error ? err.message : t("tracker.retryFailed"),
         }));
       }
       notifyPersist();

@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { CacheStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
 import type { EmbyServerConfig } from "./types";
@@ -12,5 +13,5 @@ export function snapshotKey(server: EmbyServerConfig, ...parts: string[]): strin
 
 export function invalidateSnapshots(server: EmbyServerConfig, allUsers = false): void {
   const prefix = allUsers ? `v2-emby-${encodePart(server.id)}-` : snapshotKey(server) + "-";
-  if (!CacheStore.removeSnapshots(prefix)) toast("部分离线缓存清理失败，请检查缓存目录权限");
+  if (!CacheStore.removeSnapshots(prefix)) toast(t("emby.clearSnapshotFailed"));
 }

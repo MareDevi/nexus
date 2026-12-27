@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { expect, test } from "nsh/test";
 import {
   authenticateByName,
@@ -37,7 +38,7 @@ test("composeServerUrl combines protocol, host, subpath, and optional port clean
   expect(composeServerUrl("https://", "emby.example.net/sub", "8920")).toBe(
     "https://emby.example.net:8920/sub",
   );
-  expect(() => composeServerUrl("http://", "192.168.1.8", "abc")).toThrow("端口格式无效");
+  expect(() => composeServerUrl("http://", "192.168.1.8", "abc")).toThrow(t("emby.invalidPort"));
 });
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -52,7 +53,7 @@ test("normalizeServerUrl trims whitespace, strips trailing slash, and defaults h
   expect(normalizeServerUrl("  https://emby.example.net/media/// ")).toBe(
     "https://emby.example.net/media",
   );
-  expect(() => normalizeServerUrl("   ")).toThrow("请输入 Emby 服务器地址");
+  expect(() => normalizeServerUrl("   ")).toThrow(t("emby.addressRequired"));
 });
 
 test("buildEmbyAuthHeader includes dynamic device name and optional token", () => {
@@ -123,7 +124,7 @@ test("pingEmbyServer and authenticateByName handle success and 401 errors", asyn
   } catch (e) {
     errMsg = e instanceof Error ? e.message : String(e);
   }
-  expect(errMsg).toContain("用户名或密码不正确");
+  expect(errMsg).toContain(t("emby.badCredentials"));
 
   const auth = await authenticateByName(
     "192.168.1.8:8096",

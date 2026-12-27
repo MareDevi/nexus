@@ -286,14 +286,17 @@ fn format_zenity_initial_dir(initial_dir: &str) -> Option<String> {
 }
 
 fn pick_directory_sync(title: &str, initial_dir: &str) -> String {
-    let clean_title = if title.trim().is_empty() { "选择目录" } else { title.trim() };
+    let clean_title = title.trim();
     let prefer_kde = std::env::var("XDG_CURRENT_DESKTOP")
         .map(|v| v.to_ascii_lowercase().contains("kde"))
         .unwrap_or(false);
 
     let try_kdialog = || -> Option<String> {
         let mut cmd = Command::new("kdialog");
-        cmd.arg("--title").arg(clean_title).arg("--getexistingdirectory");
+        if !clean_title.is_empty() {
+            cmd.arg("--title").arg(clean_title);
+        }
+        cmd.arg("--getexistingdirectory");
         if let Some(dir) = format_zenity_initial_dir(initial_dir) {
             cmd.arg(dir);
         }
@@ -306,7 +309,10 @@ fn pick_directory_sync(title: &str, initial_dir: &str) -> String {
 
     let try_zenity = || -> Option<String> {
         let mut cmd = Command::new("zenity");
-        cmd.args(["--file-selection", "--directory", "--title", clean_title]);
+        cmd.args(["--file-selection", "--directory"]);
+        if !clean_title.is_empty() {
+            cmd.arg("--title").arg(clean_title);
+        }
         if let Some(dir) = format_zenity_initial_dir(initial_dir) {
             cmd.arg(format!("--filename={dir}"));
         }
@@ -597,10 +603,11 @@ impl OAuthCallback {
     }
 
     /// Poll the reserved port without keeping it alive after cancellation.
-    pub async fn await_callback(expected_state: String, timeout_secs: u32) -> String {
+    pub async fn await_callback(expected_state: String, timeout_secs: u32, messages: String) -> String {
         let timeout = Duration::from_secs(u64::from(timeout_secs.clamp(5, 300)));
+        let page = CallbackMessages::from_json(&messages);
         run_on_thread(move || {
-            let result = wait_for_redirect(&expected_state, timeout, || {
+            let result = wait_for_redirect(&expected_state, timeout, &page, || {
                 let slot = OAUTH_LISTENER.lock().ok()?;
                 let (state, listener) = slot.as_ref()?;
                 (state == &expected_state).then(|| listener.accept())
@@ -671,8 +678,86 @@ fn json_escape(input: &str) -> String {
     out
 }
 
-fn oauth_error_json(msg: &str) -> String {
-    format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(msg))
+#[derive(Debug, PartialEq)]
+struct OAuthFailure {
+    code: &'static str,
+    detail: String,
+}
+
+impl OAuthFailure {
+    fn new(code: &'static str, detail: impl Into<String>) -> Self {
+        Self { code, detail: detail.into() }
+    }
+}
+
+#[derive(Default)]
+struct CallbackMessages {
+    success_title: String,
+    success_heading: String,
+    success_body: String,
+    error_title: String,
+    error_heading: String,
+    error_body: String,
+}
+
+impl CallbackMessages {
+    fn from_json(raw: &str) -> Self {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+            return Self::default();
+        };
+        let text = |key: &str| {
+            value.get(key).and_then(|v| v.as_str()).unwrap_or("").to_owned()
+        };
+        Self {
+            success_title: text("successTitle"),
+            success_heading: text("successHeading"),
+            success_body: text("successBody"),
+            error_title: text("errorTitle"),
+            error_heading: text("errorHeading"),
+            error_body: text("errorBody"),
+        }
+    }
+}
+
+fn oauth_error_json(code: &str, detail: &str) -> String {
+    if detail.is_empty() {
+        format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(code))
+    } else {
+        format!(
+            r#"{{"ok":false,"error":"{}","detail":"{}"}}"#,
+            json_escape(code),
+            json_escape(detail)
+        )
+    }
+}
+
+fn html_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn callback_page(title: &str, heading: &str, body: &str) -> String {
+    let title = html_escape(title);
+    let heading = html_escape(heading);
+    let body = html_escape(body);
+    if body.is_empty() {
+        format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head><body><h2>{heading}</h2></body></html>"
+        )
+    } else {
+        format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head><body style=\"font-family:system-ui,sans-serif;background:#09090b;color:#f4f4f5;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h2>{heading}</h2><p style=\"color:#a1a1aa\">{body}</p></div></body></html>"
+        )
+    }
 }
 
 fn percent_decode(input: &str) -> String {
@@ -712,7 +797,7 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn parse_oauth_query_from_request(request: &str, expected_state: &str) -> Result<(String, String), String> {
+fn parse_oauth_query_from_request(request: &str, expected_state: &str) -> Result<(String, String), OAuthFailure> {
     let first_line = request.lines().next().unwrap_or("");
     let target = first_line.split_whitespace().nth(1).unwrap_or("");
     let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
@@ -736,16 +821,16 @@ fn parse_oauth_query_from_request(request: &str, expected_state: &str) -> Result
 
     if let Some(err) = error {
         let detail = error_desc.unwrap_or(err);
-        return Err(format!("授权被拒绝：{detail}"));
+        return Err(OAuthFailure::new("denied", detail));
     }
 
     if !expected_state.is_empty() && state != expected_state {
-        return Err("授权状态校验失败，请重试".to_owned());
+        return Err(OAuthFailure::new("state_mismatch", ""));
     }
 
     match code.filter(|c| !c.trim().is_empty()) {
         Some(c) => Ok((c, state)),
-        None => Err("回调缺少授权码".to_owned()),
+        None => Err(OAuthFailure::new("missing_code", "")),
     }
 }
 
@@ -756,18 +841,19 @@ fn accept_oauth_on_listener(
     timeout: Duration,
 ) -> String {
     let _ = listener.set_nonblocking(true);
-    wait_for_redirect(expected_state, timeout, || Some(listener.accept()))
+    wait_for_redirect(expected_state, timeout, &CallbackMessages::default(), || Some(listener.accept()))
 }
 
 fn wait_for_redirect(
     expected_state: &str,
     timeout: Duration,
+    page: &CallbackMessages,
     accept: impl Fn() -> Option<std::io::Result<(std::net::TcpStream, std::net::SocketAddr)>>,
 ) -> String {
     let deadline = Instant::now() + timeout;
 
     while Instant::now() < deadline {
-        let Some(incoming) = accept() else { return oauth_error_json("授权已取消") };
+        let Some(incoming) = accept() else { return oauth_error_json("cancelled", "") };
         match incoming {
             Ok((mut stream, _addr)) => {
                 let _ = stream.set_nonblocking(false);
@@ -780,15 +866,11 @@ fn wait_for_redirect(
                 let (status_line, body) = match &parsed {
                     Ok(_) => (
                         "HTTP/1.1 200 OK",
-                        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Nexus 授权成功</title></head><body style=\"font-family:system-ui,sans-serif;background:#09090b;color:#f4f4f5;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h2>授权已完成</h2><p style=\"color:#a1a1aa\">你可以关闭此标签页并返回 Nexus。</p></div></body></html>",
+                        callback_page(&page.success_title, &page.success_heading, &page.success_body),
                     ),
-                    Err(msg) => (
+                    Err(_) => (
                         "HTTP/1.1 400 Bad Request",
-                        if msg.is_empty() {
-                            "<!doctype html><html><head><meta charset=\"utf-8\"><title>Nexus 授权失败</title></head><body><h2>授权失败</h2></body></html>"
-                        } else {
-                            "<!doctype html><html><head><meta charset=\"utf-8\"><title>Nexus 授权失败</title></head><body style=\"font-family:system-ui,sans-serif;background:#09090b;color:#f4f4f5;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\"><div style=\"text-align:center\"><h2>授权未完成</h2><p style=\"color:#a1a1aa\">请返回 Nexus 重试。</p></div></body></html>"
-                        },
+                        callback_page(&page.error_title, &page.error_heading, &page.error_body),
                     ),
                 };
 
@@ -805,17 +887,17 @@ fn wait_for_redirect(
                         json_escape(&code),
                         json_escape(&state)
                     ),
-                    Err(msg) => oauth_error_json(&msg),
+                    Err(failure) => oauth_error_json(failure.code, &failure.detail),
                 };
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(40));
             }
-            Err(err) => return oauth_error_json(&format!("监听回调失败: {err}")),
+            Err(err) => return oauth_error_json("listen_failed", &err.to_string()),
         }
     }
 
-    oauth_error_json("等待浏览器授权超时，请重试")
+    oauth_error_json("timeout", "")
 }
 
 #[cfg(test)]
@@ -899,7 +981,9 @@ mod tests {
             "GET /callback?error=access_denied&error_description=user+cancelled HTTP/1.1\r\n\r\n",
             "st-9",
         );
-        assert!(denied.unwrap_err().contains("user cancelled"));
+        let denied = denied.unwrap_err();
+        assert_eq!(denied.code, "denied");
+        assert!(denied.detail.contains("user cancelled"));
     }
 
     #[test]

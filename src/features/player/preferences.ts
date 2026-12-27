@@ -2,11 +2,14 @@ import { signal } from "nsh";
 
 export type HwdecMode = "auto-safe" | "vaapi" | "nvdec" | "no";
 
-export const HWDEC_OPTIONS: Array<{ value: HwdecMode; label: string }> = [
-  { value: "auto-safe", label: "自动（推荐）" },
-  { value: "vaapi", label: "VA-API" },
-  { value: "nvdec", label: "NVDEC" },
-  { value: "no", label: "关闭（软解）" },
+export const HWDEC_OPTIONS: Array<{
+  value: HwdecMode;
+  labelKey: "player.hwdecAuto" | "player.hwdecVaapi" | "player.hwdecNvdec" | "player.hwdecNo";
+}> = [
+  { value: "auto-safe", labelKey: "player.hwdecAuto" },
+  { value: "vaapi", labelKey: "player.hwdecVaapi" },
+  { value: "nvdec", labelKey: "player.hwdecNvdec" },
+  { value: "no", labelKey: "player.hwdecNo" },
 ];
 
 export interface PlaybackPreferences {

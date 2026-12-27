@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import type { FetchLike } from "../http";
 import type { WorkMetadata } from "../../sources/catalog";
 import { createPkceVerifier } from "./pkce";
@@ -128,7 +129,7 @@ export const malTracker: MediaTracker = {
       body: form.toString(),
     });
     if (!res.ok) {
-      throw new Error(`MyAnimeList 授权换取令牌失败（HTTP ${res.status}）`);
+      throw new Error(t("tracker.errorMalExchange", { status: res.status }));
     }
     const data = (await res.json()) as {
       access_token?: string;
@@ -136,7 +137,7 @@ export const malTracker: MediaTracker = {
       expires_in?: number;
     };
     if (!data.access_token) {
-      throw new Error("MyAnimeList 未返回访问令牌");
+      throw new Error(t("tracker.errorMalNoToken"));
     }
     return {
       accessToken: data.access_token,
@@ -205,7 +206,7 @@ export const malTracker: MediaTracker = {
       headers: malHeaders(token),
     });
     if (!res.ok) {
-      throw new Error(`MyAnimeList 搜索失败（HTTP ${res.status}）`);
+      throw new Error(t("tracker.errorMalSearch", { status: res.status }));
     }
     const payload = (await res.json()) as { data?: Array<{ node: MalAnimeNode }> };
     return (payload.data ?? []).map(({ node }) => {
@@ -230,7 +231,7 @@ export const malTracker: MediaTracker = {
       { method: "GET", headers: malHeaders(token) },
     );
     if (!res.ok) {
-      throw new Error(`读取 MyAnimeList 状态失败（HTTP ${res.status}）`);
+      throw new Error(t("tracker.errorMalStatus", { status: res.status }));
     }
     const node = (await res.json()) as MalAnimeNode;
     const st = node.my_list_status;
@@ -273,7 +274,7 @@ export const malTracker: MediaTracker = {
       },
     );
     if (!res.ok) {
-      throw new Error(`同步 MyAnimeList 进度失败（HTTP ${res.status}）`);
+      throw new Error(t("tracker.errorMalPush", { status: res.status }));
     }
     const saved = (await res.json()) as {
       status?: string;

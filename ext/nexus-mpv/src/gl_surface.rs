@@ -410,7 +410,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         record(Event::new("mpv.error", sid));
         inner.borrow().ctx.emit(
             "error",
-            json!({ "message": format!("OpenGL 上下文初始化失败: {err}") }),
+            json!({ "code": "glContextFailed", "detail": format!("{err}") }),
         );
         return;
     }
@@ -434,7 +434,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     let handle = unsafe { mpv_ffi::mpv_create() };
     if handle.is_null() {
         record(Event::new("mpv.error", pending_load.as_ref().map_or(0, |req| req.diagnostic_id)));
-        ctx.emit("error", json!({ "message": "无法创建播放器实例" }));
+        ctx.emit("error", json!({ "code": "createPlayerFailed" }));
         return;
     }
 
@@ -487,7 +487,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         let msg = mpv_ffi::error_message(init_rc);
         unsafe { mpv_ffi::mpv_terminate_destroy(handle) };
         record(Event::new("mpv.error", pending_load.as_ref().map_or(0, |req| req.diagnostic_id)));
-        ctx.emit("error", json!({ "message": format!("播放器初始化失败: {msg}") }));
+        ctx.emit("error", json!({ "code": "initFailed", "detail": msg }));
         return;
     }
 
@@ -534,7 +534,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         record(Event::new("mpv.error", pending_load.as_ref().map_or(0, |req| req.diagnostic_id)));
         ctx.emit(
             "error",
-            json!({ "message": format!("OpenGL 视频渲染上下文创建失败: {msg}") }),
+            json!({ "code": "renderContextFailed", "detail": msg }),
         );
         return;
     }
@@ -652,7 +652,7 @@ pub(crate) fn apply_load_request_raw(
     if let Err(err) = unsafe { mpv_ffi::run_command(handle, &["loadfile", &req.url, "replace"]) } {
         record(Event::new("mpv.error", req.diagnostic_id));
         drop(sessions_guard);
-        ctx.emit("error", json!({ "message": err }));
+        ctx.emit("error", json!({ "code": "loadFailed", "detail": err }));
     } else if let Some(id) = unsafe { mpv_ffi::get_property_str(handle, "playlist/0/id") }
         .and_then(|id| id.parse::<i64>().ok())
     {
@@ -850,7 +850,7 @@ pub(crate) fn run_mpv_event_loop(
                     if end.error < 0 {
                         ctx.emit(
                             "error",
-                            json!({ "message": format!("播放中断: {}", mpv_ffi::error_message(end.error)) }),
+                            json!({ "code": "playbackInterrupted", "detail": mpv_ffi::error_message(end.error) }),
                         );
                     }
                 }

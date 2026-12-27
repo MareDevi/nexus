@@ -1,4 +1,5 @@
 import { nextSession, record } from "../../lib/diagnostics";
+import { t } from "nsh/i18n";
 import { signal } from "nsh";
 import {
   fetchSeriesEpisodes,
@@ -349,7 +350,7 @@ export async function startPlaybackSession(
   const session = currentSession();
   if (!session) {
     record("playback.failed", sid);
-    playerError.set("未连接到 Emby 服务器，无法开始播放");
+    playerError.set(t("player.startingError"));
     return null;
   }
 
@@ -452,7 +453,7 @@ export async function startPlaybackSession(
     return plan;
   } catch (err) {
     record("playback.failed", sid);
-    playerError.set(err instanceof Error ? err.message : "准备播放会话失败");
+    playerError.set(err instanceof Error ? err.message : t("player.prepareFailed"));
     return null;
   } finally {
     if (generation === playbackGeneration) playerLoading.set(false);

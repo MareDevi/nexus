@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import type { FetchLike } from "../http";
 import type { WorkMetadata } from "../../sources/catalog";
 import {
@@ -84,14 +85,14 @@ async function anilistQuery<T>(
     body: JSON.stringify({ query, variables }),
   });
   if (!res.ok) {
-    throw new Error(`AniList 请求失败（HTTP ${res.status}）`);
+    throw new Error(t("tracker.errorRequest", { status: res.status }));
   }
   const payload = (await res.json()) as { data?: T; errors?: Array<{ message?: string }> };
   if (payload.errors && payload.errors.length > 0) {
-    throw new Error(payload.errors[0]?.message || "AniList GraphQL 返回错误");
+    throw new Error(payload.errors[0]?.message || t("tracker.errorGraphql"));
   }
   if (!payload.data) {
-    throw new Error("AniList 返回空响应");
+    throw new Error(t("tracker.errorEmpty"));
   }
   return payload.data;
 }
@@ -148,7 +149,7 @@ export const anilistTracker: MediaTracker = {
       }),
     });
     if (!res.ok) {
-      throw new Error(`AniList 授权换取令牌失败（HTTP ${res.status}）`);
+      throw new Error(t("tracker.errorExchange", { status: res.status }));
     }
     const data = (await res.json()) as {
       access_token?: string;
@@ -156,7 +157,7 @@ export const anilistTracker: MediaTracker = {
       expires_in?: number;
     };
     if (!data.access_token) {
-      throw new Error("AniList 未返回访问令牌");
+      throw new Error(t("tracker.errorNoToken"));
     }
     return {
       accessToken: data.access_token,

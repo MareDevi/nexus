@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import type { FetchLike } from "../http";
 import type {
   DiscoveredEmbyServer,
@@ -61,11 +62,11 @@ export function composeServerUrl(
 ): string {
   const hostTrimmed = rawHost.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
   if (!hostTrimmed) {
-    throw new Error("请输入 Emby 服务器地址");
+    throw new Error(t("emby.addressRequired"));
   }
   const portTrimmed = rawPort.trim().replace(/^:/, "");
   if (portTrimmed && !/^\d{1,5}$/.test(portTrimmed)) {
-    throw new Error("端口格式无效");
+    throw new Error(t("emby.invalidPort"));
   }
 
   const slashIdx = hostTrimmed.indexOf("/");
@@ -87,12 +88,12 @@ export function composeServerUrl(
 export function normalizeServerUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) {
-    throw new Error("请输入 Emby 服务器地址");
+    throw new Error(t("emby.addressRequired"));
   }
   const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
   const parsed = URL.parse(withScheme);
   if (!parsed || !parsed.hostname) {
-    throw new Error("服务器地址格式无效");
+    throw new Error(t("emby.invalidAddress"));
   }
   const cleanPath = parsed.pathname.replace(/\/+$/, "");
   return `${parsed.protocol}//${parsed.host}${cleanPath}`;
@@ -157,11 +158,11 @@ export async function pingEmbyServer(
     headers: { Accept: "application/json" },
   });
   if (!res.ok) {
-    throw new Error(`无法连接服务器（HTTP ${res.status}）`);
+    throw new Error(t("emby.connectFailed", { status: res.status }));
   }
   const info = (await res.json()) as EmbyPublicSystemInfo;
   if (!info || typeof info.Id !== "string" || !info.Id) {
-    throw new Error("目标地址不是有效的 Emby 服务器");
+    throw new Error(t("emby.notEmbyServer"));
   }
   return {
     info,
@@ -180,7 +181,7 @@ export async function authenticateByName(
   const baseUrl = normalizeServerUrl(rawUrl);
   const cleanUser = username.trim();
   if (!cleanUser) {
-    throw new Error("请输入用户名");
+    throw new Error(t("emby.usernameRequired"));
   }
 
   const res = await fetcher(`${baseUrl}/emby/Users/AuthenticateByName`, {
@@ -197,15 +198,14 @@ export async function authenticateByName(
   });
 
   if (res.status === 401 || res.status === 403) {
-    throw new Error("用户名或密码不正确");
+    throw new Error(t("emby.badCredentials"));
   }
   if (!res.ok) {
-    throw new Error(`登录失败（HTTP ${res.status}）`);
+    throw new Error(t("emby.loginFailed", { status: res.status }));
   }
-
   const data = (await res.json()) as EmbyAuthResponse;
   if (!data?.AccessToken || !data?.User?.Id) {
-    throw new Error("服务器返回了无效的登录凭证");
+    throw new Error(t("emby.invalidAuth"));
   }
   return data;
 }
@@ -228,10 +228,10 @@ export async function fetchUserViews(
     },
   });
   if (res.status === 401) {
-    throw new Error("登录状态已过期，请重新连接服务器");
+    throw new Error(t("emby.sessionExpired"));
   }
   if (!res.ok) {
-    throw new Error(`获取媒体库列表失败（HTTP ${res.status}）`);
+    throw new Error(t("emby.viewsFailed", { status: res.status }));
   }
   const payload = (await res.json()) as { Items?: EmbyLibraryView[] };
   return Array.isArray(payload?.Items) ? payload.Items : [];

@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import type { EventCode, Measurements } from "../diagnostics";
 import { buildEmbyAuthHeader, normalizeServerUrl, type FetchLike } from "./client";
 import type {
@@ -86,7 +87,7 @@ export function extractSkipSegmentsFromChapters(
         kind: isIntro ? "intro" : "outro",
         startSeconds: ch.startSeconds,
         endSeconds,
-        label: isIntro ? "跳过片头" : "跳过片尾",
+        label: isIntro ? t("player.skipIntro") : t("player.skipOutro"),
       });
     }
   }
@@ -137,7 +138,7 @@ export async function fetchIntroSkipperSegments(
         kind: "intro",
         startSeconds: introStart,
         endSeconds: introEnd,
-        label: "跳过片头",
+        label: t("player.skipIntro"),
       });
     }
 
@@ -152,7 +153,7 @@ export async function fetchIntroSkipperSegments(
         kind: "outro",
         startSeconds: outroStart,
         endSeconds: outroEnd,
-        label: "跳过片尾",
+        label: t("player.skipOutro"),
       });
     }
     return segments;
@@ -330,7 +331,7 @@ export async function fetchPlaybackInfo(
     },
   );
   if (!res.ok) {
-    throw new PlaybackHttpError(`获取播放信息失败（HTTP ${res.status}）`, res.status);
+    throw new PlaybackHttpError(t("emby.playbackInfoFailed", { status: res.status }), res.status);
   }
   return (await res.json()) as EmbyPlaybackInfoResponse;
 }
@@ -378,7 +379,7 @@ export function resolvePlaybackPlan(
       audioTracks.push({
         embyIndex: stream.Index,
         mpvId: audioSeq,
-        label: formatTrackLabel(stream, "音轨"),
+        label: formatTrackLabel(stream, t("player.audioTrackFallbackPrefix")),
         language: stream.Language,
         codec: stream.Codec,
         isDefault: Boolean(stream.IsDefault),
@@ -396,7 +397,7 @@ export function resolvePlaybackPlan(
       subtitleTracks.push({
         embyIndex: stream.Index,
         mpvId,
-        label: formatTrackLabel(stream, "字幕"),
+        label: formatTrackLabel(stream, t("player.subtitleTrackFallbackPrefix")),
         language: stream.Language,
         codec: stream.Codec,
         isExternal,
@@ -447,7 +448,7 @@ export function resolvePlaybackPlan(
   const chapters: ResolvedChapter[] = (item.Chapters ?? [])
     .map((ch: EmbyChapterInfo, idx: number) => ({
       index: idx,
-      name: ch.Name?.trim() || `章节 ${String(idx + 1).padStart(2, "0")}`,
+      name: ch.Name?.trim() || t("player.chapterFallback", { number: String(idx + 1).padStart(2, "0") }),
       startSeconds: ticksToSeconds(ch.StartPositionTicks),
     }))
     .sort((a, b) => a.startSeconds - b.startSeconds);
@@ -505,7 +506,7 @@ export async function reportPlaybackStart(
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    throw new PlaybackHttpError(`上报播放开始失败（HTTP ${res.status}）`, res.status);
+    throw new PlaybackHttpError(t("emby.playbackStartFailed", { status: res.status }), res.status);
   }
 }
 
@@ -521,7 +522,7 @@ export async function reportPlaybackProgress(
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    throw new PlaybackHttpError(`上报播放进度失败（HTTP ${res.status}）`, res.status);
+    throw new PlaybackHttpError(t("emby.playbackProgressFailed", { status: res.status }), res.status);
   }
 }
 
@@ -537,7 +538,7 @@ export async function reportPlaybackStopped(
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    throw new PlaybackHttpError(`上报播放结束失败（HTTP ${res.status}）`, res.status);
+    throw new PlaybackHttpError(t("emby.playbackStopFailed", { status: res.status }), res.status);
   }
 }
 

@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import type { FetchLike } from "../http";
 import type { WorkMetadata } from "../../sources/catalog";
 import {
@@ -116,7 +117,7 @@ export const bangumiTracker: MediaTracker = {
       }),
     });
     if (!res.ok) {
-      throw new Error(`Bangumi 授权换取令牌失败（HTTP ${res.status}）`);
+      throw new Error(t("tracker.errorBgmExchange", { status: res.status }));
     }
     const data = (await res.json()) as {
       access_token?: string;
@@ -124,7 +125,7 @@ export const bangumiTracker: MediaTracker = {
       expires_in?: number;
     };
     if (!data.access_token) {
-      throw new Error("Bangumi 未返回访问令牌");
+      throw new Error(t("tracker.errorBgmNoToken"));
     }
     return {
       accessToken: data.access_token,
@@ -192,7 +193,7 @@ export const bangumiTracker: MediaTracker = {
       }),
     });
     if (!res.ok) {
-      throw new Error(`Bangumi 搜索失败（HTTP ${res.status}）`);
+      throw new Error(t("tracker.errorBgmSearch", { status: res.status }));
     }
     const payload = (await res.json()) as { data?: BangumiSubject[] };
     return (payload.data ?? []).map((subj) => {
@@ -229,7 +230,7 @@ export const bangumiTracker: MediaTracker = {
       };
     }
     if (!res.ok) {
-      throw new Error(`读取 Bangumi 收藏状态失败（HTTP ${res.status}）`);
+      throw new Error(t("tracker.errorBgmStatus", { status: res.status }));
     }
     const data = (await res.json()) as {
       type?: number;
@@ -274,7 +275,7 @@ export const bangumiTracker: MediaTracker = {
       },
     );
     if (!res.ok) {
-      throw new Error(`同步 Bangumi 进度失败（HTTP ${res.status}）`);
+      throw new Error(t("tracker.errorBgmPush", { status: res.status }));
     }
     return {
       trackerId: "bangumi",

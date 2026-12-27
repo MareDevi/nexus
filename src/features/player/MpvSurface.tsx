@@ -58,7 +58,8 @@ export interface MpvDebugEvent {
 }
 
 export interface MpvErrorEvent {
-  message: string;
+  code: string;
+  detail?: string;
 }
 
 export interface MpvSurfaceProps {

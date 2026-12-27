@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import type { Theme } from "nsh";
 
 export type AppearanceMode = "system" | "dark" | "light";
@@ -5,7 +6,7 @@ export type RadiusPresetPx = 0 | 4 | 8 | 12 | 16;
 
 export interface RadiusPreset {
   readonly px: RadiusPresetPx;
-  readonly label: string;
+  readonly labelKey: "theme.radius0" | "theme.radius4" | "theme.radius8" | "theme.radius12" | "theme.radius16";
 }
 
 export interface RadiusScale {
@@ -29,11 +30,11 @@ export interface ThemePreset {
 }
 
 export const RADIUS_PRESETS: readonly RadiusPreset[] = [
-  { px: 0, label: "直角 0" },
-  { px: 4, label: "克制 4" },
-  { px: 8, label: "标准 8" },
-  { px: 12, label: "柔和 12" },
-  { px: 16, label: "大圆角 16" },
+  { px: 0, labelKey: "theme.radius0" },
+  { px: 4, labelKey: "theme.radius4" },
+  { px: 8, labelKey: "theme.radius8" },
+  { px: 12, labelKey: "theme.radius12" },
+  { px: 16, labelKey: "theme.radius16" },
 ];
 
 export const DEFAULT_RADIUS_PX: RadiusPresetPx = 8;
@@ -79,8 +80,8 @@ export const REQUIRED_SEMANTIC_TOKENS = [
 export const BUILTIN_THEME_PRESETS: readonly ThemePreset[] = [
   {
     id: "nexus-neutral",
-    name: "默认中性",
-    description: "纯中性石墨深色 / 纸白浅色",
+    name: "Neutral",
+    description: "Pure neutral graphite dark / paper-white light",
     swatches: ["#09090b", "#151517", "#f4f4f5"],
     cssVars: {
       light: {
@@ -130,7 +131,7 @@ export const BUILTIN_THEME_PRESETS: readonly ThemePreset[] = [
   {
     id: "catppuccin",
     name: "Catppuccin",
-    description: "Latte 浅色 / Mocha 深色",
+    description: "Latte light / Mocha dark",
     swatches: ["#1e1e2e", "#313244", "#89b4fa"],
     cssVars: {
       light: {
@@ -180,7 +181,7 @@ export const BUILTIN_THEME_PRESETS: readonly ThemePreset[] = [
   {
     id: "catppuccin-macchiato",
     name: "Catppuccin Macchiato",
-    description: "Latte 浅色 / Macchiato 柔暗",
+    description: "Latte light / Macchiato soft dark",
     swatches: ["#24273a", "#363a4f", "#8aadf4"],
     cssVars: {
       light: {
@@ -230,7 +231,7 @@ export const BUILTIN_THEME_PRESETS: readonly ThemePreset[] = [
   {
     id: "nord",
     name: "Nord",
-    description: "极地暗 / 雪暴亮",
+    description: "Polar night dark / Snow storm light",
     swatches: ["#2e3440", "#3b4252", "#88c0d0"],
     cssVars: {
       light: {
@@ -287,6 +288,30 @@ export function findThemePreset(
   return all.find((p) => p.id === id) ?? BUILTIN_THEME_PRESETS[0];
 }
 
+const PRESET_NAME_KEYS = {
+  "nexus-neutral": "theme.presetNeutral",
+  "catppuccin": "theme.presetCatppuccin",
+  "catppuccin-macchiato": "theme.presetMacchiato",
+  "nord": "theme.presetNord",
+} as const;
+
+const PRESET_DESCRIPTION_KEYS = {
+  "nexus-neutral": "theme.presetNeutralDesc",
+  "catppuccin": "theme.presetCatppuccinDesc",
+  "catppuccin-macchiato": "theme.presetMacchiatoDesc",
+  "nord": "theme.presetNordDesc",
+} as const;
+
+export function themePresetName(preset: ThemePreset): string {
+  const key = PRESET_NAME_KEYS[preset.id as keyof typeof PRESET_NAME_KEYS];
+  return key ? t(key) : preset.name;
+}
+
+export function themePresetDescription(preset: ThemePreset): string {
+  const key = PRESET_DESCRIPTION_KEYS[preset.id as keyof typeof PRESET_DESCRIPTION_KEYS];
+  return key ? t(key) : preset.description;
+}
+
 export function buildNshTheme(preset: ThemePreset, radiusPx: number): Theme {
   const scale = computeRadiusScale(radiusPx);
   return {
@@ -311,17 +336,17 @@ export function parseCustomThemeJson(raw: string): ThemePreset {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new Error("自定义主题 JSON 格式无效");
+    throw new Error(t("theme.invalidJson"));
   }
 
   if (!parsed || typeof parsed !== "object") {
-    throw new Error("自定义主题必须是 JSON 对象");
+    throw new Error(t("theme.notObject"));
   }
 
   const obj = parsed as Record<string, unknown>;
   const name = typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : null;
   if (!name) {
-    throw new Error("自定义主题缺少有效的 name 字段");
+    throw new Error(t("theme.missingName"));
   }
 
   const id =
@@ -331,13 +356,13 @@ export function parseCustomThemeJson(raw: string): ThemePreset {
 
   const cssVars = obj.cssVars as Record<string, unknown> | undefined;
   if (!cssVars || typeof cssVars !== "object") {
-    throw new Error("自定义主题缺少 cssVars 对象");
+    throw new Error(t("theme.missingCssVars"));
   }
 
   const light = cssVars.light as Record<string, unknown> | undefined;
   const dark = cssVars.dark as Record<string, unknown> | undefined;
   if (!light || typeof light !== "object" || !dark || typeof dark !== "object") {
-    throw new Error("自定义主题必须同时包含 cssVars.light 与 cssVars.dark");
+    throw new Error(t("theme.missingThemes"));
   }
 
   const cleanLight: Record<string, string> = {};
@@ -352,10 +377,10 @@ export function parseCustomThemeJson(raw: string): ThemePreset {
 
   for (const token of REQUIRED_SEMANTIC_TOKENS) {
     if (!cleanLight[token]) {
-      throw new Error(`自定义主题 light 缺少必需语义色: ${token}`);
+      throw new Error(t("theme.missingLightToken", { token }));
     }
     if (!cleanDark[token]) {
-      throw new Error(`自定义主题 dark 缺少必需语义色: ${token}`);
+      throw new Error(t("theme.missingDarkToken", { token }));
     }
   }
 
@@ -365,7 +390,7 @@ export function parseCustomThemeJson(raw: string): ThemePreset {
     description:
       typeof obj.description === "string" && obj.description.trim()
         ? obj.description.trim()
-        : "导入的自定义主题",
+        : t("theme.customDescription"),
     swatches: [cleanDark.background, cleanDark.card, cleanDark.primary],
     cssVars: {
       light: cleanLight,
