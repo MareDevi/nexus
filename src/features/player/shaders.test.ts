@@ -91,7 +91,27 @@ test("validateShaderShortcut rejects player keys, global app keys, and duplicate
     ok: false,
     reason: "reserved-player",
   });
+  expect(validateShaderShortcut("k", "anime-hq", all)).toEqual({
+    ok: false,
+    reason: "reserved-player",
+  });
+  expect(validateShaderShortcut("K", "anime-hq", all)).toEqual({
+    ok: false,
+    reason: "reserved-player",
+  });
   expect(validateShaderShortcut("SPACE", "anime-hq", all)).toEqual({
+    ok: false,
+    reason: "reserved-player",
+  });
+  expect(validateShaderShortcut("Shift+SPACE", "anime-hq", all)).toEqual({
+    ok: false,
+    reason: "reserved-player",
+  });
+  expect(validateShaderShortcut("Shift+LEFT", "anime-hq", all)).toEqual({
+    ok: false,
+    reason: "reserved-player",
+  });
+  expect(validateShaderShortcut("Shift+F", "anime-hq", all)).toEqual({
     ok: false,
     reason: "reserved-player",
   });

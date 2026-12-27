@@ -321,6 +321,7 @@ export function findPresetByShortcut(
 const RESERVED_PLAYER_KEYS = new Set([
   "space",
   " ",
+  "k",
   "left",
   "right",
   "up",
@@ -358,7 +359,10 @@ export function validateShaderShortcut(
   if (RESERVED_APP_SHORTCUTS.has(normalized)) {
     return { ok: false, reason: "reserved-app" };
   }
-  if (RESERVED_PLAYER_KEYS.has(normalized)) {
+  const withoutShift = normalized.startsWith("shift+")
+    ? normalized.slice("shift+".length)
+    : normalized;
+  if (RESERVED_PLAYER_KEYS.has(normalized) || RESERVED_PLAYER_KEYS.has(withoutShift)) {
     return { ok: false, reason: "reserved-player" };
   }
   const conflict = allPresets.find(

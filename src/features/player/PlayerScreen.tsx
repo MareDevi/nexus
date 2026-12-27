@@ -20,9 +20,11 @@ import {
   Separator,
   Slider,
   Spinner,
+  toast,
 } from "nsh-shadcn";
 import { MpvSurface, type MpvErrorEvent } from "./MpvSurface";
 import {
+  isExternalMpvConfigActive,
   playbackAutoSkipIntro,
   playbackHwdec,
   playbackMpvConfigDir,
@@ -124,7 +126,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
   }
 
   const isFullscreen = signal<boolean>(false);
-  const isExternalMpv = computed(() => Boolean(playbackMpvConfigDir().trim()));
+  const isExternalMpv = computed(() => isExternalMpvConfigActive(playbackMpvConfigDir()));
   const allShaderPresets = computed(() => resolveAllShaderPresets(playbackShaders()));
   const activeShaderPreset = computed(() => resolveActiveShaderPreset(playbackShaders()));
 
@@ -454,6 +456,11 @@ export function PlayerScreen(props: PlayerScreenProps) {
         onTracks={(ev) => applyMpvTracks(ev.tracks)}
         onStats={(ev) => playerStats.set(ev)}
         onError={(ev) => playerError.set(playerErrorMessage(ev))}
+        onDebug={(ev) => {
+          if ((ev.kind === "setShaders" || ev.kind === "initShaders") && ev.ok === false) {
+            toast(t("shaders.applyFailed"));
+          }
+        }}
       />
 
       {/* Clickable center stage for play/pause toggle */}

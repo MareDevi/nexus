@@ -23,6 +23,7 @@ import {
   resolvePlayableItem,
 } from "./src/features/media/store";
 import { PlayerScreen } from "./src/features/player/PlayerScreen";
+import { shaderShortcutRecording } from "./src/features/player/preferences";
 import { startPlaybackSession, stopPlaybackSession } from "./src/features/player/store";
 import { AddServerDialog } from "./src/features/servers/AddServerDialog";
 import { ConnectScreen } from "./src/features/servers/ConnectScreen";
@@ -86,19 +87,19 @@ function App() {
 
   effect(() => {
     const unbindSearchCmd = keymap.bind("cmd+k", () => {
-      if (screen() === "player" || screen() === "connect") return;
+      if (shaderShortcutRecording() || screen() === "player" || screen() === "connect") return;
       openSearchScreen();
     }, { when: "always", overFocused: true });
     const unbindSearchCtrl = keymap.bind("ctrl+k", () => {
-      if (screen() === "player" || screen() === "connect") return;
+      if (shaderShortcutRecording() || screen() === "player" || screen() === "connect") return;
       openSearchScreen();
     }, { when: "always", overFocused: true });
     const unbindSettingsCmd = keymap.bind("cmd+,", () => {
-      if (screen() === "player") return;
+      if (shaderShortcutRecording() || screen() === "player") return;
       settingsOpen.set(!settingsOpen());
     }, { when: "always", overFocused: true });
     const unbindSettingsCtrl = keymap.bind("ctrl+,", () => {
-      if (screen() === "player") return;
+      if (shaderShortcutRecording() || screen() === "player") return;
       settingsOpen.set(!settingsOpen());
     }, { when: "always", overFocused: true });
     const unbindEsc = keymap.bind("escape", () => {

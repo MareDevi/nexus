@@ -324,15 +324,37 @@ impl NativeComponent for MpvGlSurface {
                 if guard.external_config_active {
                     return;
                 }
-                guard.initial_shaders = shaders.clone();
-                if let Some(live) = guard.live.as_ref()
-                    && let Some(dir) = mpv_ffi::resolve_builtin_shaders_dir()
-                {
-                    let res = unsafe { mpv_ffi::apply_builtin_shaders(live.handle.0, &dir, &shaders) };
-                    match res {
-                        Ok(glsl) => guard.ctx.emit("debug", json!({ "kind": "setShaders", "ok": true, "glslShaders": glsl })),
-                        Err(err) => guard.ctx.emit("debug", json!({ "kind": "setShaders", "ok": false, "error": err })),
+                if let Some(live) = guard.live.as_ref() {
+                    match mpv_ffi::resolve_builtin_shaders_dir() {
+                        Some(dir) => {
+                            let res = unsafe {
+                                mpv_ffi::apply_builtin_shaders(live.handle.0, &dir, &shaders)
+                            };
+                            match res {
+                                Ok(glsl) => {
+                                    guard.initial_shaders = shaders;
+                                    guard.ctx.emit(
+                                        "debug",
+                                        json!({ "kind": "setShaders", "ok": true, "glslShaders": glsl }),
+                                    );
+                                }
+                                Err(err) => {
+                                    guard.ctx.emit(
+                                        "debug",
+                                        json!({ "kind": "setShaders", "ok": false, "error": err }),
+                                    );
+                                }
+                            }
+                        }
+                        None => {
+                            guard.ctx.emit(
+                                "debug",
+                                json!({ "kind": "setShaders", "ok": false, "error": "builtin shaders directory unavailable" }),
+                            );
+                        }
                     }
+                } else {
+                    guard.initial_shaders = shaders;
                 }
             }
             "stop" => {
@@ -359,18 +381,6 @@ pub(crate) fn parse_shader_list(value: Option<&JsonValue>) -> Vec<String> {
             .filter_map(|v| v.as_str().map(|s| s.trim().to_owned()))
             .filter(|s| !s.is_empty())
             .collect(),
-        Some(JsonValue::String(s)) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                Vec::new()
-            } else {
-                trimmed
-                    .split(':')
-                    .map(|part| part.trim().to_owned())
-                    .filter(|part| !part.is_empty())
-                    .collect()
-            }
-        }
         _ => Vec::new(),
     }
 }
@@ -428,27 +438,20 @@ pub(crate) fn parse_load_request(args: &JsonValue) -> Option<LoadRequest> {
     })
 }
 
-pub(crate) fn fallback_mpv_config_dir_from_nexus_config() -> String {
-    let base = std::env::var("XDG_CONFIG_HOME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_owned());
-            std::path::PathBuf::from(home).join(".config")
-        });
-    let path = base.join("nexus").join("config.json");
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return String::new();
-    };
-    let Ok(val) = serde_json::from_str::<JsonValue>(&raw) else {
-        return String::new();
-    };
-    val.get("playback")
-        .and_then(|p| p.get("mpvConfigDir"))
-        .and_then(JsonValue::as_str)
-        .map(|s| s.trim().to_owned())
-        .unwrap_or_default()
+#[cfg(test)]
+mod shader_list_tests {
+    use super::parse_shader_list;
+    use serde_json::json;
+
+    #[test]
+    fn parse_shader_list_accepts_only_json_arrays_and_rejects_colon_strings() {
+        assert_eq!(
+            parse_shader_list(Some(&json!(["CfL_Prediction.glsl", "SSimDownscaler.glsl"]))),
+            vec!["CfL_Prediction.glsl", "SSimDownscaler.glsl"]
+        );
+        assert!(parse_shader_list(Some(&json!("CfL_Prediction.glsl:SSimDownscaler.glsl"))).is_empty());
+        assert!(parse_shader_list(None).is_empty());
+    }
 }
 
 fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
@@ -487,12 +490,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         return;
     }
 
-    let effective_mpv_config_dir = if mpv_config_dir.trim().is_empty() {
-        fallback_mpv_config_dir_from_nexus_config()
-    } else {
-        mpv_config_dir.clone()
-    };
-    let custom_conf = mpv_ffi::resolve_mpv_conf_in_dir(&effective_mpv_config_dir);
+    let custom_conf = mpv_ffi::resolve_mpv_conf_in_dir(&mpv_config_dir);
     let custom_conf = custom_conf.filter(|paths| paths.dir.is_dir());
     let is_external = custom_conf.is_some();
     inner.borrow_mut().external_config_active = is_external;
@@ -552,11 +550,23 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
             "osd-level",
             if has_input_conf { "1" } else { "0" },
         );
-        if !is_external
-            && !initial_shaders.is_empty()
-            && let Some(dir) = mpv_ffi::resolve_builtin_shaders_dir()
-        {
-            let _ = mpv_ffi::apply_builtin_shaders(handle, &dir, &initial_shaders);
+        if !is_external && !initial_shaders.is_empty() {
+            match mpv_ffi::resolve_builtin_shaders_dir() {
+                Some(dir) => {
+                    if let Err(err) = mpv_ffi::apply_builtin_shaders(handle, &dir, &initial_shaders) {
+                        ctx.emit(
+                            "debug",
+                            json!({ "kind": "initShaders", "ok": false, "error": err }),
+                        );
+                    }
+                }
+                None => {
+                    ctx.emit(
+                        "debug",
+                        json!({ "kind": "initShaders", "ok": false, "error": "builtin shaders directory unavailable" }),
+                    );
+                }
+            }
         }
     }
 

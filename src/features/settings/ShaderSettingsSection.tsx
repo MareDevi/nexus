@@ -1,8 +1,13 @@
 import { t } from "nsh/i18n";
-import { computed, Scroll, signal, Text, View, type KeyEvent } from "nsh";
+import { computed, effect, Scroll, signal, Text, View, type KeyEvent } from "nsh";
 import { Badge, Button, Input, Separator, toast } from "nsh-shadcn";
 import { persistAppConfig } from "../../lib/config";
-import { playbackMpvConfigDir, playbackShaders } from "../player/preferences";
+import {
+  isExternalMpvConfigActive,
+  playbackMpvConfigDir,
+  playbackShaders,
+  shaderShortcutRecording,
+} from "../player/preferences";
 import { formatMpvKeyName } from "../player/store";
 import {
   BUILTIN_SHADERS,
@@ -62,15 +67,24 @@ function tierLabel(tier: ShaderTier): string {
 }
 
 export function ShaderSettingsSection() {
-  const isExternal = computed(() => Boolean(playbackMpvConfigDir().trim()));
+  const isExternal = computed(() => isExternalMpvConfigActive(playbackMpvConfigDir()));
   const allPresets = computed(() => resolveAllShaderPresets(playbackShaders()));
   const builtinPresets = computed(() => allPresets().filter((p) => p.builtin));
   const customPresets = computed(() => playbackShaders().customPresets);
 
   const recordingPresetId = signal<string | null>(null);
   const editingCustomId = signal<string | null>(null);
+  const nameDraft = signal<string>("");
   const roleFilter = signal<RoleFilter>("all");
   const shaderSearch = signal<string>("");
+
+  effect(() => {
+    const active = Boolean(recordingPresetId()) && !isExternal();
+    shaderShortcutRecording.set(active);
+    return () => {
+      shaderShortcutRecording.set(false);
+    };
+  });
 
   const filteredCatalog = computed(() => {
     const role = roleFilter();
@@ -159,6 +173,7 @@ export function ShaderSettingsSection() {
       customPresets: [...prev.customPresets, cloned],
     }));
     editingCustomId.set(cloned.id);
+    nameDraft.set(cloned.name);
   }
 
   function handleCreateCustomPreset() {
@@ -179,6 +194,50 @@ export function ShaderSettingsSection() {
       customPresets: [...prev.customPresets, created],
     }));
     editingCustomId.set(created.id);
+    nameDraft.set(created.name);
+  }
+
+  function commitCustomName(id: string) {
+    const trimmed = nameDraft().trim();
+    if (!trimmed) {
+      const existing = customPresets().find((c) => c.id === id);
+      if (existing) nameDraft.set(existing.name);
+      return;
+    }
+    const existing = customPresets().find((c) => c.id === id);
+    if (existing && existing.name === trimmed) return;
+    updateCustomPreset(id, (item) => ({ ...item, name: trimmed }));
+  }
+
+  function renderInlineRecorder(presetId: string) {
+    if (recordingPresetId() !== presetId || isExternal()) return null;
+    return (
+      <View
+        focusable
+        captureKeys="all"
+        onKeyDown={handleRecordKeyDown}
+        onBlur={() => {
+          if (recordingPresetId() === presetId) {
+            recordingPresetId.set(null);
+          }
+        }}
+        ref={(node) => {
+          const focusable = node as { focus?: () => void } | null;
+          if (focusable?.focus) {
+            setTimeout(() => focusable.focus?.(), 0);
+          }
+        }}
+        class="rounded-md border border-primary bg-muted/60 px-2.5 py-2 flex-row items-center justify-between gap-2"
+      >
+        <Text class="text-foreground text-xs font-medium">{t("shaders.pressKeyPrompt")}</Text>
+        <Button
+          label={t("common.cancel")}
+          size="sm"
+          variant="ghost"
+          onPress={() => recordingPresetId.set(null)}
+        />
+      </View>
+    );
   }
 
   function handleDeleteCustomPreset(id: string) {
@@ -242,29 +301,6 @@ export function ShaderSettingsSection() {
         </View>
       ) : null}
 
-      {recordingPresetId() && !isExternal() ? (
-        <View
-          focusable
-          captureKeys="all"
-          onKeyDown={handleRecordKeyDown}
-          ref={(node) => {
-            const focusable = node as { focus?: () => void } | null;
-            if (focusable?.focus) {
-              setTimeout(() => focusable.focus?.(), 0);
-            }
-          }}
-          class="rounded-lg border border-primary bg-muted/60 p-3 flex-row items-center justify-between gap-2"
-        >
-          <Text class="text-foreground text-xs font-medium">{t("shaders.pressKeyPrompt")}</Text>
-          <Button
-            label={t("common.cancel")}
-            size="sm"
-            variant="ghost"
-            onPress={() => recordingPresetId.set(null)}
-          />
-        </View>
-      ) : null}
-
       <View class={isExternal() ? "gap-4 opacity-50" : "gap-4"}>
         {/* Built-in 8 Presets */}
         <View class="gap-2">
@@ -298,7 +334,7 @@ export function ShaderSettingsSection() {
                     <View class="flex-row items-center gap-1.5 flex-wrap">
                       {!isActive ? (
                         <Button
-                          label={t("shaders.activeBadge")}
+                          label={t("shaders.activate")}
                           size="sm"
                           variant="outline"
                           disabled={isExternal()}
@@ -333,6 +369,7 @@ export function ShaderSettingsSection() {
                       ) : null}
                     </View>
                   </View>
+                  {renderInlineRecorder(preset.id)}
                 </View>
               );
             })}
@@ -391,7 +428,7 @@ export function ShaderSettingsSection() {
                   <View class="flex-row items-center gap-1.5 flex-wrap">
                     {!isActive ? (
                       <Button
-                        label={t("shaders.activeBadge")}
+                        label={t("shaders.activate")}
                         size="sm"
                         variant="outline"
                         disabled={isExternal()}
@@ -419,7 +456,15 @@ export function ShaderSettingsSection() {
                       size="sm"
                       variant={isEditing ? "secondary" : "outline"}
                       disabled={isExternal()}
-                      onPress={() => editingCustomId.set(isEditing ? null : custom.id)}
+                      onPress={() => {
+                        if (isEditing) {
+                          commitCustomName(custom.id);
+                          editingCustomId.set(null);
+                        } else {
+                          nameDraft.set(custom.name);
+                          editingCustomId.set(custom.id);
+                        }
+                      }}
                     />
                     <Button
                       label={t("shaders.deletePreset")}
@@ -432,18 +477,15 @@ export function ShaderSettingsSection() {
                   </View>
                 </View>
 
+                {renderInlineRecorder(custom.id)}
+
                 {isEditing && !isExternal() ? (
                   <View class="gap-3 pt-2 border-t border-border">
                     <Input
-                      value={custom.name}
+                      value={nameDraft()}
                       placeholder={t("shaders.customNamePlaceholder")}
-                      onChange={(e) => {
-                        const nextName = e.value;
-                        updateCustomPreset(custom.id, (item) => ({
-                          ...item,
-                          name: nextName.trim() ? nextName : item.name,
-                        }));
-                      }}
+                      onChange={(e) => nameDraft.set(e.value)}
+                      onBlur={() => commitCustomName(custom.id)}
                     />
 
                     {/* Ordered Pipeline */}

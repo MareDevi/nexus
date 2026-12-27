@@ -24,8 +24,8 @@ use nsh_platform_linux::{ComponentContext, NativeComponent};
 use serde_json::{Value as JsonValue, json};
 
 use crate::gl_surface::{
-    HandlePtr, LoadRequest, PostLoadSelection, apply_load_request_raw,
-    fallback_mpv_config_dir_from_nexus_config, parse_load_request, run_mpv_event_loop,
+    HandlePtr, LoadRequest, PostLoadSelection, apply_load_request_raw, parse_load_request,
+    run_mpv_event_loop,
 };
 use crate::hdr_plane::HdrPlane;
 use crate::mpv_ffi::{
@@ -553,15 +553,37 @@ impl NativeComponent for MpvWaylandSurface {
                 if guard.external_config_active {
                     return;
                 }
-                guard.initial_shaders = shaders.clone();
-                if let Some(live) = guard.live.as_ref()
-                    && let Some(dir) = mpv_ffi::resolve_builtin_shaders_dir()
-                {
-                    let res = unsafe { mpv_ffi::apply_builtin_shaders(live.handle.0, &dir, &shaders) };
-                    match res {
-                        Ok(glsl) => guard.ctx.emit("debug", json!({ "kind": "setShaders", "ok": true, "glslShaders": glsl })),
-                        Err(err) => guard.ctx.emit("debug", json!({ "kind": "setShaders", "ok": false, "error": err })),
+                if let Some(live) = guard.live.as_ref() {
+                    match mpv_ffi::resolve_builtin_shaders_dir() {
+                        Some(dir) => {
+                            let res = unsafe {
+                                mpv_ffi::apply_builtin_shaders(live.handle.0, &dir, &shaders)
+                            };
+                            match res {
+                                Ok(glsl) => {
+                                    guard.initial_shaders = shaders;
+                                    guard.ctx.emit(
+                                        "debug",
+                                        json!({ "kind": "setShaders", "ok": true, "glslShaders": glsl }),
+                                    );
+                                }
+                                Err(err) => {
+                                    guard.ctx.emit(
+                                        "debug",
+                                        json!({ "kind": "setShaders", "ok": false, "error": err }),
+                                    );
+                                }
+                            }
+                        }
+                        None => {
+                            guard.ctx.emit(
+                                "debug",
+                                json!({ "kind": "setShaders", "ok": false, "error": "builtin shaders directory unavailable" }),
+                            );
+                        }
                     }
+                } else {
+                    guard.initial_shaders = shaders;
                 }
             }
             "stop" => {
@@ -626,12 +648,7 @@ fn init_wayland_mpv_on_realize(
         return;
     }
 
-    let effective_mpv_config_dir = if mpv_config_dir.trim().is_empty() {
-        fallback_mpv_config_dir_from_nexus_config()
-    } else {
-        mpv_config_dir
-    };
-    let custom_conf = mpv_ffi::resolve_mpv_conf_in_dir(&effective_mpv_config_dir);
+    let custom_conf = mpv_ffi::resolve_mpv_conf_in_dir(&mpv_config_dir);
     let custom_conf = custom_conf.filter(|paths| paths.dir.is_dir());
     let is_external = custom_conf.is_some();
     inner.borrow_mut().external_config_active = is_external;
@@ -701,11 +718,23 @@ fn init_wayland_mpv_on_realize(
             "osd-level",
             if has_input_conf { "1" } else { "0" },
         );
-        if !is_external
-            && !initial_shaders.is_empty()
-            && let Some(dir) = mpv_ffi::resolve_builtin_shaders_dir()
-        {
-            let _ = mpv_ffi::apply_builtin_shaders(handle, &dir, &initial_shaders);
+        if !is_external && !initial_shaders.is_empty() {
+            match mpv_ffi::resolve_builtin_shaders_dir() {
+                Some(dir) => {
+                    if let Err(err) = mpv_ffi::apply_builtin_shaders(handle, &dir, &initial_shaders) {
+                        ctx.emit(
+                            "debug",
+                            json!({ "kind": "initShaders", "ok": false, "error": err }),
+                        );
+                    }
+                }
+                None => {
+                    ctx.emit(
+                        "debug",
+                        json!({ "kind": "initShaders", "ok": false, "error": "builtin shaders directory unavailable" }),
+                    );
+                }
+            }
         }
         mpv_ffi::request_log_messages(handle, "warn");
         mpv_ffi::observe_property(handle, 1, "time-pos", MPV_FORMAT_DOUBLE);

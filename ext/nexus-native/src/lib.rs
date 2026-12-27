@@ -249,6 +249,12 @@ impl ConfigStore {
         resolve_default_mpv_dir().to_string_lossy().into_owned()
     }
 
+    /// Returns whether the given filesystem path exists and is a directory.
+    pub fn is_directory(path: String) -> bool {
+        let trimmed = path.trim();
+        !trimmed.is_empty() && Path::new(trimmed).is_dir()
+    }
+
     /// Opens the Linux native directory chooser dialog and returns the selected path, or `""` on cancel.
     pub async fn pick_directory(title: String, initial_dir: String) -> String {
         run_on_thread(move || pick_directory_sync(&title, &initial_dir)).await

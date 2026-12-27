@@ -14,6 +14,32 @@ pub const MPV_FORMAT_STRING: c_int = 1;
 pub const MPV_FORMAT_FLAG: c_int = 3;
 pub const MPV_FORMAT_INT64: c_int = 4;
 pub const MPV_FORMAT_DOUBLE: c_int = 5;
+pub const MPV_FORMAT_NODE: c_int = 6;
+pub const MPV_FORMAT_NODE_ARRAY: c_int = 7;
+
+#[repr(C)]
+pub union mpv_node_u {
+    pub string: *mut c_char,
+    pub flag: c_int,
+    pub int64: i64,
+    pub double_: c_double,
+    pub list: *mut mpv_node_list,
+}
+
+#[repr(C)]
+pub struct mpv_node {
+    pub u: mpv_node_u,
+    pub format: c_int,
+}
+
+#[repr(C)]
+pub struct mpv_node_list {
+    pub num: c_int,
+    pub values: *mut mpv_node,
+    pub keys: *mut *mut c_char,
+}
+
+include!(concat!(env!("OUT_DIR"), "/builtin_shaders_embedded.rs"));
 
 pub const MPV_EVENT_NONE: c_int = 0;
 pub const MPV_EVENT_SHUTDOWN: c_int = 1;
@@ -110,6 +136,12 @@ unsafe extern "C" {
         ctx: *mut mpv_handle,
         name: *const c_char,
         data: *const c_char,
+    ) -> c_int;
+    pub fn mpv_set_property(
+        ctx: *mut mpv_handle,
+        name: *const c_char,
+        format: c_int,
+        data: *mut c_void,
     ) -> c_int;
     pub fn mpv_load_config_file(ctx: *mut mpv_handle, filename: *const c_char) -> c_int;
     pub fn mpv_get_property_string(ctx: *mut mpv_handle, name: *const c_char) -> *mut c_char;
@@ -291,6 +323,13 @@ pub unsafe fn apply_builtin_quality_baseline(handle: *mut mpv_handle) {
     }
 }
 
+/// Returns whether `name` is in the compile-time allowlist of bundled built-in shaders.
+pub fn is_known_builtin_shader(name: &str) -> bool {
+    EMBEDDED_BUILTIN_SHADERS
+        .binary_search_by_key(&name, |(n, _)| *n)
+        .is_ok()
+}
+
 /// Validates that a shader filename is a plain leaf `.glsl` or `.hook` name
 /// with no path traversal or separator characters.
 pub fn is_valid_builtin_shader_name(name: &str) -> bool {
@@ -313,7 +352,40 @@ pub fn is_valid_builtin_shader_name(name: &str) -> bool {
     true
 }
 
-/// Resolves the bundled `assets/shaders` directory across dev, packaged, and test environments.
+/// Materializes all embedded built-in shaders into `target_dir` if missing or size-mismatched.
+pub fn materialize_embedded_shaders_to(target_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    std::fs::create_dir_all(target_dir)
+        .map_err(|e| format!("failed to create shaders dir {}: {e}", target_dir.display()))?;
+    for &(name, bytes) in EMBEDDED_BUILTIN_SHADERS {
+        let dest = target_dir.join(name);
+        let needs_write = match std::fs::metadata(&dest) {
+            Ok(meta) => !meta.is_file() || meta.len() != bytes.len() as u64,
+            Err(_) => true,
+        };
+        if needs_write {
+            let tmp = target_dir.join(format!(".{name}.{}.tmp", std::process::id()));
+            std::fs::write(&tmp, bytes)
+                .map_err(|e| format!("failed to write shader {name}: {e}"))?;
+            std::fs::rename(&tmp, &dest)
+                .map_err(|e| format!("failed to commit shader {name}: {e}"))?;
+        }
+    }
+    Ok(target_dir.to_path_buf())
+}
+
+fn default_materialized_shaders_dir() -> std::path::PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+        && !xdg.trim().is_empty()
+    {
+        return std::path::PathBuf::from(xdg.trim()).join("nexus/shaders/builtin");
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_owned());
+    std::path::PathBuf::from(home).join(".local/share/nexus/shaders/builtin")
+}
+
+/// Resolves the bundled shaders directory across dev, packaged, and test environments.
+/// Prefers `NEXUS_SHADERS_DIR` or exe-relative packaged assets, otherwise materializes
+/// the embedded shaders into `$XDG_DATA_HOME/nexus/shaders/builtin`.
 pub fn resolve_builtin_shaders_dir() -> Option<std::path::PathBuf> {
     if let Ok(env_dir) = std::env::var("NEXUS_SHADERS_DIR") {
         let trimmed = env_dir.trim();
@@ -328,50 +400,45 @@ pub fn resolve_builtin_shaders_dir() -> Option<std::path::PathBuf> {
         && let Some(exe_dir) = exe.parent()
     {
         for candidate in [
+            exe_dir.join("nsh/assets/assets/shaders"),
             exe_dir.join("assets/shaders"),
             exe_dir.join("../assets/shaders"),
             exe_dir.join("../share/nexus/shaders"),
-            exe_dir.join("../../assets/shaders"),
         ] {
             if candidate.is_dir() {
                 return Some(candidate);
             }
         }
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        let candidate = cwd.join("assets/shaders");
-        if candidate.is_dir() {
-            return Some(candidate);
-        }
-    }
-    let manifest_fallback = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/shaders");
-    if manifest_fallback.is_dir() {
-        return Some(manifest_fallback);
-    }
-    None
+    materialize_embedded_shaders_to(&default_materialized_shaders_dir()).ok()
 }
 
 /// Validates and resolves an ordered list of built-in shader filenames inside `shaders_dir`.
+/// Enforces allowlist membership and canonicalized directory containment to prevent symlink escapes.
 pub fn resolve_builtin_shader_paths(
     shaders_dir: &std::path::Path,
     filenames: &[String],
 ) -> Result<Vec<std::path::PathBuf>, String> {
+    let canonical_dir = std::fs::canonicalize(shaders_dir)
+        .map_err(|e| format!("invalid shaders dir {}: {e}", shaders_dir.display()))?;
     let mut resolved = Vec::with_capacity(filenames.len());
     for name in filenames {
-        if !is_valid_builtin_shader_name(name) {
-            return Err(format!("invalid shader filename: {name}"));
+        if !is_valid_builtin_shader_name(name) || !is_known_builtin_shader(name) {
+            return Err(format!("invalid or unknown builtin shader: {name}"));
         }
         let path = shaders_dir.join(name);
-        if !path.is_file() {
-            return Err(format!("builtin shader not found: {}", path.display()));
+        let canonical = std::fs::canonicalize(&path)
+            .map_err(|_| format!("builtin shader not found: {}", path.display()))?;
+        if !canonical.starts_with(&canonical_dir) || !canonical.is_file() {
+            return Err(format!("shader escapes builtin dir: {name}"));
         }
-        resolved.push(path);
+        resolved.push(canonical);
     }
     Ok(resolved)
 }
 
-/// Clears and applies an ordered list of built-in shaders on a live `mpv_handle`.
-/// Uses `change-list glsl-shaders clr` + `append` so paths containing `:` remain safe.
+/// Atomically replaces `glsl-shaders` on a live `mpv_handle` using `MPV_FORMAT_NODE_ARRAY`.
+/// Atomic and immune to `:` characters inside filesystem paths.
 #[cfg(target_os = "linux")]
 pub unsafe fn apply_builtin_shaders(
     handle: *mut mpv_handle,
@@ -379,17 +446,53 @@ pub unsafe fn apply_builtin_shaders(
     filenames: &[String],
 ) -> Result<String, String> {
     let paths = resolve_builtin_shader_paths(shaders_dir, filenames)?;
-    unsafe {
-        run_command(handle, &["no-osd", "change-list", "glsl-shaders", "clr", ""])?;
-        for path in &paths {
-            let path_str = path.to_string_lossy();
-            run_command(
-                handle,
-                &["no-osd", "change-list", "glsl-shaders", "append", path_str.as_ref()],
-            )?;
-        }
-        Ok(get_property_str(handle, "glsl-shaders").unwrap_or_default())
+    let c_prop = CString::new("glsl-shaders").unwrap();
+    let mut c_strings = Vec::with_capacity(paths.len());
+    for path in &paths {
+        let s = path.to_string_lossy();
+        c_strings.push(
+            CString::new(s.as_ref()).map_err(|_| format!("invalid shader path: {s}"))?,
+        );
     }
+    let mut nodes: Vec<mpv_node> = c_strings
+        .iter()
+        .map(|cs| mpv_node {
+            u: mpv_node_u {
+                string: cs.as_ptr() as *mut c_char,
+            },
+            format: MPV_FORMAT_STRING,
+        })
+        .collect();
+    let mut list = mpv_node_list {
+        num: nodes.len() as c_int,
+        values: if nodes.is_empty() {
+            ptr::null_mut()
+        } else {
+            nodes.as_mut_ptr()
+        },
+        keys: ptr::null_mut(),
+    };
+    let mut root = mpv_node {
+        u: mpv_node_u {
+            list: &mut list as *mut mpv_node_list,
+        },
+        format: MPV_FORMAT_NODE_ARRAY,
+    };
+    let rc = unsafe {
+        mpv_set_property(
+            handle,
+            c_prop.as_ptr(),
+            MPV_FORMAT_NODE,
+            (&mut root as *mut mpv_node).cast(),
+        )
+    };
+    if rc < 0 {
+        return Err(format!(
+            "mpv property `glsl-shaders` failed: {}",
+            error_message(rc)
+        ));
+    }
+    Ok(unsafe { get_property_str(handle, "glsl-shaders") }.unwrap_or_default())
 }
 
 /// Safe helper for `mpv_set_property_string`.
@@ -676,7 +779,10 @@ mod tests {
 
     #[test]
     fn resolves_builtin_shaders_dir_and_bundled_files() {
-        let dir = resolve_builtin_shaders_dir().expect("assets/shaders should resolve");
+        assert_eq!(EMBEDDED_BUILTIN_SHADERS.len(), 49);
+        let temp_dir = std::env::temp_dir().join(format!("nexus-shaders-mat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let dir = materialize_embedded_shaders_to(&temp_dir).expect("materialize should succeed");
         let files = vec![
             "CfL_Prediction.glsl".to_owned(),
             "SSimDownscaler.glsl".to_owned(),
@@ -686,8 +792,24 @@ mod tests {
         assert_eq!(paths.len(), 3);
         assert!(paths.iter().all(|p| p.is_file()));
 
-        let err = resolve_builtin_shader_paths(&dir, &["../etc/passwd.glsl".to_owned()]);
-        assert!(err.is_err());
+        // Reject traversal and unknown allowlist names
+        assert!(resolve_builtin_shader_paths(&dir, &["../etc/passwd.glsl".to_owned()]).is_err());
+        assert!(resolve_builtin_shader_paths(&dir, &["unknown_custom.glsl".to_owned()]).is_err());
+
+        // Reject symlink escape even with an allowlisted filename
+        #[cfg(unix)]
+        {
+            let outside = std::env::temp_dir().join(format!("nexus-outside-{}.glsl", std::process::id()));
+            std::fs::write(&outside, b"// outside").unwrap();
+            let symlink_target = dir.join("CfL_Prediction.glsl");
+            let _ = std::fs::remove_file(&symlink_target);
+            std::os::unix::fs::symlink(&outside, &symlink_target).unwrap();
+            let escape_res = resolve_builtin_shader_paths(&dir, &["CfL_Prediction.glsl".to_owned()]);
+            assert!(escape_res.is_err(), "symlink escape must be rejected");
+            let _ = std::fs::remove_file(&outside);
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[cfg(target_os = "linux")]

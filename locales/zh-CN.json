@@ -642,6 +642,8 @@
     "builtinGroup": "内置预设（只读）",
     "customGroup": "自定义组合预设",
     "activeBadge": "当前",
+    "activate": "启用",
+    "applyFailed": "着色器加载失败",
     "noShortcut": "未绑定",
     "recordShortcut": "设置快捷键",
     "pressKeyPrompt": "请按下组合键（Esc 取消）…",

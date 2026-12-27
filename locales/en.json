@@ -642,6 +642,8 @@
     "builtinGroup": "Built-in Presets (Read-only)",
     "customGroup": "Custom Presets",
     "activeBadge": "Active",
+    "activate": "Activate",
+    "applyFailed": "Failed to apply shaders",
     "noShortcut": "Unbound",
     "recordShortcut": "Set Shortcut",
     "pressKeyPrompt": "Press key combo (Esc to cancel)…",

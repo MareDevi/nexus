@@ -1,4 +1,5 @@
 import { signal } from "nsh";
+import { ConfigStore } from "nexus-native";
 import {
   defaultShaderPreferences,
   sanitizeShaderPreferences,
@@ -33,6 +34,16 @@ export const playbackHwdec = signal<HwdecMode>("auto-safe");
 export const playbackSubFontsDir = signal<string>("");
 export const playbackMpvConfigDir = signal<string>("");
 export const playbackShaders = signal<ShaderPreferences>(defaultShaderPreferences());
+export const shaderShortcutRecording = signal<boolean>(false);
+
+/**
+ * Mirrors Rust's `custom_conf.filter(|paths| paths.dir.is_dir())` check so JS UI
+ * and native libmpv agree on whether external MPV config mode is active.
+ */
+export function isExternalMpvConfigActive(dir: string = playbackMpvConfigDir()): boolean {
+  const trimmed = dir.trim();
+  return Boolean(trimmed) && ConfigStore.isDirectory(trimmed);
+}
 export const playbackAutoPlayNext = signal<boolean>(true);
 export const playbackSkipIntroEnabled = signal<boolean>(true);
 export const playbackAutoSkipIntro = signal<boolean>(false);
