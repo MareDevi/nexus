@@ -3,3 +3,55 @@ node = "latest"
 nsh = "latest"
 pnpm = "latest"
 rust = { version = "latest", mr_boxington = true }
+
+[tasks.dev]
+description = "Run Nexus in the development host with hot reload and verbose logs"
+run = "nsh run -v"
+raw = true
+
+[tasks."check:types"]
+description = "Type-check TSX against generated native declarations"
+run = "nsh check"
+
+[tasks."check:visuals"]
+description = "Check for newly added visual literals against Git HEAD"
+run = "scripts/check-visuals"
+
+[tasks."check:rust"]
+description = "Run cargo check on all Rust extension crates"
+run = """
+cargo check --manifest-path ext/nexus-diagnostics/Cargo.toml
+cargo check --manifest-path ext/nexus-native/Cargo.toml
+cargo check --manifest-path ext/nexus-mpv/Cargo.toml
+"""
+
+[tasks.check]
+description = "Run all checks (types, visuals, Rust crates)"
+depends = ["check:types", "check:visuals"]
+run = "cargo check --manifest-path ext/nexus-diagnostics/Cargo.toml"
+
+[tasks."test:app"]
+description = "Run headless app and nshm tests in an isolated XDG environment"
+run = "scripts/test-isolated"
+
+[tasks."test:rust"]
+description = "Run Rust unit tests for all extension crates"
+run = """
+cargo test --manifest-path ext/nexus-diagnostics/Cargo.toml
+cargo test --manifest-path ext/nexus-native/Cargo.toml
+cargo test --manifest-path ext/nexus-mpv/Cargo.toml
+"""
+
+[tasks.test]
+description = "Run all app and Rust tests"
+depends = ["test:app"]
+run = "cargo test --manifest-path ext/nexus-diagnostics/Cargo.toml"
+
+[tasks.build]
+description = "Bundle the app and compile to QuickJS bytecode"
+run = "nsh build"
+
+[tasks.package]
+description = "Package an installable app (pass e.g. --target linux)"
+run = "nsh package"
+

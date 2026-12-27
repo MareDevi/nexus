@@ -6,6 +6,7 @@ import { Button, Select, Separator, Skeleton, Switch } from "nsh-shadcn";
 import { PosterContextMenu } from "../../components/media/PosterContextMenu";
 import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
 import { duplicateItemIds } from "../../components/media/posterMotion";
+import { autoLoadThreshold, shouldAutoLoadMore } from "./scrollPagination";
 import type { LibrarySortKey } from "../../sources/catalog";
 import { collections, favoriteCards, libraryCards } from "../media/catalog";
 import {
@@ -109,7 +110,12 @@ export function LibraryScreen(props: LibraryScreenProps) {
       contentStyle={{ width: "100%" }}
       smoothWheel
       contentOffset={{ y: browsePosition[props.mode] }}
-      onScroll={e => { browsePosition[props.mode] = e.offset.y; }}
+      onScroll={(e) => {
+        browsePosition[props.mode] = e.offset.y;
+        if (shouldAutoLoadMore(e, page(), autoLoadThreshold(posterHeight(tileWidth()), e.size.height))) {
+          void loadMore(props.mode);
+        }
+      }}
     >
       <View
         class="py-6 bg-background"
@@ -347,14 +353,26 @@ export function LibraryScreen(props: LibraryScreenProps) {
             })()}
           </View>
         )}
-        {page().cursor || page().status !== "idle" ? (
+        {page().status === "loading" ? (
+          <View class="py-2" style={{ alignItems: "center" }}>
+            <Text class="text-muted-foreground text-xs">{t("library.loading")}</Text>
+          </View>
+        ) : page().status === "failed" ? (
           <View style={{ alignItems: "center" }}>
             <Button
               style={transition()}
-              label={page().status === "failed" ? t("library.retry")
-                : page().status === "loading" ? t("library.loading") : t("library.more")}
+              label={t("library.retry")}
               variant="outline"
-              disabled={page().status === "loading"}
+              onPress={() => void loadMore(props.mode)}
+            />
+          </View>
+        ) : page().cursor ? (
+          <View style={{ alignItems: "center" }}>
+            <Button
+              style={transition()}
+              label={t("library.more")}
+              variant="ghost"
+              size="sm"
               onPress={() => void loadMore(props.mode)}
             />
           </View>
