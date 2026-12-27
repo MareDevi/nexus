@@ -31,6 +31,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
       should_publish: ${{ steps.meta.outputs.should_publish }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -60,9 +61,16 @@ jobs:
             echo "::warning::Release version ($APP_VERSION) differs from nsh.json version ($MANIFEST_VERSION); overriding via --app-version."
           fi
 
+          if [[ "$APP_VERSION" == *-* ]]; then
+            IS_PRERELEASE="true"
+          else
+            IS_PRERELEASE="false"
+          fi
+
           echo "version=$APP_VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
           echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
 
   package-linux:
     name: Package Linux (.tar.gz, AppImage, .deb, .rpm)
@@ -462,6 +470,7 @@ jobs:
         with:
           tag_name: ${{ needs.resolve-version.outputs.tag }}
           name: Nexus ${{ needs.resolve-version.outputs.tag }}
+          prerelease: ${{ needs.resolve-version.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
           body: |
             ### Verification
