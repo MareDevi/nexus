@@ -1,12 +1,20 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::process::{Command, Stdio};
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::{clear_via_os_keyring, lookup_via_os_keyring, store_via_os_keyring};
 
 use nsh_core::prelude::*;
 
 use crate::storage::{resolve_data_dir, write_private_file};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const KEYRING_SERVICE: &str = "nexus";
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const KEYRING_LABEL: &str = "Nexus Credential";
 
 // NSH links this extension as a normal dependency even in its headless
@@ -27,9 +35,7 @@ fn isolated_secrets() -> bool {
     false
 }
 
-/// Secure credential storage backed by the OS keyring (Linux Secret Service,
-/// macOS Keychain), falling back to a `0600`-permissioned local file when no
-/// keyring daemon is available.
+/// OS credential storage. Windows requires Credential Manager for new secrets.
 #[module]
 pub struct SecretStore;
 
@@ -40,8 +46,13 @@ impl SecretStore {
         if key.trim().is_empty() {
             return false;
         }
-        if !isolated_secrets() && store_via_os_keyring(&key, &value) {
-            return delete_from_fallback_file(&resolve_data_dir(), &key);
+        if !isolated_secrets() {
+            if store_via_os_keyring(&key, &value) {
+                return delete_from_fallback_file(&resolve_data_dir(), &key);
+            }
+            if cfg!(windows) {
+                return false;
+            }
         }
         store_in_fallback_file(&resolve_data_dir(), &key, &value)
     }
@@ -70,7 +81,7 @@ impl SecretStore {
             return false;
         }
         if !isolated_secrets() {
-            if !clear_via_os_keyring(&key) && lookup_via_os_keyring(&key).is_some() {
+            if !clear_via_os_keyring(&key) && (cfg!(windows) || lookup_via_os_keyring(&key).is_some()) {
                 return false;
             }
         }
@@ -184,17 +195,17 @@ fn clear_via_os_keyring(key: &str) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn store_via_os_keyring(_key: &str, _value: &str) -> bool {
     false
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn lookup_via_os_keyring(_key: &str) -> Option<String> {
     None
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn clear_via_os_keyring(_key: &str) -> bool {
     true
 }
