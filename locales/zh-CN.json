@@ -72,7 +72,8 @@
     "unsavedCloseWarning": "表单有未保存的修改，确定放弃并关闭吗？",
     "discardChanges": "放弃修改",
     "keepEditing": "继续编辑",
-    "switchMenuLabel": "切换服务器"
+    "switchMenuLabel": "切换服务器",
+    "wrongServerType": "服务器类型不匹配：目标地址看起来是 %{actual} 服务器，请切换类型后重试"
   },
   "library": {
     "resumeAt": "继续播放 · %{time}",

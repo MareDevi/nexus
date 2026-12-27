@@ -72,7 +72,8 @@
     "unsavedCloseWarning": "Discard unsaved server changes?",
     "discardChanges": "Discard",
     "keepEditing": "Keep editing",
-    "switchMenuLabel": "Switch server"
+    "switchMenuLabel": "Switch server",
+    "wrongServerType": "Server type mismatch: target looks like a %{actual} server. Switch the server type and try again."
   },
   "library": {
     "resumeAt": "Resume at %{time}",

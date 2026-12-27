@@ -1,0 +1,58 @@
+export type MediaServerKind = "emby" | "jellyfin";
+
+export function resolveServerKind(
+  target?: { kind?: MediaServerKind } | MediaServerKind | null,
+): MediaServerKind {
+  if (!target) return "emby";
+  if (typeof target === "string") return target === "jellyfin" ? "jellyfin" : "emby";
+  return target.kind === "jellyfin" ? "jellyfin" : "emby";
+}
+
+export interface MediaServerConfig {
+  id: string;
+  kind?: MediaServerKind;
+  name: string;
+  url: string;
+  userId: string;
+  credentialId?: string;
+  username: string;
+  version?: string;
+  lastLatencyMs?: number;
+}
+
+export interface MediaPublicSystemInfo {
+  Id: string;
+  ServerName: string;
+  Version: string;
+  ProductName?: string;
+  LocalAddress?: string;
+}
+
+export interface MediaAuthResponse {
+  AccessToken: string;
+  ServerId: string;
+  User: {
+    Id: string;
+    Name: string;
+  };
+}
+
+export interface MediaLibraryView {
+  Id: string;
+  Name: string;
+  CollectionType?: string;
+  ChildCount?: number;
+  ImageTags?: Record<string, string>;
+}
+
+export interface DiscoveredMediaServer {
+  id: string;
+  name: string;
+  address: string;
+  kind?: MediaServerKind;
+}
+
+export interface MediaPingResult {
+  info: MediaPublicSystemInfo;
+  latencyMs: number;
+}
