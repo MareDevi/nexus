@@ -444,6 +444,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         mpv_config_dir.clone()
     };
     let custom_conf = mpv_ffi::resolve_mpv_conf_in_dir(&effective_mpv_config_dir);
+    let custom_conf = custom_conf.filter(|paths| paths.dir.is_dir());
     let mut has_input_conf = false;
 
     unsafe {
@@ -461,9 +462,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         // When user selected a custom MPV config directory (e.g. ~/.config/mpv),
         // enable `config=yes` and set `config-dir` so libmpv loads `mpv.conf`,
         // `input.conf`, `script-opts/`, and resolves `~~/` shader/font paths there.
-        if let Some(paths) = custom_conf
-            && paths.dir.is_dir()
-        {
+        if let Some(paths) = &custom_conf {
             let dir_str = paths.dir.to_string_lossy();
             let _ = mpv_ffi::set_option_str(handle, "config", "yes");
             let _ = mpv_ffi::set_option_str(handle, "config-dir", &dir_str);
@@ -478,8 +477,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         // Allow `show-text` feedback from user's input.conf (e.g. shader switching),
         // while keeping Nexus's own transport commands silent via `no-osd`.
         let _ = mpv_ffi::set_option_str(handle, "osd-level", if has_input_conf { "1" } else { "0" });
-        let _ = mpv_ffi::set_option_str(handle, "input-default-bindings", "no");
-        let _ = mpv_ffi::set_option_str(handle, "input-vo-keyboard", "no");
+        mpv_ffi::configure_keyboard(handle, custom_conf.is_some());
     }
 
     let init_rc = unsafe { mpv_ffi::mpv_initialize(handle) };

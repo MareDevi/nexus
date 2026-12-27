@@ -256,6 +256,16 @@ pub fn resolve_mpv_conf_in_dir(config_dir: &str) -> Option<MpvConfigPaths> {
     })
 }
 
+/// Nexus forwards unhandled keys via `keypress`. Keep input.conf overrides and
+/// mpv defaults (such as screenshot) without a second keyboard event source.
+pub unsafe fn configure_keyboard(handle: *mut mpv_handle, has_config_dir: bool) {
+    unsafe {
+        let defaults = if has_config_dir { "yes" } else { "no" };
+        let _ = set_option_str(handle, "input-default-bindings", defaults);
+        let _ = set_option_str(handle, "input-vo-keyboard", "no");
+    }
+}
+
 /// Safe helper for `mpv_set_property_string`.
 #[cfg(target_os = "linux")]
 pub unsafe fn set_property_str(handle: *mut mpv_handle, name: &str, value: &str) -> Result<(), String> {
@@ -497,8 +507,7 @@ mod tests {
             let _ = set_option_str(handle, "vo", "libmpv");
             let _ = set_option_str(handle, "ao", "null");
             let _ = set_option_str(handle, "osc", "no");
-            let _ = set_option_str(handle, "input-default-bindings", "no");
-            let _ = set_option_str(handle, "input-vo-keyboard", "no");
+            configure_keyboard(handle, true);
             let rc = mpv_initialize(handle);
             assert!(rc >= 0, "mpv_initialize failed: {}", error_message(rc));
             let _ = set_property_str(handle, "vo", "libmpv");
@@ -506,6 +515,8 @@ mod tests {
             let _ = set_property_str(handle, "osd-level", "1");
 
             assert_eq!(get_property_str(handle, "vo").as_deref(), Some("libmpv"));
+            assert_eq!(get_property_str(handle, "input-default-bindings").as_deref(), Some("yes"));
+            assert_eq!(get_property_str(handle, "input-vo-keyboard").as_deref(), Some("no"));
             // volume=77 from mpv.conf should be applied
             let vol_before = get_property_str(handle, "volume").unwrap_or_default();
             assert!(vol_before.starts_with("77"), "expected volume 77 from mpv.conf, got {vol_before}");

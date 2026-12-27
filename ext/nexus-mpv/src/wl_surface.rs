@@ -606,6 +606,7 @@ fn init_wayland_mpv_on_realize(
         mpv_config_dir
     };
     let custom_conf = mpv_ffi::resolve_mpv_conf_in_dir(&effective_mpv_config_dir);
+    let custom_conf = custom_conf.filter(|paths| paths.dir.is_dir());
     let mut has_input_conf = false;
 
     unsafe {
@@ -622,9 +623,7 @@ fn init_wayland_mpv_on_realize(
         let _ = mpv_ffi::set_option_str(handle, "demuxer-max-bytes", "150MiB");
         let _ = mpv_ffi::set_option_str(handle, "demuxer-max-back-bytes", "50MiB");
 
-        if let Some(paths) = custom_conf
-            && paths.dir.is_dir()
-        {
+        if let Some(paths) = &custom_conf {
             let dir_str = paths.dir.to_string_lossy();
             let _ = mpv_ffi::set_option_str(handle, "config", "yes");
             let _ = mpv_ffi::set_option_str(handle, "config-dir", &dir_str);
@@ -641,8 +640,7 @@ fn init_wayland_mpv_on_realize(
             "osd-level",
             if has_input_conf { "1" } else { "0" },
         );
-        let _ = mpv_ffi::set_option_str(handle, "input-default-bindings", "no");
-        let _ = mpv_ffi::set_option_str(handle, "input-vo-keyboard", "no");
+        mpv_ffi::configure_keyboard(handle, custom_conf.is_some());
     }
 
     if !proxy.arm_wayland_display() {
