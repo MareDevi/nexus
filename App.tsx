@@ -5,6 +5,7 @@ import { record } from "./src/lib/diagnostics";
 import { mount, signal, View } from "nsh";
 import { Application, Window } from "nsh/desktop";
 import { Toaster } from "nsh-shadcn";
+import type { PosterOrigin } from "./src/components/media/PosterTile";
 import { CommandSearch } from "./src/components/CommandSearch";
 import { FloatingNav, type TopRoute } from "./src/components/FloatingNav";
 import { DetailScreen } from "./src/features/detail/DetailScreen";
@@ -46,12 +47,23 @@ function App() {
   const route = signal<TopRoute>("home");
   const searchOpen = signal<boolean>(false);
 
-  function openMediaDetail(itemId: string) {
+  let origin: PosterOrigin | undefined;
+  let returning: PosterOrigin | undefined;
+
+  function restorePoster(section: string, itemId: string) {
+    if (returning?.section !== section || returning.itemId !== itemId) return false;
+    returning = undefined;
+    return true;
+  }
+
+  function openMediaDetail(itemId: string, section?: string) {
+    if (screen() !== "detail") origin = section ? { section, itemId } : undefined;
     screen.set("detail");
     void loadMediaDetail(itemId);
   }
 
   function handleNavigate(next: TopRoute) {
+    returning = undefined;
     if (next === "settings") {
       screen.set("settings");
       return;
@@ -110,6 +122,7 @@ function App() {
       {screen() === "connect" ? (
         <ConnectScreen
           onConnected={() => {
+            returning = undefined;
             route.set("home");
             screen.set("shell");
             void loadHomeFeed(true);
@@ -136,7 +149,10 @@ function App() {
             route={route()}
             overlay
             showBack
-            onBack={() => screen.set("shell")}
+            onBack={() => {
+              returning = origin;
+              screen.set("shell");
+            }}
             serverName={activeServer()?.name ?? null}
             onNavigate={handleNavigate}
             onOpenConnect={() => screen.set("connect")}
@@ -164,6 +180,7 @@ function App() {
 
           {route() === "home" ? (
             <HomeScreen
+              restorePoster={restorePoster}
               onOpenDetail={openMediaDetail}
               onSelectLibrary={(libraryId) => {
                 route.set("library");
@@ -178,7 +195,7 @@ function App() {
           ) : null}
 
           {route() === "library" || route() === "favorites" ? (
-            <LibraryScreen mode={route() as "library" | "favorites"} onOpenDetail={openMediaDetail} />
+            <LibraryScreen restorePoster={restorePoster} mode={route() as "library" | "favorites"} onOpenDetail={openMediaDetail} />
           ) : null}
         </View>
       ) : null}

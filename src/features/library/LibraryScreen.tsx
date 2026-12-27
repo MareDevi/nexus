@@ -3,7 +3,7 @@ import { t } from "nsh/i18n";
 import { mediaLayout, gridCardWidth, posterHeight } from "../../theme/media";
 import { Scroll, Text, View, signal, windowSize } from "nsh";
 import { Button, Select, Separator, Skeleton, Switch } from "nsh-shadcn";
-import { PosterTile } from "../../components/media/PosterTile";
+import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
 import type { LibrarySortKey } from "../../sources/catalog";
 import { collections, favoriteCards, libraryCards } from "../media/catalog";
 import {
@@ -18,9 +18,8 @@ import {
   showLibrarySkeleton,
 } from "../media/store";
 
-export interface LibraryScreenProps {
+export interface LibraryScreenProps extends PosterNavigation {
   mode: "library" | "favorites";
-  onOpenDetail: (itemId: string) => void;
 }
 
 const sortOptions = () => [
@@ -158,6 +157,8 @@ export function LibraryScreen(props: LibraryScreenProps) {
               <PosterTile
                 item={item}
                 width={tileWidth()}
+                section={props.mode}
+                restorePoster={props.restorePoster}
                 onOpen={props.onOpenDetail}
               />
             ))}

@@ -4,7 +4,7 @@ import { mediaLayout } from "../../theme/media";
 import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
 import { Button, Skeleton } from "nsh-shadcn";
 import { HorizontalShelf } from "../../components/media/HorizontalShelf";
-import { PosterTile } from "../../components/media/PosterTile";
+import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
 import type { MediaCard } from "../../sources/catalog";
 import { collections, shelves, latestCards, resumeCards, nextUpCards } from "../media/catalog";
 import { browsePosition, showHomeSkeleton } from "../media/store";
@@ -19,8 +19,7 @@ function runtimeLabel(seconds?: number): string {
   return minutes ? t("library.duration", { hours, minutes }) : t("library.hours", { hours });
 }
 
-export interface HomeScreenProps {
-  onOpenDetail: (itemId: string) => void;
+export interface HomeScreenProps extends PosterNavigation {
   onSelectLibrary: (libraryId?: string) => void;
   onPlayItem: (id: string) => void;
 }
@@ -239,6 +238,8 @@ export function HomeScreen(props: HomeScreenProps) {
                   <PosterTile
                     item={item}
                     variant="landscape"
+                    section="resume"
+                    restorePoster={props.restorePoster}
                     onOpen={props.onOpenDetail}
                   />
                 ))}
@@ -251,6 +252,8 @@ export function HomeScreen(props: HomeScreenProps) {
                   <PosterTile
                     item={item}
                     variant="landscape"
+                    section="nextUp"
+                    restorePoster={props.restorePoster}
                     onOpen={props.onOpenDetail}
                   />
                 ))}
@@ -323,6 +326,8 @@ export function HomeScreen(props: HomeScreenProps) {
                   {shelf.items.map((item) => (
                     <PosterTile
                       item={item}
+                      section={"view:" + shelf.view.id}
+                      restorePoster={props.restorePoster}
                       onOpen={props.onOpenDetail}
                     />
                   ))}
@@ -345,6 +350,8 @@ export function HomeScreen(props: HomeScreenProps) {
                 {latestCards().map((item) => (
                   <PosterTile
                     item={item}
+                    section="recent"
+                    restorePoster={props.restorePoster}
                     onOpen={props.onOpenDetail}
                   />
                 ))}

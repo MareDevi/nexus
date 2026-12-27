@@ -3,14 +3,28 @@ import { mediaLayout, posterHeight } from "../../theme/media";
 import { Image, Text, View } from "nsh";
 import type { MediaCard } from "../../sources/catalog";
 
+export interface PosterOrigin {
+  section: string;
+  itemId: string;
+}
+
+export interface PosterNavigation {
+  onOpenDetail: (itemId: string, section?: string) => void;
+  restorePoster?: (section: string, itemId: string) => boolean;
+}
+
 export interface PosterTileProps {
   item: MediaCard;
   variant?: "portrait" | "landscape";
   width?: number;
-  onOpen: (itemId: string) => void;
+  section?: string;
+  restorePoster?: PosterNavigation["restorePoster"];
+  onOpen: PosterNavigation["onOpenDetail"];
 }
 
 export function PosterTile(props: PosterTileProps) {
+  const restore = props.section && props.restorePoster?.(props.section, props.item.id);
+  let target: { focus(): void } | undefined;
   const { poster, progress: bar } = mediaLayout;
   const isLandscape = props.variant === "landscape";
   const width = props.width ?? (isLandscape ? poster.landscape : poster.portrait);
@@ -35,7 +49,12 @@ export function PosterTile(props: PosterTileProps) {
     <View
       focusable
       accessibilityLabel={props.item.title}
-      onPress={() => props.onOpen(props.item.id)}
+      ref={restore ? node => { target = node; } : undefined}
+      onLayout={restore ? () => {
+        target?.focus();
+        target = undefined;
+      } : undefined}
+      onPress={() => props.onOpen(props.item.id, props.section)}
       hoverStyle={cardFeedback.hover}
       activeStyle={cardFeedback.pressed}
       focusVisibleStyle={cardFeedback.focus}
