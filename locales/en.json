@@ -116,7 +116,13 @@
     "favoriteFailed": "Favorite update failed; reverted",
     "markedPlayed": "Marked as watched",
     "markedUnplayed": "Marked as unwatched",
-    "playedFailed": "Watch state update failed; reverted"
+    "playedFailed": "Watch state update failed; reverted",
+    "markPlayed": "Mark as played",
+    "addToFavorites": "Add to favorites",
+    "removeFromFavorites": "Remove from favorites",
+    "removeFromResume": "Remove from Continue watching",
+    "removedFromResume": "Removed from Continue watching",
+    "removeFromResumeFailed": "Could not remove from Continue watching"
   },
   "diagnostics": {
     "all": "All modules",
@@ -543,6 +549,7 @@
     "searchFailed": "Search failed (HTTP %{status})",
     "favoriteUpdateFailed": "Failed to update favorite state (HTTP %{status})",
     "playedUpdateFailed": "Failed to update watch state (HTTP %{status})",
+    "hideFromResumeFailed": "Failed to remove from Continue watching (HTTP %{status})",
     "playbackInfoFailed": "Failed to get playback info (HTTP %{status})",
     "playbackStartFailed": "Failed to report playback start (HTTP %{status})",
     "playbackProgressFailed": "Failed to report playback progress (HTTP %{status})",

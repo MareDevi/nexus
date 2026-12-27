@@ -116,7 +116,13 @@
     "favoriteFailed": "收藏操作失败，已还原",
     "markedPlayed": "已标记为看过",
     "markedUnplayed": "已标记为未看",
-    "playedFailed": "观看状态更新失败，已还原"
+    "playedFailed": "观看状态更新失败，已还原",
+    "markPlayed": "标记为已看过",
+    "addToFavorites": "加入收藏",
+    "removeFromFavorites": "取消收藏",
+    "removeFromResume": "从继续观看中移除",
+    "removedFromResume": "已从继续观看中移除",
+    "removeFromResumeFailed": "从继续观看中移除失败"
   },
   "diagnostics": {
     "all": "全部模块",
@@ -543,6 +549,7 @@
     "searchFailed": "搜索失败（HTTP %{status}）",
     "favoriteUpdateFailed": "更新收藏状态失败（HTTP %{status}）",
     "playedUpdateFailed": "更新观看状态失败（HTTP %{status}）",
+    "hideFromResumeFailed": "从继续观看中移除失败（HTTP %{status}）",
     "playbackInfoFailed": "获取播放信息失败（HTTP %{status}）",
     "playbackStartFailed": "上报播放开始失败（HTTP %{status}）",
     "playbackProgressFailed": "上报播放进度失败（HTTP %{status}）",

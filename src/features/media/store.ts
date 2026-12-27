@@ -549,3 +549,77 @@ export async function toggleDetailPlayed(): Promise<void> {
     toast(err instanceof Error ? err.message : t("library.playedFailed"));
   }
 }
+
+export async function markResumeItemPlayed(itemId: string): Promise<void> {
+  const srv = activeServer();
+  const catalog = currentCatalog();
+  if (!srv || !catalog?.setPlayed) return;
+
+  const previous = resumeItems();
+  const target = previous.find((item) => item.Id === itemId);
+  if (!target) return;
+
+  resumeItems.set(previous.filter((item) => item.Id !== itemId));
+  try {
+    await catalog.setPlayed(itemId, true);
+    invalidateLists(srv);
+    if (activeServer() !== srv) return;
+    toast(t("library.markedPlayed"));
+    void syncPlaybackProgressToTrackers(target, 1);
+  } catch (err) {
+    if (activeServer() !== srv) return;
+    resumeItems.set(previous);
+    toast(err instanceof Error ? err.message : t("library.playedFailed"));
+  }
+}
+
+export async function removeResumeItem(itemId: string): Promise<void> {
+  const srv = activeServer();
+  const catalog = currentCatalog();
+  if (!srv || !catalog?.hideFromResume) return;
+
+  const previous = resumeItems();
+  if (!previous.some((item) => item.Id === itemId)) return;
+
+  resumeItems.set(previous.filter((item) => item.Id !== itemId));
+  try {
+    await catalog.hideFromResume(itemId);
+    invalidateLists(srv);
+    if (activeServer() !== srv) return;
+    toast(t("library.removedFromResume"));
+  } catch (err) {
+    if (activeServer() !== srv) return;
+    resumeItems.set(previous);
+    toast(err instanceof Error ? err.message : t("library.removeFromResumeFailed"));
+  }
+}
+
+export async function toggleResumeItemFavorite(itemId: string, favorite: boolean): Promise<void> {
+  const srv = activeServer();
+  const catalog = currentCatalog();
+  if (!srv || !catalog?.setFavorite) return;
+
+  const previous = resumeItems();
+  if (!previous.some((item) => item.Id === itemId)) return;
+
+  resumeItems.set(
+    previous.map((item) =>
+      item.Id === itemId
+        ? { ...item, UserData: { ...(item.UserData ?? {}), IsFavorite: favorite } }
+        : item,
+    ),
+  );
+  try {
+    await catalog.setFavorite(itemId, favorite);
+    invalidateLists(srv);
+    if (activeServer() !== srv) return;
+    if (!favorite) {
+      favoriteItems.set(favoriteItems().filter((item) => item.Id !== itemId));
+    }
+    toast(favorite ? t("library.favoriteAdded") : t("library.favoriteRemoved"));
+  } catch (err) {
+    if (activeServer() !== srv) return;
+    resumeItems.set(previous);
+    toast(err instanceof Error ? err.message : t("library.favoriteFailed"));
+  }
+}

@@ -20,6 +20,7 @@ export interface MediaCard {
   progress?: number;
   resumeSeconds?: number;
   durationSeconds?: number;
+  isFavorite?: boolean;
   image: (size: "portrait" | "landscape" | "hero") => string | null;
 }
 
@@ -70,4 +71,5 @@ export interface Catalog<T extends WorkMetadata, V> {
   episodes(item: T): Promise<T[]>;
   setFavorite?(id: string, value: boolean): Promise<void>;
   setPlayed?(id: string, value: boolean): Promise<void>;
+  hideFromResume?(id: string): Promise<void>;
 }

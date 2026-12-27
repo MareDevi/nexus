@@ -1,14 +1,21 @@
-import { cardFeedback, heroBackdropMask, heroDotStyle, heroMotion, transition } from "../../theme/motion";
+import { cardFeedback, heroBackdropMask, heroDotStyle, heroMotion, popupTransition, reducedMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { mediaLayout } from "../../theme/media";
 import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
+import { ContextMenu, MenuItem, MenuSeparator } from "nsh/base";
 import { Button, Skeleton } from "nsh-shadcn";
 import { HorizontalShelf } from "../../components/media/HorizontalShelf";
 import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
 import { duplicateItemIds } from "../../components/media/posterMotion";
 import type { MediaCard } from "../../sources/catalog";
 import { collections, shelves, latestCards, resumeCards, nextUpCards } from "../media/catalog";
-import { browsePosition, showHomeSkeleton } from "../media/store";
+import {
+  browsePosition,
+  markResumeItemPlayed,
+  removeResumeItem,
+  showHomeSkeleton,
+  toggleResumeItemFavorite,
+} from "../media/store";
 import { formatPlaybackClock } from "../player/store";
 
 function runtimeLabel(seconds?: number): string {
@@ -287,15 +294,60 @@ export function HomeScreen(props: HomeScreenProps) {
 
             {resumeCards().length > 0 ? (
               <HorizontalShelf {...shelfPosition("resume")} title={t("library.resume")} cardWidth={mediaLayout.poster.landscape}>
-                {resumeCards().map((item) => (
-                  <PosterTile
-                    item={item}
-                    variant="landscape"
-                    section="resume"
-                    restorePoster={props.restorePoster}
-                    onOpen={props.onOpenDetail}
-                  />
-                ))}
+                {resumeCards().map((item) => {
+                  const menuItemClass =
+                    "px-2.5 py-1.5 rounded-sm text-sm text-popover-foreground hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground";
+                  const destructiveItemClass =
+                    "px-2.5 py-1.5 rounded-sm text-sm text-destructive hover:bg-destructive/10 focus:bg-destructive/10";
+                  return (
+                    <ContextMenu
+                      popupClass="min-w-48 rounded-md border border-border bg-popover p-1 shadow-md"
+                      popupStyle={popupTransition(true)}
+                      popupStartingClass={reducedMotion() ? null : "opacity-0"}
+                      popupEndingStyle={reducedMotion() ? {} : { ...popupTransition(false), opacity: 0 }}
+                      trigger={
+                        <PosterTile
+                          item={item}
+                          variant="landscape"
+                          section="resume"
+                          restorePoster={props.restorePoster}
+                          onOpen={props.onOpenDetail}
+                        />
+                      }
+                    >
+                      <MenuItem class={menuItemClass} onSelect={() => props.onPlayItem(item.id)}>
+                        <Text class="text-sm text-popover-foreground">
+                          {item.resumeSeconds && item.resumeSeconds > 0
+                            ? t("library.resumeAt", { time: formatPlaybackClock(item.resumeSeconds) })
+                            : t("library.play")}
+                        </Text>
+                      </MenuItem>
+                      <MenuItem class={menuItemClass} onSelect={() => props.onOpenDetail(item.id, "resume")}>
+                        <Text class="text-sm text-popover-foreground">{t("library.details")}</Text>
+                      </MenuItem>
+                      <MenuSeparator class="my-1 h-px bg-border" />
+                      <MenuItem class={menuItemClass} onSelect={() => void markResumeItemPlayed(item.id)}>
+                        <Text class="text-sm text-popover-foreground">{t("library.markPlayed")}</Text>
+                      </MenuItem>
+                      <MenuItem
+                        class={menuItemClass}
+                        onSelect={() => void toggleResumeItemFavorite(item.id, !item.isFavorite)}
+                      >
+                        <Text class="text-sm text-popover-foreground">
+                          {item.isFavorite ? t("library.removeFromFavorites") : t("library.addToFavorites")}
+                        </Text>
+                      </MenuItem>
+                      <MenuSeparator class="my-1 h-px bg-border" />
+                      <MenuItem
+                        destructive
+                        class={destructiveItemClass}
+                        onSelect={() => void removeResumeItem(item.id)}
+                      >
+                        <Text class="text-sm text-destructive">{t("library.removeFromResume")}</Text>
+                      </MenuItem>
+                    </ContextMenu>
+                  );
+                })}
               </HorizontalShelf>
             ) : null}
 

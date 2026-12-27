@@ -370,3 +370,20 @@ export async function setItemPlayed(
   );
   if (!res.ok) throw new Error(t("emby.playedUpdateFailed", { status: res.status }));
 }
+
+export async function hideItemFromResume(
+  session: EmbySessionAuth,
+  itemId: string,
+  fetcher: FetchLike = fetch,
+): Promise<void> {
+  const baseUrl = normalizeServerUrl(session.url);
+  const res = await fetcher(
+    `${baseUrl}/emby/Users/${encodeURIComponent(session.userId)}/Items/${encodeURIComponent(itemId)}/HideFromResume?Hide=true`,
+    { method: "POST", headers: authHeaders(session) },
+  );
+  if (res.status === 404 || res.status === 405) {
+    await setItemPlayed(session, itemId, false, fetcher);
+    return;
+  }
+  if (!res.ok) throw new Error(t("emby.hideFromResumeFailed", { status: res.status }));
+}

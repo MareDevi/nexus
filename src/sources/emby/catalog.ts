@@ -1,7 +1,7 @@
 import { fetchUserViews } from "../../lib/emby/client";
 import {
   buildEmbyImageUrl, fetchLatestItems, fetchLibraryItems, fetchNextUpItems, fetchResumeItems,
-  fetchItemDetail, fetchSimilarItems, fetchSeriesEpisodes, setItemFavorite, setItemPlayed,
+  fetchItemDetail, fetchSimilarItems, fetchSeriesEpisodes, hideItemFromResume, setItemFavorite, setItemPlayed,
   searchEmbyItems, type EmbyMediaItem, type EmbySessionAuth,
 } from "../../lib/emby/media";
 import type { EmbyLibraryView } from "../../lib/emby/types";
@@ -38,6 +38,7 @@ export function toMediaCard(url: string, item: EmbyMediaItem): MediaCard {
     progress: item.UserData?.PlayedPercentage,
     durationSeconds: seconds(item.RunTimeTicks),
     resumeSeconds: seconds(item.UserData?.PlaybackPositionTicks),
+    isFavorite: Boolean(item.UserData?.IsFavorite),
     image(size) {
       if (!url) return null;
       if (size !== "portrait" && backdrop) {
@@ -72,6 +73,7 @@ export function openEmbyCatalog(session: EmbySessionAuth): Catalog<EmbyMediaItem
     episodes: async item => item.Type === "Series" ? fetchSeriesEpisodes(session, item.Id) : [],
     setFavorite: (id, value) => setItemFavorite(session, id, value),
     setPlayed: (id, value) => setItemPlayed(session, id, value),
+    hideFromResume: (id) => hideItemFromResume(session, id),
     async search(query) {
       const items = await searchEmbyItems(session, query, 16);
       return items.map(item => toMediaCard(session.url, item));
