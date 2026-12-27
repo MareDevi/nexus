@@ -1,7 +1,7 @@
-import { cardFeedback, contentMotion, transition } from "../../theme/motion";
+import { cardFeedback, contentMotion, reducedMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { mediaLayout, gridCardWidth, posterHeight } from "../../theme/media";
-import { Image, Scroll, Text, View, windowSize } from "nsh";
+import { Image, Scroll, Text, View, windowSize, type ScrollRef } from "nsh";
 import { Button, Select, Separator, Skeleton, Switch } from "nsh-shadcn";
 import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
 import { duplicateItemIds } from "../../components/media/posterMotion";
@@ -37,6 +37,23 @@ export function LibraryScreen(props: LibraryScreenProps) {
   const tileWidth = () => gridCardWidth(windowSize().width);
   const activeCollection = () =>
     collections().find((view) => view.id === selectedLibraryId()) ?? collections()[0];
+  let collectionScrollRef: ScrollRef | null = null;
+  let collectionScrollX = 0;
+  const collectionViewport = () => Math.max(0, windowSize().width - 2 * mediaLayout.gutter);
+  const collectionsOverflow = () => {
+    const count = collections().length;
+    if (count <= 1) return false;
+    const chip = mediaLayout.collectionChip;
+    const contentWidth = count * chip.width + (count - 1) * chip.gap;
+    return contentWidth > collectionViewport();
+  };
+  function scrollCollections(direction: -1 | 1) {
+    const chip = mediaLayout.collectionChip;
+    const step = Math.max(chip.width + chip.gap, Math.floor(collectionViewport() * 0.7));
+    const next = Math.max(0, collectionScrollX + direction * step);
+    collectionScrollX = next;
+    collectionScrollRef?.scrollTo({ x: next, animated: !reducedMotion() });
+  }
   const gridMotion = contentMotion(() => props.mode === "favorites"
     ? props.mode
     : JSON.stringify([selectedLibraryId(), librarySortBy(), libraryUnwatchedOnly()]));
@@ -60,84 +77,117 @@ export function LibraryScreen(props: LibraryScreenProps) {
         {props.mode === "library" ? (
           <View class="w-full gap-4">
             {collections().length > 0 ? (
-              <Scroll
-                horizontal
-                scrollbar={false}
-                smoothWheel
-                fadingEdgeLength={{ end: mediaLayout.fade }}
-              >
-                <View class="flex-row items-center pb-0.5" style={{ gap: mediaLayout.collectionChip.gap }}>
-                  {collections().map((view) => {
-                    const chip = mediaLayout.collectionChip;
-                    const active = () => selectedLibraryId() === view.id;
-                    return (
-                      <View
-                        focusable
-                        accessibilityLabel={view.title}
-                        onPress={() => void loadLibraryFeed(view.id)}
-                        hoverStyle={cardFeedback.hover}
-                        activeStyle={cardFeedback.pressed}
-                        focusVisibleStyle={cardFeedback.focus}
-                        class={
-                          active()
-                            ? "rounded-lg bg-card overflow-hidden border-2 border-primary shrink-0"
-                            : "rounded-lg bg-card overflow-hidden border border-border/70 shrink-0"
-                        }
-                        style={{
-                          width: chip.width,
-                          height: chip.height,
-                          position: "relative",
-                          justifyContent: "flex-end",
-                          ...transition("border-color, opacity"),
-                        }}
-                      >
-                        {view.cover ? (
-                          <Image
-                            src={view.cover}
-                            class="object-cover"
+              <View class="w-full flex-row items-center gap-2">
+                <Scroll
+                  ref={(r) => {
+                    collectionScrollRef = r;
+                  }}
+                  horizontal
+                  scrollbar={false}
+                  smoothWheel
+                  fadingEdgeLength={{ end: mediaLayout.fade }}
+                  onScroll={(e) => {
+                    collectionScrollX = e.offset.x;
+                  }}
+                  onScrollEnd={(e) => {
+                    collectionScrollX = e.offset.x;
+                  }}
+                  style={{ flex: 1, minWidth: 0 }}
+                >
+                  <View class="flex-row items-center pb-0.5" style={{ gap: mediaLayout.collectionChip.gap }}>
+                    {collections().map((view) => {
+                      const chip = mediaLayout.collectionChip;
+                      const active = () => selectedLibraryId() === view.id;
+                      return (
+                        <View
+                          focusable
+                          accessibilityLabel={view.title}
+                          onPress={() => void loadLibraryFeed(view.id)}
+                          hoverStyle={cardFeedback.hover}
+                          activeStyle={cardFeedback.pressed}
+                          focusVisibleStyle={cardFeedback.focus}
+                          class={
+                            active()
+                              ? "rounded-lg bg-card overflow-hidden border-2 border-primary shrink-0"
+                              : "rounded-lg bg-card overflow-hidden border border-border/70 shrink-0"
+                          }
+                          style={{
+                            width: chip.width,
+                            height: chip.height,
+                            position: "relative",
+                            justifyContent: "flex-end",
+                            ...transition("border-color, opacity"),
+                          }}
+                        >
+                          {view.cover ? (
+                            <Image
+                              src={view.cover}
+                              class="object-cover"
+                              style={{
+                                position: "absolute",
+                                top: 0,
+                                left: 0,
+                                right: 0,
+                                bottom: 0,
+                                opacity: active() ? chip.activeOpacity : chip.inactiveOpacity,
+                                ...transition("opacity"),
+                              }}
+                            />
+                          ) : null}
+                          <View
                             style={{
                               position: "absolute",
                               top: 0,
                               left: 0,
                               right: 0,
                               bottom: 0,
-                              opacity: active() ? chip.activeOpacity : chip.inactiveOpacity,
-                              ...transition("opacity"),
+                              backgroundImage: active() ? chip.activeScrim : chip.scrim,
                             }}
                           />
-                        ) : null}
-                        <View
-                          style={{
-                            position: "absolute",
-                            top: 0,
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            backgroundImage: active() ? chip.activeScrim : chip.scrim,
-                          }}
-                        />
-                        <View
-                          style={{
-                            paddingHorizontal: chip.insetX,
-                            paddingVertical: chip.insetY,
-                          }}
-                        >
-                          <Text
-                            class={
-                              active()
-                                ? "text-foreground font-semibold line-clamp-1"
-                                : "text-foreground/85 font-medium line-clamp-1"
-                            }
-                            style={{ fontSize: chip.title }}
+                          <View
+                            style={{
+                              paddingHorizontal: chip.insetX,
+                              paddingVertical: chip.insetY,
+                            }}
                           >
-                            {view.title}
-                          </Text>
+                            <Text
+                              class={
+                                active()
+                                  ? "text-foreground font-semibold line-clamp-1"
+                                  : "text-foreground/85 font-medium line-clamp-1"
+                              }
+                              style={{ fontSize: chip.title }}
+                            >
+                              {view.title}
+                            </Text>
+                          </View>
                         </View>
-                      </View>
-                    );
-                  })}
-                </View>
-              </Scroll>
+                      );
+                    })}
+                  </View>
+                </Scroll>
+
+                {collectionsOverflow() ? (
+                  <View class="flex-row items-center shrink-0" style={{ gap: mediaLayout.actionGap }}>
+                    <Button
+                      style={transition()}
+                      icon="chevron-left"
+                      variant="ghost"
+                      size="icon-xs"
+                      accessibilityLabel={t("library.left", { title: t("library.mine") })}
+                      onPress={() => scrollCollections(-1)}
+                    />
+                    <Button
+                      style={transition()}
+                      icon="chevron-right"
+                      variant="ghost"
+                      size="icon-xs"
+                      accessibilityLabel={t("library.right", { title: t("library.mine") })}
+                      onPress={() => scrollCollections(1)}
+                    />
+                  </View>
+                ) : null}
+              </View>
             ) : null}
 
             <View class="w-full flex-row flex-wrap items-center justify-between gap-4">
