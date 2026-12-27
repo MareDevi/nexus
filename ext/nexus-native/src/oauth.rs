@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
+#[cfg(not(windows))]
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::thread;
@@ -17,19 +18,38 @@ pub struct OAuthCallback;
 
 #[module]
 impl OAuthCallback {
-    /// Opens an `http://` or `https://` URL in the user's default Linux browser via `xdg-open`.
+    /// Opens an HTTP(S) authorization URL in the system browser.
     pub fn open_browser(url: String) -> bool {
         let trimmed = url.trim();
-        if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        if trimmed.chars().any(char::is_control)
+            || !(trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+        {
             return false;
         }
-        Command::new("xdg-open")
-            .arg(trimmed)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .is_ok()
+        #[cfg(windows)]
+        {
+            use std::ptr::{null, null_mut};
+            use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+            let url: Vec<_> = trimmed.encode_utf16().chain([0]).collect();
+            // Pass the URL as a single shell target, with no command interpreter.
+            let result = unsafe {
+                ShellExecuteW(
+                    null_mut(), windows_sys::core::w!("open"), url.as_ptr(),
+                    null(), null(), SW_SHOWNORMAL,
+                )
+            };
+            (result as isize) > 32
+        }
+        #[cfg(not(windows))]
+        {
+            Command::new("xdg-open")
+                .arg(trimmed)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok()
+        }
     }
 
     /// Reserve the loopback port before launching the browser.
@@ -342,6 +362,18 @@ fn wait_for_redirect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_rejects_non_web_schemes_and_embedded_control_characters() {
+        for url in [
+            "file:///local",
+            "javascript:alert(1)",
+            "https://example.test/\0hidden",
+            "http://example.test/\r\nextra",
+        ] {
+            assert!(!OAuthCallback::open_browser(url.to_owned()));
+        }
+    }
 
     #[test]
     fn oauth_query_parser_validates_state_and_errors() {
