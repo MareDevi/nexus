@@ -1,0 +1,426 @@
+//! Windows libmpv surface. NSH composites this DXGI swap chain in the
+//! normal view order, so the TSX transport controls stay above the video.
+use crate::{mpv_ffi::*, playback::*};
+use nsh_platform_windows::{ComponentContext, NativeComponent, Placement};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    ffi::c_void,
+    ptr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+};
+use windows::{
+    Win32::Graphics::{
+        Direct3D::D3D_DRIVER_TYPE_HARDWARE,
+        Direct3D11::*,
+        DirectComposition::*,
+        Dxgi::{Common::*, *},
+    },
+    core::Interface,
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Default)]
+struct Options {
+    hwdec: String,
+    fonts: String,
+    config: String,
+    shaders: Vec<String>,
+}
+
+enum Message {
+    Load(LoadRequest),
+    Command(String, Value),
+    Property(&'static str, String),
+    Size(u32, u32),
+}
+
+pub struct WindowsSurface {
+    ctx: ComponentContext,
+    options: Options,
+    pending: Option<LoadRequest>,
+    sender: Option<mpsc::Sender<Message>>,
+    visual: Option<IDCompositionVisual2>,
+    swap: Option<IDXGISwapChain1>,
+    size: (i32, i32),
+}
+
+fn report(ctx: &ComponentContext, code: &str, error: impl std::fmt::Display) {
+    ctx.emit("error", json!({"code": code, "detail": error.to_string()}));
+}
+
+impl WindowsSurface {
+    pub fn new(ctx: ComponentContext) -> Self {
+        Self {
+            ctx,
+            options: Options::default(),
+            pending: None,
+            sender: None,
+            visual: None,
+            swap: None,
+            size: (0, 0),
+        }
+    }
+
+    fn send(&self, message: Message) {
+        if let Some(tx) = &self.sender {
+            let _ = tx.send(message);
+        }
+    }
+
+    fn attach(&mut self, composition: &IDCompositionDesktopDevice) -> Result<IDCompositionVisual2> {
+        // A move to a different NSH window needs a new visual, not a new session.
+        let visual = unsafe { composition.CreateVisual()? };
+        if let Some(swap) = &self.swap {
+            unsafe { visual.SetContent(swap)? };
+        } else {
+            let (device, swap) = create_swap_chain()?;
+            unsafe { visual.SetContent(&swap)? };
+            let (tx, rx) = mpsc::channel();
+            let ctx = self.ctx.clone();
+            let options = std::mem::take(&mut self.options);
+            let target = swap.clone();
+            // Dropping the last sender closes the session. Never join the
+            // render worker from the UI thread: Present may need that thread.
+            thread::Builder::new()
+                .name("nexus-mpv-control".into())
+                .spawn(move || {
+                    if let Err(err) = session(&ctx, options, device, target, rx) {
+                        report(&ctx, "initFailed", err);
+                    }
+                })?;
+            self.swap = Some(swap);
+            self.sender = Some(tx);
+            if let Some(load) = self.pending.take() {
+                self.send(Message::Load(load));
+            }
+        }
+        self.visual = Some(visual.clone());
+        Ok(visual)
+    }
+}
+
+impl NativeComponent for WindowsSurface {
+    fn composed(&self) -> bool {
+        true
+    }
+    fn visual(&mut self, device: &IDCompositionDesktopDevice) -> Option<IDCompositionVisual2> {
+        self.attach(device)
+            .map_err(|err| report(&self.ctx, "renderContextFailed", err))
+            .ok()
+    }
+    fn placed(&mut self, at: Option<Placement>) {
+        let size = at.as_ref().map_or((0, 0), |p| p.size);
+        if let (Some(v), Some(p)) = (&self.visual, at) {
+            if let Err(err) = unsafe { v.SetTransform2(&p.matrix) } {
+                report(&self.ctx, "renderContextFailed", err);
+            }
+        }
+        if size != self.size {
+            self.size = size;
+            self.send(Message::Size(size.0.max(0) as u32, size.1.max(0) as u32));
+        }
+    }
+    fn set_prop(&mut self, name: &str, value: Option<&Value>) {
+        let text = value.and_then(Value::as_str).unwrap_or("").trim();
+        match name {
+            "hwdec" => {
+                self.options.hwdec = if text.is_empty() { "auto-safe" } else { text }.into();
+                self.send(Message::Property("hwdec", self.options.hwdec.clone()));
+            }
+            "subFontsDir" => {
+                self.options.fonts = text.into();
+                self.send(Message::Property("sub-fonts-dir", text.into()));
+            }
+            "mpvConfigDir" => self.options.config = text.into(),
+            "initialShaders" => self.options.shaders = parse_shader_list(value),
+            _ => {}
+        }
+    }
+    fn command(&mut self, name: &str, args: &Value) {
+        match name {
+            "load" => {
+                if let Some(req) = parse_load_request(args) {
+                    if self.sender.is_none() {
+                        self.pending = Some(req);
+                    } else {
+                        self.send(Message::Load(req));
+                    }
+                }
+            }
+            "stop" if self.sender.is_none() => self.pending = None,
+            "setShaders" if self.sender.is_none() => {
+                self.options.shaders = parse_shader_list(args.get("shaders"))
+            }
+            _ => self.send(Message::Command(name.into(), args.clone())),
+        }
+    }
+}
+
+fn create_swap_chain() -> Result<(ID3D11Device, IDXGISwapChain1)> {
+    let mut device = None;
+    // Keep mpv's immediate context independent of the host's Direct2D state.
+    unsafe {
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            Default::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )?;
+        let device = device.ok_or("D3D11 device unavailable")?;
+        let factory: IDXGIFactory2 = CreateDXGIFactory2(Default::default())?;
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: 2,
+            Height: 2,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+            ..Default::default()
+        };
+        let swap = factory.CreateSwapChainForComposition(&device, &desc, None)?;
+        Ok((device, swap))
+    }
+}
+
+struct Client(*mut mpv_handle);
+impl Drop for Client {
+    fn drop(&mut self) {
+        unsafe { mpv_terminate_destroy(self.0) }
+    }
+}
+
+fn session(
+    ctx: &ComponentContext,
+    options: Options,
+    device: ID3D11Device,
+    swap: IDXGISwapChain1,
+    rx: mpsc::Receiver<Message>,
+) -> Result<()> {
+    let handle = unsafe { mpv_create() };
+    if handle.is_null() {
+        ctx.emit("error", json!({"code":"createPlayerFailed"}));
+        return Ok(());
+    }
+    let _client = Client(handle);
+    let hwdec = if options.hwdec.is_empty() {
+        "auto-safe"
+    } else {
+        &options.hwdec
+    };
+    let external = initialize_player(
+        handle,
+        hwdec,
+        &options.fonts,
+        &options.config,
+        &options.shaders,
+        ctx,
+    )?;
+    observe_playback(handle);
+    let alive = Arc::new(AtomicBool::new(true));
+    let pending = Arc::new(Mutex::new(None));
+    let sessions = Arc::new(Mutex::new(HashMap::new()));
+    let client = Arc::new(HandlePtr(handle));
+    // Client must outlive both the event reader and the render context.
+    thread::scope(|scope| {
+        let (sizes, changes) = mpsc::channel();
+        let (ready, started) = mpsc::channel();
+        let renderer = client.clone();
+        let running = alive.clone();
+        let render = scope.spawn(move || {
+            if let Err(err) = render_loop(renderer, device, swap, changes, ready) {
+                report(ctx, "renderContextFailed", err);
+            }
+            running.store(false, Ordering::Release);
+        });
+        if started.recv().is_err() {
+            return;
+        }
+        let events = (
+            client,
+            alive.clone(),
+            ctx.clone(),
+            pending.clone(),
+            sessions.clone(),
+        );
+        scope.spawn(move || run_mpv_event_loop(events.0, events.1, events.2, events.3, events.4));
+        ctx.emit(
+            "ready",
+            json!({"backend":"d3d11","apiVersion":client_api_version_string()}),
+        );
+        while alive.load(Ordering::Acquire) {
+            let msg = match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                Ok(msg) => msg,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            match msg {
+                Message::Size(w, h) => {
+                    if sizes.send((w, h)).is_err() {
+                        break;
+                    }
+                    render.thread().unpark();
+                }
+                Message::Load(req) => {
+                    apply_load_request_raw(handle, &pending, &sessions, &req, ctx)
+                }
+                Message::Property(name, value) => {
+                    let _ = unsafe { set_property_str(handle, name, &value) };
+                }
+                Message::Command(name, args) if name == "setShaders" && !external => {
+                    let shaders = parse_shader_list(args.get("shaders"));
+                    let result = resolve_builtin_shaders_dir()
+                        .ok_or_else(|| "builtin shaders directory unavailable".to_string())
+                        .and_then(|dir| unsafe { apply_builtin_shaders(handle, &dir, &shaders) });
+                    ctx.emit(
+                        "debug",
+                        match result {
+                            Ok(list) => json!({"kind":"setShaders","ok":true,"glslShaders":list}),
+                            Err(err) => json!({"kind":"setShaders","ok":false,"error":err}),
+                        },
+                    );
+                }
+                Message::Command(name, args) => playback_command(handle, &name, &args),
+            }
+        }
+        alive.store(false, Ordering::Release);
+        unsafe { mpv_wakeup(handle) };
+        drop(sizes);
+        render.thread().unpark();
+    });
+    Ok(())
+}
+
+// libmpv v0.42.0 render.h and render_d3d11.h. Both backend parameters
+// contain a single borrowed COM pointer, valid for the duration of the call.
+const SKIP_RENDERING: i32 = 13;
+const D3D11_INIT: i32 = 21;
+const D3D11_FBO: i32 = 22;
+#[repr(C)]
+struct D3DParam {
+    object: *mut c_void,
+}
+fn param(type_: i32, data: *mut c_void) -> mpv_render_param {
+    mpv_render_param { type_, data }
+}
+fn end() -> mpv_render_param {
+    param(MPV_RENDER_PARAM_INVALID, ptr::null_mut())
+}
+fn check(rc: i32) -> Result<()> {
+    if rc < 0 {
+        return Err(error_message(rc).into());
+    }
+    Ok(())
+}
+
+struct Renderer {
+    raw: *mut mpv_render_context,
+    wake: Box<thread::Thread>,
+}
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        unsafe {
+            mpv_render_context_set_update_callback(self.raw, None, ptr::null_mut());
+            mpv_render_context_free(self.raw);
+        }
+    }
+}
+
+unsafe extern "C" fn wake(ctx: *mut c_void) {
+    // Renderer unregisters this callback before releasing its boxed thread.
+    unsafe { (&*ctx.cast::<thread::Thread>()).unpark() };
+}
+
+fn render_loop(
+    client: Arc<HandlePtr>,
+    device: ID3D11Device,
+    swap: IDXGISwapChain1,
+    changes: mpsc::Receiver<(u32, u32)>,
+    ready: mpsc::Sender<()>,
+) -> Result<()> {
+    // Only this thread touches the immediate context. All blocking libmpv
+    // client operations run on the control and event threads.
+    unsafe {
+        let mut init = D3DParam {
+            object: device.as_raw(),
+        };
+        let mut params = [
+            param(
+                MPV_RENDER_PARAM_API_TYPE,
+                c"d3d11".as_ptr().cast_mut().cast(),
+            ),
+            param(D3D11_INIT, ptr::from_mut(&mut init).cast()),
+            end(),
+        ];
+        let mut raw = ptr::null_mut();
+        check(mpv_render_context_create(
+            &mut raw,
+            client.0,
+            params.as_mut_ptr(),
+        ))?;
+        let mut renderer = Renderer {
+            raw,
+            wake: Box::new(thread::current()),
+        };
+        mpv_render_context_set_update_callback(
+            raw,
+            Some(wake),
+            ptr::from_mut(&mut *renderer.wake).cast(),
+        );
+        ready.send(())?;
+        let mut visible = false;
+        loop {
+            let mut resize = None;
+            loop {
+                match changes.try_recv() {
+                    Ok(size) => resize = Some(size),
+                    Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                }
+            }
+            if let Some((w, h)) = resize {
+                visible = w > 0 && h > 0;
+                if visible {
+                    swap.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, Default::default())?;
+                }
+            }
+            let fresh = mpv_render_context_update(raw) & MPV_RENDER_UPDATE_FRAME != 0;
+            if fresh && !visible {
+                let mut skip = 1i32;
+                let mut args = [
+                    param(SKIP_RENDERING, ptr::from_mut(&mut skip).cast()),
+                    end(),
+                ];
+                check(mpv_render_context_render(raw, args.as_mut_ptr()))?;
+            } else if visible && (fresh || resize.is_some()) {
+                let texture: ID3D11Texture2D = swap.GetBuffer(0)?;
+                let mut fbo = D3DParam {
+                    object: texture.as_raw(),
+                };
+                let mut args = [param(D3D11_FBO, ptr::from_mut(&mut fbo).cast()), end()];
+                check(mpv_render_context_render(raw, args.as_mut_ptr()))?;
+                // mpv already paces frames. Waiting for vblank here stalls
+                // playback when the compositor throttles the window.
+                swap.Present(0, Default::default()).ok()?;
+            }
+            thread::park();
+        }
+    }
+}

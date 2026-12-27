@@ -1,7 +1,10 @@
 //! libmpv session logic shared by the native video surfaces.
 use crate::mpv_ffi::{self, *};
 use nexus_diagnostics::{Event, record};
+#[cfg(target_os = "linux")]
 use nsh_platform_linux::ComponentContext;
+#[cfg(windows)]
+use nsh_platform_windows::ComponentContext;
 use serde_json::{Value as JsonValue, json};
 use std::collections::HashMap;
 use std::ffi::{CStr, c_int};

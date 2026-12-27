@@ -12,6 +12,13 @@ nexus-diagnostics = { path = "../nexus-diagnostics" }
 nsh-core = "0.11.0"
 serde_json = "1"
 
+[target.'cfg(windows)'.dependencies]
+nsh-platform-windows = { version = "0.11.1", default-features = false }
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D",
+] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 flume = "0.12"
 gtk4 = { version = "0.11", features = ["v4_16"] }

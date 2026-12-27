@@ -79,7 +79,7 @@ export interface MpvSurfaceEvents {
 }
 
 /**
- * Native Linux GTK 4 `GtkGLArea` + `libmpv` OpenGL render surface.
+ * Native libmpv surface on Linux (Wayland or GTK) and Windows (D3D11).
  * Registered by `ext/nexus-mpv` under `"nexus/mpv-surface"`.
  */
 export const MpvSurface = nativeComponent<MpvSurfaceProps, MpvSurfaceEvents>(
