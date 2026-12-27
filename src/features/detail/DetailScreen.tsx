@@ -1,3 +1,4 @@
+import { MotionPopover } from "../../components/MotionPopover";
 import { t } from "nsh/i18n";
 import { similarCards } from "../media/catalog";
 import { mediaLayout } from "../../theme/media";
@@ -5,7 +6,6 @@ import { Image, Scroll, Text, View, signal } from "nsh";
 import {
   Button,
   Input,
-  Popover,
   PopoverContent,
   Select,
   Separator,
@@ -842,12 +842,12 @@ export function DetailScreen(props: DetailScreenProps) {
 
                             {connected ? (
                               <View style={{ flexDirection: "row", gap: 6 }}>
-                                <Popover
+                                <MotionPopover
                                   open={editor?.trackerId === id && editor.context === context}
                                   onOpenChange={(e) => e.open ? openEditor() : edit.set(null)}
-                                  side="left"
+                                  placement="left"
                                   align="start"
-                                  sideOffset={8}
+                                  offset={8}
                                   trigger={
                                     <Button
                                       label={detailTrackerSaving()[id] ? "提交中…" : "状态与评分"}
@@ -899,14 +899,14 @@ export function DetailScreen(props: DetailScreenProps) {
                                       ))}
                                     </View>
                                   </PopoverContent>
-                                </Popover>
+                                </MotionPopover>
 
-                                <Popover
+                                <MotionPopover
                                   open={target?.id === id && target.context === context}
                                   onOpenChange={(e) => e.open ? openBinding() : binding.set(null)}
-                                  side="left"
+                                  placement="left"
                                   align="start"
-                                  sideOffset={8}
+                                  offset={8}
                                   trigger={
                                     <Button
                                       label={boundId ? "重绑" : "绑定"}
@@ -969,7 +969,7 @@ export function DetailScreen(props: DetailScreenProps) {
                                       </View>
                                     ) : null}
                                   </PopoverContent>
-                                </Popover>
+                                </MotionPopover>
                               </View>
                             ) : null}
                           </View>

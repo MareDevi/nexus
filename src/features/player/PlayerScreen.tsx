@@ -1,3 +1,4 @@
+import { MotionPopover } from "../../components/MotionPopover";
 import {
   computed,
   effect,
@@ -10,7 +11,6 @@ import {
 import { currentWindow } from "nsh/desktop";
 import {
   Button,
-  Popover,
   PopoverContent,
   Separator,
   Slider,
@@ -801,12 +801,12 @@ export function PlayerScreen(props: PlayerScreenProps) {
 
             {/* Right group: speed, tracks, stats HUD, fullscreen */}
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Popover
+              <MotionPopover
                 open={playerActivePopover() === "speed"}
                 onOpenChange={(e) => setActivePlayerPopover(e.open ? "speed" : null)}
-                side="top"
+                placement="top"
                 align="end"
-                sideOffset={10}
+                offset={10}
                 trigger={
                   <Button
                     label={`${playerSpeed().toFixed(2).replace(/\.00$/, ".0")}×`}
@@ -832,14 +832,14 @@ export function PlayerScreen(props: PlayerScreenProps) {
                     />
                   ))}
                 </PopoverContent>
-              </Popover>
+              </MotionPopover>
 
-              <Popover
+              <MotionPopover
                 open={playerActivePopover() === "tracks"}
                 onOpenChange={(e) => setActivePlayerPopover(e.open ? "tracks" : null)}
-                side="top"
+                placement="top"
                 align="end"
-                sideOffset={10}
+                offset={10}
                 trigger={
                   <Button
                     label="音轨与字幕"
@@ -890,7 +890,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                     />
                   ))}
                 </PopoverContent>
-              </Popover>
+              </MotionPopover>
 
               <Button
                 label="统计信息"

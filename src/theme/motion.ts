@@ -46,3 +46,11 @@ export const cardFeedback = {
   pressed: { opacity: 0.7, transitionDuration: 0 },
   focus: { outlineWidth: 2, outlineOffset: 2, outlineColor: "var(--ring)" },
 } as const;
+
+export function popupTransition(open: boolean) {
+  return {
+    transitionProperty: "opacity, transform",
+    transitionDuration: reducedMotion() ? 0 : open ? duration.enter : duration.exit,
+    transitionTimingFunction: open ? "ease-out" : "ease-in",
+  } as const;
+}
