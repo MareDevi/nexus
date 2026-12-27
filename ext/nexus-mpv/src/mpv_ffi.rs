@@ -371,8 +371,10 @@ pub fn materialize_embedded_shaders_to(target_dir: &std::path::Path) -> Result<s
     for &(name, bytes) in EMBEDDED_BUILTIN_SHADERS {
         let dest = target_dir.join(name);
         let needs_write = match std::fs::metadata(&dest) {
-            Ok(meta) => !meta.is_file() || meta.len() != bytes.len() as u64,
-            Err(_) => true,
+            Ok(meta) if meta.is_file() && meta.len() == bytes.len() as u64 => {
+                std::fs::read(&dest).ok().as_deref() != Some(bytes)
+            }
+            _ => true,
         };
         if needs_write {
             let tmp = target_dir.join(format!(".{name}.{}.tmp", std::process::id()));
@@ -972,5 +974,28 @@ mod tests {
 
             mpv_terminate_destroy(handle);
         }
+    }
+
+    #[test]
+    fn materialize_embedded_shaders_refreshes_same_length_content_changes() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "nexus-shader-refresh-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+
+        materialize_embedded_shaders_to(&temp_dir).expect("initial materialize");
+        let target = temp_dir.join("CfL_Prediction.glsl");
+        let original = std::fs::read(&target).expect("read materialized shader");
+        let mut stale = original.clone();
+        stale[0] = if stale[0] == b'/' { b'#' } else { b'/' };
+        assert_eq!(stale.len(), original.len());
+        std::fs::write(&target, &stale).expect("write same-length stale shader");
+
+        materialize_embedded_shaders_to(&temp_dir).expect("refresh materialize");
+        let refreshed = std::fs::read(&target).expect("read refreshed shader");
+        assert_eq!(refreshed, original);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

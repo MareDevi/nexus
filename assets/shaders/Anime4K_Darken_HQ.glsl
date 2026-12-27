@@ -62,7 +62,7 @@ float comp_gaussian_x() {
 		float di = float(i - KERNELHALFSIZE);
 		float gf = gaussian(di, SPATIAL_SIGMA, 0.0);
 		
-		g = g + LINELUMA_texOff(vec2(di, 0.0)).x * gf;
+		g = g + (LINELUMA_mul * textureLod(LINELUMA_raw, LINELUMA_pos + LINELUMA_pt * vec2(di, 0.0), 0.0)).x * gf;
 		gn = gn + gf;
 		
 	}
@@ -102,7 +102,7 @@ float comp_gaussian_y() {
 		float di = float(i - KERNELHALFSIZE);
 		float gf = gaussian(di, SPATIAL_SIGMA, 0.0);
 		
-		g = g + LINEKERNEL_texOff(vec2(0.0, di)).x * gf;
+		g = g + (LINEKERNEL_mul * textureLod(LINEKERNEL_raw, LINEKERNEL_pos + LINEKERNEL_pt * vec2(0.0, di), 0.0)).x * gf;
 		gn = gn + gf;
 		
 	}
@@ -141,7 +141,7 @@ float comp_gaussian_x() {
 		float di = float(i - KERNELHALFSIZE);
 		float gf = gaussian(di, SPATIAL_SIGMA, 0.0);
 		
-		g = g + LINEKERNEL_texOff(vec2(di, 0.0)).x * gf;
+		g = g + (LINEKERNEL_mul * textureLod(LINEKERNEL_raw, LINEKERNEL_pos + LINEKERNEL_pt * vec2(di, 0.0), 0.0)).x * gf;
 		gn = gn + gf;
 		
 	}
@@ -178,7 +178,7 @@ float comp_gaussian_y() {
 		float di = float(i - KERNELHALFSIZE);
 		float gf = gaussian(di, SPATIAL_SIGMA, 0.0);
 		
-		g = g + LINEKERNEL_texOff(vec2(0.0, di)).x * gf;
+		g = g + (LINEKERNEL_mul * textureLod(LINEKERNEL_raw, LINEKERNEL_pos + LINEKERNEL_pt * vec2(0.0, di), 0.0)).x * gf;
 		gn = gn + gf;
 		
 	}

@@ -104,7 +104,7 @@ float comp_gaussian_x() {
 		float di = float(i - KERNELHALFSIZE);
 		float gf = gaussian(di, SPATIAL_SIGMA, 0.0);
 		
-		g = g + LINESOBEL_texOff(vec2(di, 0.0)).x * gf;
+		g = g + (LINESOBEL_mul * textureLod(LINESOBEL_raw, LINESOBEL_pos + LINESOBEL_pt * vec2(di, 0.0), 0.0)).x * gf;
 		gn = gn + gf;
 		
 	}
@@ -144,7 +144,7 @@ float comp_gaussian_y() {
 		float di = float(i - KERNELHALFSIZE);
 		float gf = gaussian(di, SPATIAL_SIGMA, 0.0);
 		
-		g = g + LINESOBEL_texOff(vec2(0.0, di)).x * gf;
+		g = g + (LINESOBEL_mul * textureLod(LINESOBEL_raw, LINESOBEL_pos + LINESOBEL_pt * vec2(0.0, di), 0.0)).x * gf;
 		gn = gn + gf;
 		
 	}

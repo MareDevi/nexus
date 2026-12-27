@@ -43,7 +43,7 @@ vec4 hook() {
 //!SAVE MMKERNEL
 //!COMPONENTS 1
 
-#define L_tex LINELUMA_tex
+#define L_tex(pos) (LINELUMA_mul * textureLod(LINELUMA_raw, pos, 0.0))
 
 #define SIGMA 1.0
 
@@ -82,7 +82,7 @@ vec4 hook() {
 //!SAVE MMKERNEL
 //!COMPONENTS 1
 
-#define L_tex MMKERNEL_tex
+#define L_tex(pos) (MMKERNEL_mul * textureLod(MMKERNEL_raw, pos, 0.0))
 
 #define SIGMA 1.0
 
@@ -120,7 +120,7 @@ vec4 hook() {
 //!SAVE MMKERNEL
 //!COMPONENTS 1
 
-#define L_tex MMKERNEL_tex
+#define L_tex(pos) (MMKERNEL_mul * textureLod(MMKERNEL_raw, pos, 0.0))
 
 #define SIGMA 0.4
 
@@ -158,7 +158,7 @@ vec4 hook() {
 //!SAVE MMKERNEL
 //!COMPONENTS 1
 
-#define L_tex MMKERNEL_tex
+#define L_tex(pos) (MMKERNEL_mul * textureLod(MMKERNEL_raw, pos, 0.0))
 
 #define SIGMA 0.4
 
@@ -225,7 +225,7 @@ vec4 hook() {
 //!SAVE LUMAD
 //!COMPONENTS 2
 
-#define L_tex LINELUMA_tex
+#define L_tex(pos) (LINELUMA_mul * textureLod(LINELUMA_raw, pos, 0.0))
 
 vec4 hook() {
 	vec2 d = HOOKED_pt;
@@ -305,7 +305,7 @@ vec4 hook() {
 //!SAVE LUMADG
 //!COMPONENTS 1
 
-#define L_tex LUMAD_tex
+#define L_tex(pos) (LUMAD_mul * textureLod(LUMAD_raw, pos, 0.0))
 
 #define SIGMA (HOOKED_size.y / 1080.0) * 2.0
 #define KERNELSIZE (SIGMA * 2.0 + 1.0)
@@ -338,7 +338,7 @@ vec4 hook() {
 //!SAVE LUMAD
 //!COMPONENTS 1
 
-#define L_tex LUMADG_tex
+#define L_tex(pos) (LUMADG_mul * textureLod(LUMADG_raw, pos, 0.0))
 
 #define SIGMA (HOOKED_size.y / 1080.0) * 2.0
 #define KERNELSIZE (SIGMA * 2.0 + 1.0)
@@ -536,7 +536,7 @@ vec4 hook() {
 //!SAVE MMKERNEL
 //!COMPONENTS 3
 
-#define L_tex MMKERNEL_tex
+#define L_tex(pos) (MMKERNEL_mul * textureLod(MMKERNEL_raw, pos, 0.0))
 
 float max3v(float a, float b, float c) {
 	return max(max(a, b), c);
