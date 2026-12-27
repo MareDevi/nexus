@@ -214,11 +214,18 @@ export function pokePlayerOsd(delayMs = 2500): void {
   clearOsdHideTimer();
   osdHideTimer = setTimeout(() => {
     osdHideTimer = null;
-    if (playerPointerInOsd() || playerActivePopover() !== null || playerPaused() || playerScrubPreview() !== null) {
+    if (osdFocused || playerPointerInOsd() || playerActivePopover() !== null || playerPaused() || playerScrubPreview() !== null) {
       return;
     }
     playerOsdVisible.set(false);
   }, delayMs);
+}
+
+let osdFocused = false;
+
+export function setOsdFocus(focused: boolean): void {
+  osdFocused = focused;
+  if (!endingSession) pokePlayerOsd();
 }
 
 export function setPointerInOsd(inside: boolean): void {
@@ -472,6 +479,7 @@ async function clearPlaybackSession(generation: number): Promise<void> {
   playerError.set(null);
   playerBuffering.set(false);
   playerActivePopover.set(null);
+  osdFocused = false;
   playerPointerInOsd.set(false);
   playerSkipSegments.set([]);
   playerDismissedSkipKey.set(null);

@@ -1,4 +1,4 @@
-import { Animated, createAnimatedValue, Easing, effect, reduceMotion, untracked } from "nsh";
+import { Animated, computed, createAnimatedValue, Easing, effect, reduceMotion, signal, untracked } from "nsh";
 import { reduceAppMotion } from "./store";
 
 const duration = { fast: 120, enter: 180, exit: 120, change: 220 } as const;
@@ -53,4 +53,44 @@ export function popupTransition(open: boolean) {
     transitionDuration: reducedMotion() ? 0 : open ? duration.enter : duration.exit,
     transitionTimingFunction: open ? "ease-out" : "ease-in",
   } as const;
+}
+
+export function overlayMotion(visible: () => boolean) {
+  const shown = computed(visible);
+  const mounted = signal(false);
+  const opacity = createAnimatedValue(0);
+  const offset = opacity.interpolate({ inputRange: [0, 1], outputRange: [8, 0] });
+  const upward = offset.mul(-1);
+  effect(() => {
+    const open = shown();
+    if (reducedMotion()) {
+      opacity.set(open ? 1 : 0);
+      mounted.set(open);
+      return;
+    }
+    if (!open && !untracked(mounted)) return;
+    if (open) mounted.set(true);
+    const animation = Animated.timing(opacity, {
+      toValue: open ? 1 : 0,
+      duration: open ? duration.enter : duration.exit,
+      easing: open ? Easing.out(Easing.cubic) : Easing.in(Easing.quad),
+    });
+    let current = true;
+    void animation.start(({ finished }) => {
+      if (current && finished && !open && !shown()) mounted.set(false);
+    });
+    return () => {
+      current = false;
+      animation.stop();
+    };
+  });
+  return {
+    mounted,
+    shown,
+    style: (edge: "top" | "bottom") => ({
+      opacity,
+      transform: [{ translateY: edge === "top" ? upward : offset }],
+      pointerEvents: shown() ? "auto" as const : "none" as const,
+    }),
+  };
 }

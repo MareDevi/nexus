@@ -1,3 +1,4 @@
+import { overlayMotion, reducedMotion } from "../../theme/motion";
 import { MotionPopover } from "../../components/MotionPopover";
 import {
   computed,
@@ -64,6 +65,7 @@ import {
   resolvePlayerShortcut,
   setActivePlayerPopover,
   setPointerInOsd,
+  setOsdFocus,
   skipSegmentKey,
   SPEED_PRESETS,
 } from "./store";
@@ -264,6 +266,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
     }
   }
 
+  const controls = overlayMotion(playerOsdVisible);
   const displayPos = computed(() => playerScrubPreview() ?? playerPosition());
   const activeSkipSeg = computed(() => playerScrubPreview() === null ? activeVisibleSkipSegment(playerPosition()) : null);
 
@@ -405,7 +408,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
               borderColor: "rgba(255, 255, 255, 0.14)",
             }}
           >
-            <Spinner />
+            {reducedMotion() ? null : <Spinner />}
             <Text style={{ color: "#f4f4f5", fontSize: 13 }}>
               {playerLoading()
                 ? "正在连接直连视频流…"
@@ -441,11 +444,15 @@ export function PlayerScreen(props: PlayerScreenProps) {
       </View>
 
       {/* Top OSD Bar */}
-      {playerOsdVisible() ? (
+      {controls.mounted() ? (
         <View
+          accessibilityElementsHidden={!controls.shown()}
+          onFocusIn={() => setOsdFocus(true)}
+          onFocusOut={() => setOsdFocus(false)}
           onMouseEnter={() => setPointerInOsd(true)}
           onMouseLeave={() => setPointerInOsd(false)}
           style={{
+            ...controls.style("top"),
             position: "absolute",
             top: 0,
             left: 0,
@@ -642,11 +649,15 @@ export function PlayerScreen(props: PlayerScreenProps) {
       ) : null}
 
       {/* Bottom OSD Controls */}
-      {playerOsdVisible() ? (
+      {controls.mounted() ? (
         <View
+          accessibilityElementsHidden={!controls.shown()}
+          onFocusIn={() => setOsdFocus(true)}
+          onFocusOut={() => setOsdFocus(false)}
           onMouseEnter={() => setPointerInOsd(true)}
           onMouseLeave={() => setPointerInOsd(false)}
           style={{
+            ...controls.style("bottom"),
             position: "absolute",
             left: 0,
             right: 0,
