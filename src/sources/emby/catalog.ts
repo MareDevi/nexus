@@ -60,13 +60,14 @@ export function openEmbyCatalog(session: EmbySessionAuth): Catalog<EmbyMediaItem
         fetchResumeItems(session, 12),
         fetchNextUpItems(session, 12),
         fetchLatestItems(session, 16),
-        Promise.all(views.slice(0, 8).map(async view => {
+        Promise.all(views.map(async view => {
           const items = await fetchLatestItems(session, 16, view.Id).catch(() => []);
           return { view, items };
         })),
       ]);
       return { resume, nextUp, latest, shelves: shelves.filter(shelf => shelf.items.length > 0) };
     },
+    shelf: view => fetchLatestItems(session, 16, view.Id),
     list: query => fetchLibraryItems(session, query),
     detail: id => fetchItemDetail(session, id),
     similar: id => fetchSimilarItems(session, id, 14).catch(() => []),

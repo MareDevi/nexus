@@ -64,6 +64,7 @@ export interface Catalog<T extends WorkMetadata, V> {
     latest: T[];
     shelves: { view: V; items: T[] }[];
   }>;
+  shelf?(view: V): Promise<T[]>;
   list(query: CatalogQuery): Promise<CatalogPage<T>>;
   search(query: string): Promise<MediaCard[]>;
   detail(id: string): Promise<T>;

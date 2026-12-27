@@ -16,6 +16,8 @@ import {
 } from "../../lib/trackers/store";
 import { LruSwrCache, parseJsonSafe } from "./cache";
 import { FavoriteWriteQueue, type FavoriteToggleResult } from "./favoriteQueue";
+import { loadShelvesInBatches, splitShelfBatches } from "./homeBatch";
+import { activeHiddenHomeLibraryIds } from "../../lib/config";
 
 export type { FavoriteToggleResult };
 
@@ -228,12 +230,39 @@ export async function loadHomeFeed(force = false): Promise<void> {
         activeLibraryViews.set(views);
       }
 
-      const snap = { views, ...await catalog.home(views) };
+      const hiddenIds = activeHiddenHomeLibraryIds();
+      const batches = splitShelfBatches(views, hiddenIds, 6, 4);
+      const firstViews = batches[0] ?? [];
+      const remainingViews = batches.slice(1).flat();
+
+      const firstSnap = { views, ...await catalog.home(firstViews) };
       if (!current()) return;
-      applyHomeSnapshot(snap);
-      homeCache.set(cacheKey, snap);
+      applyHomeSnapshot(firstSnap);
+      homeCache.set(cacheKey, firstSnap);
       record("library.refresh", sid, { ms: Date.now() - begin });
-      writeSnapshot(cacheKey, snap);
+      writeSnapshot(cacheKey, firstSnap);
+
+      if (remainingViews.length > 0 && catalog.shelf) {
+        const fetchShelf = catalog.shelf;
+        const baseShelves = [...firstSnap.shelves];
+        void loadShelvesInBatches(
+          remainingViews,
+          hiddenIds,
+          (view) => fetchShelf(view),
+          {
+            initialSize: 4,
+            batchSize: 4,
+            isCurrent: current,
+            onBatch: (extraShelves) => {
+              const merged = [...baseShelves, ...extraShelves];
+              homeShelves.set(merged);
+              const fullSnap: HomeSnapshot = { ...firstSnap, shelves: merged };
+              homeCache.set(cacheKey, fullSnap);
+              writeSnapshot(cacheKey, fullSnap);
+            },
+          },
+        );
+      }
     });
   } catch (err) {
     if (!current()) return;

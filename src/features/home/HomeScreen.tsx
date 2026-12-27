@@ -4,7 +4,9 @@ import { t } from "nsh/i18n";
 import { mediaLayout } from "../../theme/media";
 import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
 import { ContextMenu, MenuItem, MenuSeparator } from "nsh/base";
-import { Button, Skeleton } from "nsh-shadcn";
+import { Button, PopoverContent, Skeleton, Switch } from "nsh-shadcn";
+import { MotionPopover } from "../../components/MotionPopover";
+import { activeHiddenHomeLibraryIds, setHomeLibraryVisible, showAllHomeLibraries } from "../../lib/config";
 import { HorizontalShelf } from "../../components/media/HorizontalShelf";
 import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
 import { duplicateItemIds } from "../../components/media/posterMotion";
@@ -12,6 +14,8 @@ import type { MediaCard } from "../../sources/catalog";
 import { collections, shelves, latestCards, resumeCards, nextUpCards } from "../media/catalog";
 import {
   browsePosition,
+  homeShelves,
+  loadHomeFeed,
   markResumeItemPlayed,
   removeResumeItem,
   showHomeSkeleton,
@@ -37,6 +41,14 @@ export interface HomeScreenProps extends PosterNavigation {
 export function HomeScreen(props: HomeScreenProps) {
   const heroIndex = signal(browsePosition.hero);
   const heroDirection = signal<-1 | 0 | 1>(0);
+  const manageShelvesOpen = signal(false);
+
+  function handleToggleHomeShelf(libraryId: string, visible: boolean) {
+    setHomeLibraryVisible(libraryId, visible);
+    if (visible && !homeShelves().some((s) => s.view.Id === libraryId)) {
+      void loadHomeFeed(true);
+    }
+  }
   function selectHero(index: number, direction: -1 | 0 | 1 = 0) {
     heroDirection.set(direction);
     browsePosition.hero = index;
@@ -371,7 +383,72 @@ export function HomeScreen(props: HomeScreenProps) {
             ) : null}
 
             {collections().length > 0 ? (
-              <HorizontalShelf {...shelfPosition("mine")} title={t("library.mine")} cardWidth={mediaLayout.poster.library}>
+              <HorizontalShelf
+                {...shelfPosition("mine")}
+                title={t("library.mine")}
+                cardWidth={mediaLayout.poster.library}
+                action={
+                  <MotionPopover
+                    open={manageShelvesOpen()}
+                    onOpenChange={(e) => manageShelvesOpen.set(e.open)}
+                    placement="bottom"
+                    align="end"
+                    offset={uiLayout.homeManagePopover.offset}
+                    trigger={
+                      <Button
+                        style={transition()}
+                        label={t("library.manageHomeShelves")}
+                        icon="settings-2"
+                        variant="ghost"
+                        size="sm"
+                        onPress={() => manageShelvesOpen.set(!manageShelvesOpen())}
+                      />
+                    }
+                  >
+                    <PopoverContent class="p-3" style={{ width: uiLayout.homeManagePopover.width }}>
+                      <View class="gap-2.5">
+                        <View class="flex-row items-center justify-between gap-2">
+                          <Text class="text-foreground font-semibold text-xs">
+                            {t("library.homeShelvesTitle")}
+                          </Text>
+                          {activeHiddenHomeLibraryIds().size > 0 ? (
+                            <Button
+                              label={t("library.showAllShelves")}
+                              variant="ghost"
+                              size="sm"
+                              onPress={() => {
+                                showAllHomeLibraries();
+                                void loadHomeFeed(true);
+                              }}
+                            />
+                          ) : null}
+                        </View>
+                        <Text class="text-muted-foreground text-xs">{t("library.homeShelvesHint")}</Text>
+                        <Scroll style={{ maxHeight: uiLayout.homeManagePopover.maxListHeight }} smoothWheel>
+                          <View class="gap-2">
+                            {collections().map((view) => {
+                              const visible = () => !activeHiddenHomeLibraryIds().has(view.id);
+                              return (
+                                <View class="flex-row items-center justify-between gap-2 py-0.5">
+                                  <Text class="text-foreground text-xs flex-1 min-w-0 line-clamp-1">
+                                    {view.title}
+                                  </Text>
+                                  <Switch
+                                    checked={visible()}
+                                    size="sm"
+                                    accessibilityLabel={view.title}
+                                    onCheckedChange={(e) => handleToggleHomeShelf(view.id, e.checked)}
+                                  />
+                                </View>
+                              );
+                            })}
+                          </View>
+                        </Scroll>
+                      </View>
+                    </PopoverContent>
+                  </MotionPopover>
+                }
+              >
                 {collections().map((view) => {
                   const coverUrl = view.cover;
                   return (

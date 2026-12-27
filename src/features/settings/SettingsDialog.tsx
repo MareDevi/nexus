@@ -74,7 +74,16 @@ import {
   savedServers,
 } from "../../lib/emby/store";
 import type { EmbyServerConfig } from "../../lib/emby/types";
-import { changeLanguage, language, persistAppConfig } from "../../lib/config";
+import {
+  activeHiddenHomeLibraryIds,
+  changeLanguage,
+  language,
+  persistAppConfig,
+  setHomeLibraryVisible,
+  showAllHomeLibraries,
+} from "../../lib/config";
+import { collections } from "../media/catalog";
+import { homeShelves, loadHomeFeed } from "../media/store";
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
 import { ServerCardList } from "../servers/ServerCardList";
 
@@ -424,6 +433,53 @@ export function SettingsDialog(props: SettingsDialogProps) {
                         persistAppConfig();
                       }}
                     />
+                  </View>
+
+                  <Separator />
+
+                  <View class="gap-2.5">
+                    <View class="flex-row items-center justify-between gap-2">
+                      <View class="flex-1 gap-0.5">
+                        <Text class="text-foreground font-medium text-sm">{t("library.homeShelvesTitle")}</Text>
+                        <Text class="text-muted-foreground text-xs">{t("library.homeShelvesHint")}</Text>
+                      </View>
+                      {activeHiddenHomeLibraryIds().size > 0 ? (
+                        <Button
+                          label={t("library.showAllShelves")}
+                          variant="outline"
+                          size="sm"
+                          onPress={() => {
+                            showAllHomeLibraries();
+                            void loadHomeFeed(true);
+                          }}
+                        />
+                      ) : null}
+                    </View>
+                    {collections().length === 0 ? (
+                      <Text class="text-muted-foreground text-xs">{t("library.homeShelvesEmpty")}</Text>
+                    ) : (
+                      <View class="gap-2">
+                        {collections().map((view) => {
+                          const visible = () => !activeHiddenHomeLibraryIds().has(view.id);
+                          return (
+                            <View class="flex-row items-center justify-between gap-3 py-1">
+                              <Text class="text-foreground text-sm flex-1 min-w-0 line-clamp-1">{view.title}</Text>
+                              <Switch
+                                checked={visible()}
+                                size="sm"
+                                accessibilityLabel={view.title}
+                                onCheckedChange={(e) => {
+                                  setHomeLibraryVisible(view.id, e.checked);
+                                  if (e.checked && !homeShelves().some((s) => s.view.Id === view.id)) {
+                                    void loadHomeFeed(true);
+                                  }
+                                }}
+                              />
+                            </View>
+                          );
+                        })}
+                      </View>
+                    )}
                   </View>
                 </View>
               ) : null}

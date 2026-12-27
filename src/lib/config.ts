@@ -40,12 +40,43 @@ interface PersistedNexusConfig {
   theme: ThemePreferences;
   playback?: PlaybackPreferences;
   trackers?: TrackerPreferences;
+  hiddenHomeLibraries?: Record<string, string[]>;
 }
 
 export const savedServers = signal<EmbyServerConfig[]>([]);
 export const activeServerId = signal<string | null>(null);
+export const hiddenHomeLibraries = signal<Record<string, string[]>>({});
 export const deviceIdSignal = signal<string>(DeviceInfo.generateDeviceId());
 export const deviceNameSignal = signal<string>(DeviceInfo.deviceName());
+
+export function activeHiddenHomeLibraryIds(): Set<string> {
+  const serverId = activeServerId();
+  if (!serverId) return new Set();
+  return new Set(hiddenHomeLibraries()[serverId] ?? []);
+}
+
+export function setHomeLibraryVisible(libraryId: string, visible: boolean): void {
+  const serverId = activeServerId();
+  if (!serverId) return;
+  const current = hiddenHomeLibraries();
+  const prevList = current[serverId] ?? [];
+  const nextSet = new Set(prevList);
+  if (visible) nextSet.delete(libraryId);
+  else nextSet.add(libraryId);
+  const nextMap = { ...current, [serverId]: [...nextSet] };
+  hiddenHomeLibraries.set(nextMap);
+  if (!persistAppConfig()) hiddenHomeLibraries.set(current);
+}
+
+export function showAllHomeLibraries(): void {
+  const serverId = activeServerId();
+  if (!serverId) return;
+  const current = hiddenHomeLibraries();
+  if (!(current[serverId]?.length)) return;
+  const nextMap = { ...current, [serverId]: [] };
+  hiddenHomeLibraries.set(nextMap);
+  if (!persistAppConfig()) hiddenHomeLibraries.set(current);
+}
 
 export function activeServer(): EmbyServerConfig | null {
   const id = activeServerId();
@@ -71,6 +102,7 @@ export function writeProfile(servers: EmbyServerConfig[], activeId: string | nul
       theme: snapshotThemePreferences(),
       playback: snapshotPlaybackPreferences(),
       trackers,
+      hiddenHomeLibraries: hiddenHomeLibraries(),
     },
     sources: { emby: servers, active: activeId ? { kind: "emby", id: activeId } : null },
   };
@@ -123,6 +155,11 @@ export function bootstrapAppState(): void {
     if (typeof parsed.deviceId === "string" && parsed.deviceId.trim()) deviceIdSignal.set(parsed.deviceId);
     savedServers.set(parsed.servers ?? []);
     activeServerId.set(parsed.activeServerId ?? null);
+    if (parsed.hiddenHomeLibraries && typeof parsed.hiddenHomeLibraries === "object") {
+      hiddenHomeLibraries.set(parsed.hiddenHomeLibraries);
+    } else {
+      hiddenHomeLibraries.set({});
+    }
     hydrateThemePreferences(parsed.theme);
     hydratePlaybackPreferences(parsed.playback);
     const migratedSecrets = hydrateTrackerPreferences(parsed.trackers);

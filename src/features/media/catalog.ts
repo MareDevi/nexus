@@ -1,4 +1,5 @@
 import { computed } from "nsh";
+import { activeHiddenHomeLibraryIds } from "../../lib/config";
 import { activeLibraryViews, activeServer } from "../../lib/emby/store";
 import { sources } from "../../sources";
 import {
@@ -17,10 +18,13 @@ export const collections = computed(() => {
 
 export const shelves = computed(() => {
   const url = activeServer()?.url ?? "";
-  return homeShelves().map(shelf => ({
-    view: sources.emby.collection(url, shelf.view),
-    items: cards(shelf.items),
-  }));
+  const hidden = activeHiddenHomeLibraryIds();
+  return homeShelves()
+    .filter((shelf) => !hidden.has(shelf.view.Id))
+    .map(shelf => ({
+      view: sources.emby.collection(url, shelf.view),
+      items: cards(shelf.items),
+    }));
 });
 
 export const libraryCards = computed(() => cards(libraryItems()));
