@@ -1,9 +1,11 @@
-import { transition } from "../theme/motion";
+import { reducedMotion, transition } from "../theme/motion";
 import { t } from "nsh/i18n";
 import { Text, View } from "nsh";
+import { Tab, Tabs } from "nsh/base";
 import { Button } from "nsh-shadcn";
 
-export type TopRoute = "home" | "library" | "favorites" | "settings";
+const sections = ["home", "library", "favorites"] as const;
+export type TopRoute = (typeof sections)[number] | "settings";
 
 export interface FloatingNavProps {
   route: TopRoute;
@@ -64,32 +66,29 @@ export function FloatingNav(props: FloatingNavProps) {
       </View>
 
       {/* Center floating pill */}
-      <View
-        class="p-1 rounded-full bg-card/85 border border-border"
-        style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
+      <Tabs
+        orientation="horizontal"
+        class="flex-row items-center gap-1 p-1 rounded-full bg-card/85 border border-border"
+        indicatorClass={reducedMotion() ? null : "inset-y-1 rounded-full bg-secondary"}
       >
-        <Button
-          style={transition()}
-          label={t("common.home")}
-          variant={props.route === "home" && !props.showBack ? "secondary" : "ghost"}
-          size="sm"
-          onPress={() => props.onNavigate("home")}
-        />
-        <Button
-          style={transition()}
-          label={t("common.library")}
-          variant={props.route === "library" && !props.showBack ? "secondary" : "ghost"}
-          size="sm"
-          onPress={() => props.onNavigate("library")}
-        />
-        <Button
-          style={transition()}
-          label={t("common.favorites")}
-          variant={props.route === "favorites" && !props.showBack ? "secondary" : "ghost"}
-          size="sm"
-          onPress={() => props.onNavigate("favorites")}
-        />
-      </View>
+        {sections.map(section => {
+          const selected = () => props.route === section && !props.showBack;
+          return (
+            <Tab
+              selected={selected()}
+              class={`h-8 px-3 items-center justify-center rounded-full focus-visible:ring-2 focus-visible:ring-ring active:opacity-70 ${
+                selected() ? (reducedMotion() ? "bg-secondary" : "") : "hover:bg-accent/40"
+              }`}
+              style={transition("opacity")}
+              onPress={() => props.onNavigate(section)}
+            >
+              <Text class={selected() ? "text-sm font-medium text-secondary-foreground" : "text-sm font-medium text-foreground"}>
+                {t(`common.${section}`)}
+              </Text>
+            </Tab>
+          );
+        })}
+      </Tabs>
 
       {/* Right slot: flex: 1 balances left slot for exact centering */}
       <View
