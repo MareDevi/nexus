@@ -1,3 +1,4 @@
+import { contentMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { appInfo, cleanup, Clipboard, computed, Scroll, signal, Text, View } from "nsh";
 import { FileDialog } from "nsh/desktop";
@@ -131,6 +132,7 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
   const verbose = signal(0);
   const more = signal(false);
   const preview = signal("");
+  const panelMotion = contentMotion(() => preview() ? "preview" : tab());
   const version = signal(true);
   const saving = signal(false);
   const active = computed(() => sessions().find((s) => s.sid === session()));
@@ -342,7 +344,7 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
           tab() === 0 && session() ? <Button label="导出本次记录" variant="outline" size="sm" icon="download" onPress={() => prepare()} /> : null}
       </View>
       {preview() ? (
-        <View style={{ flex: 1, gap: 16 }}>
+        <View style={{ flex: 1, gap: 16, ...panelMotion }}>
           <View style={horizontal}>
             <Switch checked={version()} onCheckedChange={(e) => showPreview(e.checked)} />
             <Text class="text-foreground">附带应用版本与系统类型</Text>
@@ -355,10 +357,10 @@ export function DiagnosticsScreen(props: { onBack: () => void }) {
           </Scroll>
         </View>
       ) : (
-        <View style={{ flex: 1, gap: 14 }}>
+        <View style={{ flex: 1, gap: 14, ...panelMotion }}>
           <View class="border-b border-border" style={{ ...horizontal, paddingBottom: 12, flexWrap: "wrap" }}>
             {tabs.map((title, i) => (
-              <Button label={title} variant={tab() === i ? "secondary" : "ghost"} size="sm" onPress={() => switchTab(i)} />
+              <Button style={transition()} label={title} variant={tab() === i ? "secondary" : "ghost"} size="sm" onPress={() => switchTab(i)} />
             ))}
             <View style={{ flex: 1 }} />
             <Text class={memoryOnly() ? "text-destructive" : muted} style={{ fontSize: 12 }}>{health()}</Text>

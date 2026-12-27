@@ -1,3 +1,4 @@
+import { contentMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { Clipboard, reduceMotion, Scroll, Text, View, signal } from "nsh";
 import {
@@ -87,6 +88,7 @@ export interface SettingsScreenProps {
 
 export function SettingsScreen(props: SettingsScreenProps) {
   const section = signal<SettingsSection>("appearance");
+  const sectionMotion = contentMotion(section);
   const pickingDir = signal<"mpv" | "fonts" | null>(null);
   const manualTokens = signal<Record<TrackerId, string>>({
     bangumi: "",
@@ -210,24 +212,28 @@ export function SettingsScreen(props: SettingsScreenProps) {
             <Button
               label={t("common.appearance")}
               icon="settings-2"
+              style={transition()}
               variant={section() === "appearance" ? "secondary" : "ghost"}
               onPress={() => section.set("appearance")}
             />
             <Button
               label={t("common.playback")}
               icon="audio-waveform"
+              style={transition()}
               variant={section() === "playback" ? "secondary" : "ghost"}
               onPress={() => section.set("playback")}
             />
             <Button
               label={t("common.servers")}
               icon="cloud"
+              style={transition()}
               variant={section() === "servers" ? "secondary" : "ghost"}
               onPress={() => section.set("servers")}
             />
             <Button
               label={t("common.trackers")}
               icon="bookmark"
+              style={transition()}
               variant={section() === "trackers" ? "secondary" : "ghost"}
               onPress={() => section.set("trackers")}
             />
@@ -235,7 +241,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
             <Button label={t("common.diagnostics")} icon="file-text" variant="ghost" onPress={props.onDiagnostics} />
           </View>
 
-          <View style={{ flex: 1, gap: 20 }}>
+          <View style={{ flex: 1, gap: 20, ...sectionMotion }}>
             {section() === "appearance" ? (
               <Card>
                 <CardHeader>
