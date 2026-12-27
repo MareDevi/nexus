@@ -5,6 +5,7 @@ import { Scroll, Text, View, signal } from "nsh";
 import {
   Alert,
   AlertDescription,
+  Badge,
   Button,
   Field,
   FieldLabel,
@@ -23,7 +24,11 @@ import {
   scanLanEmbyServers,
   updateSavedServer,
 } from "../../lib/emby/store";
-import type { EmbyServerConfig } from "../../lib/emby/types";
+import {
+  resolveServerKind,
+  type EmbyServerConfig,
+  type MediaServerKind,
+} from "../../lib/emby/types";
 
 const PROTOCOL_ITEMS = [
   { value: "http://", title: "http://" },
@@ -33,7 +38,7 @@ const PROTOCOL_ITEMS = [
 export interface AddServerDialogProps {
   open: boolean;
   editingServer?: EmbyServerConfig | null;
-  prefill?: { url?: string; name?: string } | null;
+  prefill?: { url?: string; name?: string; kind?: MediaServerKind } | null;
   onOpenChange: (open: boolean) => void;
   onConnected: () => void;
 }
@@ -42,6 +47,9 @@ export function AddServerDialog(props: AddServerDialogProps) {
   const panelMotion = dialogPanelMotion(() => props.open);
   const initialTarget = props.editingServer ?? null;
   const initialParsed = parseServerAddressInput(initialTarget?.url ?? props.prefill?.url ?? "");
+  const serverKind = signal<MediaServerKind>(
+    initialTarget ? resolveServerKind(initialTarget) : resolveServerKind(props.prefill?.kind),
+  );
   const customName = signal(initialTarget?.name ?? props.prefill?.name ?? "");
   const protocol = signal<ServerProtocol>(initialParsed.protocol ?? "http://");
   const serverHost = signal(initialParsed.host);
@@ -103,13 +111,20 @@ export function AddServerDialog(props: AddServerDialogProps) {
           username(),
           password(),
           customName(),
+          resolveServerKind(props.editingServer),
         );
         dirty.set(false);
         props.onOpenChange(false);
         toast(t("source.connected", { name: res.server.name }));
         if (res.switchedActive) props.onConnected();
       } else {
-        const server = await connectAndSaveServer(fullUrl, username(), password(), customName());
+        const server = await connectAndSaveServer(
+          fullUrl,
+          username(),
+          password(),
+          customName(),
+          serverKind(),
+        );
         dirty.set(false);
         props.onOpenChange(false);
         toast(t("source.connected", { name: server.name }));
@@ -203,23 +218,70 @@ export function AddServerDialog(props: AddServerDialogProps) {
               <View class="rounded-md bg-muted/40 p-3 gap-2">
                 <Text class="text-xs font-medium text-muted-foreground">{t("source.nearby")}</Text>
                 <View class="flex-row flex-wrap gap-2">
-                  {discoveredServers().map((item) => (
-                    <Button
-                      style={transition()}
-                      label={item.name}
-                      icon="cloud"
-                      size="sm"
-                      variant="outline"
-                      onPress={() => {
-                        customName.set(item.name);
-                        applyAddressPaste(item.address, true);
-                        showAddress.set(true);
-                      }}
-                    />
-                  ))}
+                  {discoveredServers().map((item) => {
+                    const itemKind = resolveServerKind(item.kind);
+                    const kindLabel =
+                      itemKind === "jellyfin" ? t("source.typeJellyfin") : t("source.typeEmby");
+                    return (
+                      <Button
+                        style={transition()}
+                        label={`${item.name} · ${kindLabel}`}
+                        icon="cloud"
+                        size="sm"
+                        variant="outline"
+                        onPress={() => {
+                          serverKind.set(itemKind);
+                          customName.set(item.name);
+                          applyAddressPaste(item.address, true);
+                          showAddress.set(true);
+                        }}
+                      />
+                    );
+                  })}
                 </View>
               </View>
             ) : null}
+
+            <Field>
+              <FieldLabel label={t("source.serverType")} />
+              {isEditing() ? (
+                <View class="flex-row items-center">
+                  <Badge
+                    label={
+                      serverKind() === "jellyfin"
+                        ? t("source.typeJellyfin")
+                        : t("source.typeEmby")
+                    }
+                    variant="secondary"
+                  />
+                </View>
+              ) : (
+                <View class="flex-row items-center gap-2">
+                  <Button
+                    style={transition()}
+                    class="flex-1"
+                    label={t("source.typeEmby")}
+                    size="sm"
+                    variant={serverKind() === "emby" ? "default" : "outline"}
+                    onPress={() => {
+                      serverKind.set("emby");
+                      dirty.set(true);
+                    }}
+                  />
+                  <Button
+                    style={transition()}
+                    class="flex-1"
+                    label={t("source.typeJellyfin")}
+                    size="sm"
+                    variant={serverKind() === "jellyfin" ? "default" : "outline"}
+                    onPress={() => {
+                      serverKind.set("jellyfin");
+                      dirty.set(true);
+                    }}
+                  />
+                </View>
+              )}
+            </Field>
 
             <Field>
               <FieldLabel label={t("source.name")} />

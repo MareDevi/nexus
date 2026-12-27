@@ -3,8 +3,9 @@ import { transition } from "../theme/motion";
 import { subscribePageScroll, uiLayout } from "../theme/layout";
 import { t } from "nsh/i18n";
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button, PopoverContent, Separator, toast } from "nsh-shadcn";
-import { activateSavedServer, activeServerId, savedServers } from "../lib/emby/store";
+import { Badge, Button, PopoverContent, Separator, toast } from "nsh-shadcn";
+import { activateSavedServer, isServerActive, savedServers } from "../lib/emby/store";
+import { resolveServerKind, type MediaServerKind } from "../lib/emby/types";
 
 export interface ServerMenuProps {
   serverName: string;
@@ -14,29 +15,30 @@ export interface ServerMenuProps {
 
 export function ServerMenu(props: ServerMenuProps) {
   const open = signal(false);
-  const switchingId = signal<string | null>(null);
+  const switchingKey = signal<string | null>(null);
 
   const unsubscribeScroll = subscribePageScroll(() => {
     if (open()) open.set(false);
   });
   cleanup(() => unsubscribeScroll());
 
-  async function handleSelect(serverId: string) {
-    if (switchingId()) return;
-    if (serverId === activeServerId()) {
+  async function handleSelect(serverId: string, kind: MediaServerKind) {
+    const key = `${kind}:${serverId}`;
+    if (switchingKey()) return;
+    if (isServerActive({ id: serverId, kind })) {
       open.set(false);
       return;
     }
-    switchingId.set(serverId);
+    switchingKey.set(key);
     try {
-      if (await activateSavedServer(serverId)) {
+      if (await activateSavedServer(serverId, kind)) {
         open.set(false);
         props.onSwitched();
       }
     } catch (err) {
       toast(err instanceof Error ? err.message : t("source.switchFailed"));
     } finally {
-      switchingId.set(null);
+      switchingKey.set(null);
     }
   }
 
@@ -66,12 +68,14 @@ export function ServerMenu(props: ServerMenuProps) {
           <Scroll style={{ maxHeight: uiLayout.serverMenu.maxListHeight }} smoothWheel>
             <View class="gap-0.5">
               {savedServers().map((srv) => {
-                const isCurrent = () => activeServerId() === srv.id;
-                const isBusy = () => switchingId() === srv.id;
+                const srvKind = resolveServerKind(srv);
+                const srvKey = `${srvKind}:${srv.id}`;
+                const isCurrent = () => isServerActive(srv);
+                const isBusy = () => switchingKey() === srvKey;
                 return (
                   <View
                     focusable
-                    onPress={() => void handleSelect(srv.id)}
+                    onPress={() => void handleSelect(srv.id, srvKind)}
                     class={
                       isCurrent()
                         ? "flex-row items-center justify-between gap-2 rounded-md px-2.5 py-2 bg-secondary"
@@ -80,9 +84,19 @@ export function ServerMenu(props: ServerMenuProps) {
                     style={transition("background-color")}
                   >
                     <View class="flex-1 min-w-0 gap-0.5">
-                      <Text class="text-sm font-medium text-popover-foreground line-clamp-1">
-                        {srv.name}
-                      </Text>
+                      <View class="flex-row items-center gap-1.5 min-w-0">
+                        <Text class="text-sm font-medium text-popover-foreground line-clamp-1">
+                          {srv.name}
+                        </Text>
+                        <Badge
+                          label={
+                            srvKind === "jellyfin"
+                              ? t("source.typeJellyfin")
+                              : t("source.typeEmby")
+                          }
+                          variant="outline"
+                        />
+                      </View>
                       <Text class="text-xs text-muted-foreground line-clamp-1">
                         {isBusy() ? t("source.switching") : srv.username}
                       </Text>

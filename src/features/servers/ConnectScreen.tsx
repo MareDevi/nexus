@@ -1,19 +1,23 @@
 import { contentMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { Scroll, Text, View, signal } from "nsh";
-import { Button, Separator, toast } from "nsh-shadcn";
+import { Badge, Button, Separator, toast } from "nsh-shadcn";
 import { NexusBrand } from "../../components/NexusBrand";
 import {
   discoveredServers,
   scanLanEmbyServers,
 } from "../../lib/emby/store";
-import type { EmbyServerConfig } from "../../lib/emby/types";
+import {
+  resolveServerKind,
+  type EmbyServerConfig,
+  type MediaServerKind,
+} from "../../lib/emby/types";
 import { ServerCardList } from "./ServerCardList";
 
 export interface ConnectScreenProps {
   onConnected: () => void;
   onOpenSettings: () => void;
-  onAddServer: (prefill?: { url?: string; name?: string }) => void;
+  onAddServer: (prefill?: { url?: string; name?: string; kind?: MediaServerKind }) => void;
   onEditServer: (server: EmbyServerConfig) => void;
 }
 
@@ -88,20 +92,35 @@ export function ConnectScreen(props: ConnectScreenProps) {
           {discoveredServers().length > 0 ? (
             <View class="gap-2.5">
               <Text class="text-muted-foreground font-medium text-xs">{t("source.nearby")}</Text>
-              {discoveredServers().map((item) => (
-                <View class="rounded-lg border border-border bg-card px-4 py-3 flex-row items-center justify-between gap-3">
-                  <Text class="text-foreground font-medium text-sm flex-1 min-w-0 line-clamp-1">
-                    {item.name}
-                  </Text>
-                  <Button
-                    style={transition()}
-                    label={t("source.connect")}
-                    size="sm"
-                    variant="outline"
-                    onPress={() => props.onAddServer({ url: item.address, name: item.name })}
-                  />
-                </View>
-              ))}
+              {discoveredServers().map((item) => {
+                const itemKind = resolveServerKind(item.kind);
+                return (
+                  <View class="rounded-lg border border-border bg-card px-4 py-3 flex-row items-center justify-between gap-3">
+                    <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                      <Text class="text-foreground font-medium text-sm min-w-0 line-clamp-1">
+                        {item.name}
+                      </Text>
+                      <Badge
+                        label={
+                          itemKind === "jellyfin"
+                            ? t("source.typeJellyfin")
+                            : t("source.typeEmby")
+                        }
+                        variant="outline"
+                      />
+                    </View>
+                    <Button
+                      style={transition()}
+                      label={t("source.connect")}
+                      size="sm"
+                      variant="outline"
+                      onPress={() =>
+                        props.onAddServer({ url: item.address, name: item.name, kind: itemKind })
+                      }
+                    />
+                  </View>
+                );
+              })}
             </View>
           ) : null}
         </View>

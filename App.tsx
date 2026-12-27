@@ -29,7 +29,7 @@ import { AddServerDialog } from "./src/features/servers/AddServerDialog";
 import { ConnectScreen } from "./src/features/servers/ConnectScreen";
 import { SettingsDialog } from "./src/features/settings/SettingsDialog";
 import type { EmbyMediaItem } from "./src/lib/emby/media";
-import type { EmbyServerConfig } from "./src/lib/emby/types";
+import type { EmbyServerConfig, MediaServerKind } from "./src/lib/emby/types";
 import type { PlaybackSelection } from "./src/lib/emby/playback";
 import { activeServer, bootstrapAppState } from "./src/lib/config";
 
@@ -60,11 +60,11 @@ function App() {
   const settingsOpen = signal<boolean>(false);
   const addServerOpen = signal<boolean>(false);
   const editingServer = signal<EmbyServerConfig | null>(null);
-  const serverPrefill = signal<{ url?: string; name?: string } | null>(null);
+  const serverPrefill = signal<{ url?: string; name?: string; kind?: MediaServerKind } | null>(null);
   const homeScrolled = signal<boolean>(false);
   const detailScrolled = signal<boolean>(false);
 
-  function openAddServerDialog(prefill?: { url?: string; name?: string }) {
+  function openAddServerDialog(prefill?: { url?: string; name?: string; kind?: MediaServerKind }) {
     editingServer.set(null);
     serverPrefill.set(prefill ?? null);
     addServerOpen.set(true);

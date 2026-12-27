@@ -8,6 +8,8 @@ test("opens app, opens settings dialog without leaving screen, and can open add-
   if (initialTexts.includes(t("source.choose"))) {
     await app.press(t("source.add"));
     expect(app.texts()).toContain(t("source.addEmby"));
+    expect(app.texts()).toContain(t("source.typeEmby"));
+    expect(app.texts()).toContain(t("source.typeJellyfin"));
     await app.press(t("common.cancel"));
 
     await app.press(t("common.settings"));

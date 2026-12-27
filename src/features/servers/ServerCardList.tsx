@@ -4,11 +4,16 @@ import { signal, Text, View } from "nsh";
 import { Badge, Button, toast } from "nsh-shadcn";
 import {
   activateSavedServer,
-  activeServerId,
+  activeServerRef,
+  isServerActive,
   removeSavedServer,
   savedServers,
 } from "../../lib/emby/store";
-import type { EmbyServerConfig } from "../../lib/emby/types";
+import {
+  resolveServerKind,
+  type EmbyServerConfig,
+  type MediaServerKind,
+} from "../../lib/emby/types";
 
 export interface ServerCardListProps {
   onSwitched: () => void;
@@ -18,21 +23,22 @@ export interface ServerCardListProps {
 }
 
 export function ServerCardList(props: ServerCardListProps) {
-  const switchingId = signal<string | null>(null);
-  const confirmRemoveId = signal<string | null>(null);
+  const switchingKey = signal<string | null>(null);
+  const confirmRemoveKey = signal<string | null>(null);
 
-  async function handleSwitch(serverId: string) {
-    if (switchingId()) return;
-    switchingId.set(serverId);
+  async function handleSwitch(serverId: string, kind: MediaServerKind) {
+    const key = `${kind}:${serverId}`;
+    if (switchingKey()) return;
+    switchingKey.set(key);
     try {
-      if (await activateSavedServer(serverId)) {
-        confirmRemoveId.set(null);
+      if (await activateSavedServer(serverId, kind)) {
+        confirmRemoveKey.set(null);
         props.onSwitched();
       }
     } catch (err) {
       toast(err instanceof Error ? err.message : t("source.switchFailed"));
     } finally {
-      switchingId.set(null);
+      switchingKey.set(null);
     }
   }
 
@@ -57,9 +63,11 @@ export function ServerCardList(props: ServerCardListProps) {
         </View>
       ) : (
         savedServers().map((srv) => {
-        const isCurrent = () => activeServerId() === srv.id;
-        const isSwitching = () => switchingId() === srv.id;
-        const confirming = () => confirmRemoveId() === srv.id;
+        const srvKind = resolveServerKind(srv);
+        const srvKey = `${srvKind}:${srv.id}`;
+        const isCurrent = () => isServerActive(srv);
+        const isSwitching = () => switchingKey() === srvKey;
+        const confirming = () => confirmRemoveKey() === srvKey;
 
         return (
           <View
@@ -71,9 +79,15 @@ export function ServerCardList(props: ServerCardListProps) {
           >
             {/* Four-corner card layout (Tip 033): TL name, TR status, BL username (no URL), BR actions */}
             <View class="flex-row items-center justify-between gap-3">
-              <Text class="text-foreground font-semibold text-sm flex-1 min-w-0 line-clamp-1">
-                {srv.name}
-              </Text>
+              <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                <Text class="text-foreground font-semibold text-sm min-w-0 line-clamp-1">
+                  {srv.name}
+                </Text>
+                <Badge
+                  label={srvKind === "jellyfin" ? t("source.typeJellyfin") : t("source.typeEmby")}
+                  variant="outline"
+                />
+              </View>
               {isCurrent() ? <Badge label={t("source.currentBadge")} variant="default" /> : null}
             </View>
 
@@ -89,8 +103,8 @@ export function ServerCardList(props: ServerCardListProps) {
                     label={isSwitching() ? t("source.switching") : t("source.switchServer")}
                     size="sm"
                     variant="secondary"
-                    disabled={switchingId() !== null}
-                    onPress={() => void handleSwitch(srv.id)}
+                    disabled={switchingKey() !== null}
+                    onPress={() => void handleSwitch(srv.id, srvKind)}
                   />
                 ) : null}
                 <Button
@@ -99,7 +113,7 @@ export function ServerCardList(props: ServerCardListProps) {
                   size="icon-sm"
                   variant="outline"
                   accessibilityLabel={t("source.editServer")}
-                  disabled={switchingId() !== null}
+                  disabled={switchingKey() !== null}
                   onPress={() => props.onEditServer(srv)}
                 />
                 <Button
@@ -108,8 +122,8 @@ export function ServerCardList(props: ServerCardListProps) {
                   size="icon-sm"
                   variant="ghost"
                   accessibilityLabel={t("source.remove")}
-                  disabled={switchingId() !== null}
-                  onPress={() => confirmRemoveId.set(confirming() ? null : srv.id)}
+                  disabled={switchingKey() !== null}
+                  onPress={() => confirmRemoveKey.set(confirming() ? null : srvKey)}
                 />
               </View>
             </View>
@@ -124,17 +138,17 @@ export function ServerCardList(props: ServerCardListProps) {
                     label={t("common.cancel")}
                     size="sm"
                     variant="outline"
-                    onPress={() => confirmRemoveId.set(null)}
+                    onPress={() => confirmRemoveKey.set(null)}
                   />
                   <Button
                     label={t("source.confirmRemoveAction")}
                     size="sm"
                     variant="destructive"
                     onPress={() => {
-                      const wasCurrent = activeServerId() === srv.id;
-                      confirmRemoveId.set(null);
-                      removeSavedServer(srv.id);
-                      if (wasCurrent && !activeServerId()) {
+                      const wasCurrent = isServerActive(srv);
+                      confirmRemoveKey.set(null);
+                      removeSavedServer(srv.id, srvKind);
+                      if (wasCurrent && !activeServerRef()) {
                         props.onRemovedActive?.();
                       }
                     }}
