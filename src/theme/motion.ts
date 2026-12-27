@@ -127,7 +127,7 @@ export function overlayMotion(visible: () => boolean) {
   const shown = computed(visible);
   const mounted = signal(false);
   const opacity = createAnimatedValue(0);
-  const offset = opacity.interpolate({ inputRange: [0, 1], outputRange: [8, 0] });
+  const offset = opacity.interpolate({ inputRange: [0, 1], outputRange: [motionOffset.edge, 0] });
   const upward = offset.mul(-1);
   effect(() => {
     const open = shown();
@@ -161,4 +161,98 @@ export function overlayMotion(visible: () => boolean) {
       pointerEvents: shown() ? "auto" as const : "none" as const,
     }),
   };
+}
+
+export function heroMotion(
+  itemId: () => string | undefined,
+  backdropUrl: () => string | null,
+  direction: () => -1 | 0 | 1,
+) {
+  const progress = createAnimatedValue(1);
+  const outgoingBackdrop = signal<string | null>(null);
+  const travel = signal<-1 | 0 | 1>(0);
+  let previousId: string | undefined;
+  let previousBackdrop: string | null = null;
+  let revision = 0;
+
+  effect(() => {
+    const nextId = itemId();
+    const nextBackdrop = backdropUrl();
+    const dir = untracked(direction);
+    const prevId = previousId;
+    const prevBackdrop = previousBackdrop;
+    previousId = nextId;
+    previousBackdrop = nextBackdrop;
+
+    if (!prevId || nextId === prevId || dir === 0 || reducedMotion()) {
+      outgoingBackdrop.set(null);
+      travel.set(0);
+      progress.set(1);
+      return;
+    }
+
+    const id = ++revision;
+    travel.set(dir);
+    outgoingBackdrop.set(prevBackdrop && prevBackdrop !== nextBackdrop ? prevBackdrop : null);
+    progress.set(0);
+    const animation = Animated.timing(progress, {
+      toValue: 1,
+      duration: duration.change,
+      easing: Easing.out(Easing.cubic),
+    });
+    void animation.start(({ finished }) => {
+      if (id === revision && finished) {
+        outgoingBackdrop.set(null);
+      }
+    });
+    return () => {
+      revision++;
+      animation.stop();
+    };
+  });
+
+  const fgOpacity = progress.interpolate({ inputRange: [0, 1], outputRange: [0.25, 1] });
+  const bgOpacity = progress.interpolate({ inputRange: [0, 1], outputRange: [0, 0.78] });
+  const outOpacity = progress.interpolate({ inputRange: [0, 1], outputRange: [0.78, 0] });
+  const fgShiftRight = progress.interpolate({ inputRange: [0, 1], outputRange: [motionOffset.heroForeground, 0] });
+  const fgShiftLeft = progress.interpolate({ inputRange: [0, 1], outputRange: [-motionOffset.heroForeground, 0] });
+  const bgShiftRight = progress.interpolate({ inputRange: [0, 1], outputRange: [motionOffset.heroBackground, 0] });
+  const bgShiftLeft = progress.interpolate({ inputRange: [0, 1], outputRange: [-motionOffset.heroBackground, 0] });
+
+  return {
+    outgoingBackdrop,
+    foregroundStyle: () => {
+      const dir = travel();
+      return {
+        opacity: fgOpacity,
+        transform: dir === 0 ? [] : [{ translateX: dir > 0 ? fgShiftRight : fgShiftLeft }],
+      };
+    },
+    backgroundStyle: () => {
+      const dir = travel();
+      return {
+        opacity: bgOpacity,
+        transform: dir === 0 ? [] : [{ translateX: dir > 0 ? bgShiftRight : bgShiftLeft }],
+      };
+    },
+    outgoingBackgroundStyle: () => ({
+      opacity: outOpacity,
+      pointerEvents: "none" as const,
+    }),
+  };
+}
+
+export const heroBackdropMask =
+  "linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.92) 48%, rgba(0,0,0,0.42) 78%, rgba(0,0,0,0) 100%)";
+
+export function heroDotStyle(active: boolean) {
+  return {
+    width: active ? 20 : 6,
+    height: 6,
+    borderRadius: 99,
+    opacity: active ? 0.95 : 0.4,
+    transitionProperty: "width, opacity",
+    transitionDuration: reducedMotion() ? 0 : duration.accent,
+    transitionTimingFunction: "ease-out",
+  } as const;
 }

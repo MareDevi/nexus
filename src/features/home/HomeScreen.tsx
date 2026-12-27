@@ -1,4 +1,4 @@
-import { cardFeedback, contentMotion, transition } from "../../theme/motion";
+import { cardFeedback, heroBackdropMask, heroDotStyle, heroMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { mediaLayout } from "../../theme/media";
 import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
@@ -27,7 +27,9 @@ export interface HomeScreenProps extends PosterNavigation {
 
 export function HomeScreen(props: HomeScreenProps) {
   const heroIndex = signal(browsePosition.hero);
-  function selectHero(index: number) {
+  const heroDirection = signal<-1 | 0 | 1>(0);
+  function selectHero(index: number, direction: -1 | 0 | 1 = 0) {
+    heroDirection.set(direction);
     browsePosition.hero = index;
     heroIndex.set(index);
   }
@@ -53,8 +55,6 @@ export function HomeScreen(props: HomeScreenProps) {
     ));
   }
 
-  const heroMotion = contentMotion(heroIndex);
-
   const heroHeight = () => Math.max(580, Math.round(windowSize().height * 0.62));
 
   const featuredItems = (): MediaCard[] => {
@@ -75,6 +75,12 @@ export function HomeScreen(props: HomeScreenProps) {
     if (list.length === 0) return null;
     return list[heroIndex() % list.length] ?? list[0];
   };
+
+  const heroAnim = heroMotion(
+    () => activeHero()?.id,
+    () => activeHero()?.image("hero") ?? null,
+    heroDirection,
+  );
 
   return (
     <Scroll
@@ -118,13 +124,28 @@ export function HomeScreen(props: HomeScreenProps) {
                     class="bg-background"
                     style={{
                       width: "100%",
-                      ...heroMotion,
                       height: heroHeight(),
                       position: "relative",
                       justifyContent: "flex-end",
                       overflow: "hidden",
                     }}
                   >
+                    {heroAnim.outgoingBackdrop() ? (
+                      <Image
+                        src={heroAnim.outgoingBackdrop()!}
+                        class="object-cover"
+                        style={{
+                          position: "absolute",
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          ...heroAnim.outgoingBackgroundStyle(),
+                          maskImage: heroBackdropMask,
+                        }}
+                      />
+                    ) : null}
+
                     {backdropUrl ? (
                       <Image
                         src={backdropUrl}
@@ -135,9 +156,8 @@ export function HomeScreen(props: HomeScreenProps) {
                           left: 0,
                           right: 0,
                           bottom: 0,
-                          opacity: 0.78,
-                          maskImage:
-                            "linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.92) 48%, rgba(0,0,0,0.42) 78%, rgba(0,0,0,0) 100%)",
+                          ...heroAnim.backgroundStyle(),
+                          maskImage: heroBackdropMask,
                         }}
                       />
                     ) : null}
@@ -166,7 +186,7 @@ export function HomeScreen(props: HomeScreenProps) {
                         gap: 24,
                       }}
                     >
-                      <View style={{ maxWidth: 680, gap: 12 }}>
+                      <View style={{ maxWidth: 680, gap: 12, ...heroAnim.foregroundStyle() }}>
                         {metaParts.length > 0 ? (
                           <Text class="text-foreground/85" style={{ fontSize: 13 }}>
                             {metaParts.join("  ·  ")}
@@ -217,9 +237,26 @@ export function HomeScreen(props: HomeScreenProps) {
                             size="icon-sm"
                             accessibilityLabel={t("library.prev")}
                             onPress={() =>
-                              selectHero((heroIndex() - 1 + list.length) % list.length)
+                              selectHero((heroIndex() - 1 + list.length) % list.length, -1)
                             }
                           />
+                          <View class="flex-row items-center gap-1.5">
+                            {list.map((heroEntry, idx) => {
+                              const currentIdx = heroIndex() % list.length;
+                              const active = idx === currentIdx;
+                              return (
+                                <View
+                                  focusable
+                                  accessibilityLabel={heroEntry.title}
+                                  class="bg-foreground"
+                                  style={heroDotStyle(active)}
+                                  onPress={() => {
+                                    if (!active) selectHero(idx, idx > currentIdx ? 1 : -1);
+                                  }}
+                                />
+                              );
+                            })}
+                          </View>
                           <Text class="text-foreground/75" style={{ fontSize: 12 }}>
                             {(heroIndex() % list.length) + 1} / {list.length}
                           </Text>
@@ -229,7 +266,7 @@ export function HomeScreen(props: HomeScreenProps) {
                             variant="ghost"
                             size="icon-sm"
                             accessibilityLabel={t("library.next")}
-                            onPress={() => selectHero((heroIndex() + 1) % list.length)}
+                            onPress={() => selectHero((heroIndex() + 1) % list.length, 1)}
                           />
                         </View>
                       ) : null}

@@ -38,7 +38,7 @@ export function LibraryScreen(props: LibraryScreenProps) {
   const tileWidth = () => gridCardWidth(containerWidth());
   const gridMotion = contentMotion(() => props.mode === "favorites"
     ? props.mode
-    : JSON.stringify([selectedLibraryId(), librarySortBy(), libraryUnwatchedOnly(), showLibrarySkeleton()]));
+    : JSON.stringify([selectedLibraryId(), librarySortBy(), libraryUnwatchedOnly()]));
   const gridStyle = {
     ...gridMotion,
     width: "100%", flexDirection: "row", flexWrap: "wrap", gap: mediaLayout.gap,

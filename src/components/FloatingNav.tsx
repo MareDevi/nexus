@@ -32,10 +32,12 @@ export function FloatingNav(props: FloatingNavProps) {
               zIndex: 20,
               flexDirection: "row",
               alignItems: "center",
+              ...transition("background-color, border-color, opacity"),
             }
           : {
               flexDirection: "row",
               alignItems: "center",
+              ...transition("background-color, border-color, opacity"),
             }
       }
     >
