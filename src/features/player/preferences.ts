@@ -1,4 +1,9 @@
 import { signal } from "nsh";
+import {
+  defaultShaderPreferences,
+  sanitizeShaderPreferences,
+  type ShaderPreferences,
+} from "./shaders";
 
 export type HwdecMode = "auto-safe" | "vaapi" | "nvdec" | "no";
 
@@ -16,6 +21,7 @@ export interface PlaybackPreferences {
   hwdec: HwdecMode;
   subFontsDir: string;
   mpvConfigDir: string;
+  shaders?: ShaderPreferences;
   autoPlayNext: boolean;
   skipIntroEnabled: boolean;
   autoSkipIntro: boolean;
@@ -26,6 +32,7 @@ export interface PlaybackPreferences {
 export const playbackHwdec = signal<HwdecMode>("auto-safe");
 export const playbackSubFontsDir = signal<string>("");
 export const playbackMpvConfigDir = signal<string>("");
+export const playbackShaders = signal<ShaderPreferences>(defaultShaderPreferences());
 export const playbackAutoPlayNext = signal<boolean>(true);
 export const playbackSkipIntroEnabled = signal<boolean>(true);
 export const playbackAutoSkipIntro = signal<boolean>(false);
@@ -33,10 +40,16 @@ export const playbackNoticeSeconds = signal<number>(15);
 export const playbackCountdownSeconds = signal<number>(10);
 
 export function snapshotPlaybackPreferences(): PlaybackPreferences {
+  const shaders = playbackShaders();
+  const isDefaultShaders =
+    shaders.activePresetId === "off" &&
+    Object.keys(shaders.builtinShortcuts).length === 0 &&
+    shaders.customPresets.length === 0;
   return {
     hwdec: playbackHwdec(),
     subFontsDir: playbackSubFontsDir(),
     mpvConfigDir: playbackMpvConfigDir(),
+    ...(isDefaultShaders ? {} : { shaders }),
     autoPlayNext: playbackAutoPlayNext(),
     skipIntroEnabled: playbackSkipIntroEnabled(),
     autoSkipIntro: playbackAutoSkipIntro(),
@@ -54,6 +67,7 @@ export function hydratePlaybackPreferences(prefs?: Partial<PlaybackPreferences> 
     playbackHwdec.set("auto-safe");
     playbackSubFontsDir.set("");
     playbackMpvConfigDir.set("");
+    playbackShaders.set(defaultShaderPreferences());
     playbackAutoPlayNext.set(true);
     playbackSkipIntroEnabled.set(true);
     playbackAutoSkipIntro.set(false);
@@ -73,6 +87,7 @@ export function hydratePlaybackPreferences(prefs?: Partial<PlaybackPreferences> 
   if (typeof prefs.mpvConfigDir === "string") {
     playbackMpvConfigDir.set(prefs.mpvConfigDir);
   }
+  playbackShaders.set(sanitizeShaderPreferences(prefs.shaders));
   if (typeof prefs.autoPlayNext === "boolean") {
     playbackAutoPlayNext.set(prefs.autoPlayNext);
   }
