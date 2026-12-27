@@ -1,0 +1,337 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading 'v' (leave empty to use nsh.json version)"
+        required: false
+        type: string
+      publish_release:
+        description: "Publish a GitHub Release (keep false for dry-run packaging)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve-version:
+    name: Resolve Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version and publish mode
+        id: meta
+        run: |
+          MANIFEST_VERSION="$(python3 -c 'import json; print(json.load(open("nsh.json"))["version"])')"
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+            APP_VERSION="${TAG_NAME#v}"
+            SHOULD_PUBLISH="true"
+          else
+            INPUT_VER="${{ inputs.version }}"
+            if [ -n "$INPUT_VER" ]; then
+              APP_VERSION="${INPUT_VER#v}"
+            else
+              APP_VERSION="$MANIFEST_VERSION"
+            fi
+            TAG_NAME="v${APP_VERSION}"
+            SHOULD_PUBLISH="${{ inputs.publish_release }}"
+          fi
+
+          if [ "$APP_VERSION" != "$MANIFEST_VERSION" ]; then
+            echo "::warning::Release version ($APP_VERSION) differs from nsh.json version ($MANIFEST_VERSION); overriding via --app-version."
+          fi
+
+          echo "version=$APP_VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
+
+  package-linux:
+    name: Package Linux (.tar.gz, AppImage, .deb, .rpm)
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:41
+    env:
+      APP_VERSION: ${{ needs.resolve-version.outputs.version }}
+      APPIMAGE_EXTRACT_AND_RUN: "1"
+      CARGO_TERM_COLOR: always
+      MISE_YES: "1"
+    steps:
+      - name: Install build and packaging dependencies
+        run: |
+          dnf install -y \
+            "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
+          dnf install -y \
+            appstream \
+            ca-certificates \
+            clang \
+            curl \
+            desktop-file-utils \
+            dpkg \
+            file \
+            findutils \
+            gcc \
+            gcc-c++ \
+            git \
+            gtk4-devel \
+            mpv-libs-devel \
+            pkgconf-pkg-config \
+            python3 \
+            rpm-build \
+            tar \
+            wayland-devel \
+            wayland-protocols-devel \
+            xz
+
+          curl -fsSL -o /usr/local/bin/appimagetool \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x /usr/local/bin/appimagetool
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Rust and mise toolchains
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.local/share/mise
+            ~/.cache/mise
+            target
+            ext/nexus-diagnostics/target
+            ext/nexus-native/target
+            ext/nexus-mpv/target
+          key: ${{ runner.os }}-fedora41-release-${{ hashFiles('mise.toml', 'nsh.json', 'nsh.lock', 'ext/*/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-fedora41-release-
+
+      - name: Install Rust (rustup) and mise tools (node, pnpm, nsh)
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+
+          if ! command -v mise >/dev/null 2>&1; then
+            curl -fsSL https://mise.run | sh
+          fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/share/mise/shims" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
+
+          mise trust
+          mise install node pnpm nsh
+
+      - name: Package .tar.gz and AppImage
+        run: |
+          nsh package --target linux --app-version "$APP_VERSION" --format appimage --out dist/appimage
+
+      - name: Package .deb
+        run: |
+          nsh package --target linux --app-version "$APP_VERSION" --format deb --out dist/deb
+
+      - name: Package .rpm
+        run: |
+          nsh package --target linux --app-version "$APP_VERSION" --format rpm --out dist/rpm
+
+      - name: Collect and normalize release artifacts
+        run: |
+          mkdir -p dist/release
+
+          TARBALL="$(find dist/appimage -maxdepth 3 -type f -name '*.tar.gz' | head -n 1)"
+          APPIMAGE="$(find dist/appimage -maxdepth 3 -type f -name '*.AppImage' | head -n 1)"
+          DEB="$(find dist/deb -maxdepth 3 -type f -name '*.deb' | head -n 1)"
+          RPM="$(find dist/rpm -maxdepth 3 -type f -name '*.rpm' | head -n 1)"
+
+          test -n "$TARBALL" || { echo "Missing .tar.gz artifact"; exit 1; }
+          test -n "$APPIMAGE" || { echo "Missing .AppImage artifact"; exit 1; }
+          test -n "$DEB" || { echo "Missing .deb artifact"; exit 1; }
+          test -n "$RPM" || { echo "Missing .rpm artifact"; exit 1; }
+
+          cp "$TARBALL" "dist/release/Nexus-${APP_VERSION}-linux-x86_64.tar.gz"
+          cp "$APPIMAGE" "dist/release/Nexus-${APP_VERSION}-linux-x86_64.AppImage"
+          cp "$DEB" "dist/release/Nexus-${APP_VERSION}-linux-x86_64.deb"
+          cp "$RPM" "dist/release/Nexus-${APP_VERSION}-linux-x86_64.rpm"
+          ls -lh dist/release
+
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: dist/release/*
+          if-no-files-found: error
+
+  package-flatpak:
+    name: Package Linux (Flatpak)
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:41
+    env:
+      APP_VERSION: ${{ needs.resolve-version.outputs.version }}
+      CARGO_TERM_COLOR: always
+      MISE_YES: "1"
+    steps:
+      - name: Install build and Flatpak dependencies
+        run: |
+          dnf install -y \
+            "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
+          dnf install -y \
+            appstream \
+            ca-certificates \
+            clang \
+            curl \
+            desktop-file-utils \
+            findutils \
+            flatpak \
+            flatpak-builder \
+            gcc \
+            gcc-c++ \
+            git \
+            gtk4-devel \
+            mpv-libs-devel \
+            pkgconf-pkg-config \
+            python3 \
+            tar \
+            wayland-devel \
+            wayland-protocols-devel \
+            xz
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Rust and mise toolchains
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.local/share/mise
+            ~/.cache/mise
+            target
+            ext/nexus-diagnostics/target
+            ext/nexus-native/target
+            ext/nexus-mpv/target
+          key: ${{ runner.os }}-fedora41-flatpak-${{ hashFiles('mise.toml', 'nsh.json', 'nsh.lock', 'ext/*/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-fedora41-flatpak-
+            ${{ runner.os }}-fedora41-release-
+
+      - name: Install Rust (rustup) and mise tools (node, pnpm, nsh)
+        run: |
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+
+          if ! command -v mise >/dev/null 2>&1; then
+            curl -fsSL https://mise.run | sh
+          fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/share/mise/shims" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
+
+          mise trust
+          mise install node pnpm nsh
+
+      - name: Package Flatpak bundle or manifest
+        run: |
+          mkdir -p dist/flatpak dist/flatpak-release
+          if ! nsh package --target linux --app-version "$APP_VERSION" --format flatpak --out dist/flatpak; then
+            echo "::warning::flatpak-builder failed inside unprivileged container; regenerating Flatpak manifest without flatpak-builder."
+            rm -rf dist/flatpak && mkdir -p dist/flatpak
+            NO_FPB_BIN="$(mktemp -d)"
+            for bin in /usr/bin/*; do
+              base="$(basename "$bin")"
+              if [ "$base" != "flatpak-builder" ]; then
+                ln -s "$bin" "$NO_FPB_BIN/$base"
+              fi
+            done
+            PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$HOME/.cargo/bin:$NO_FPB_BIN:/bin" \
+              nsh package --target linux --app-version "$APP_VERSION" --format flatpak --out dist/flatpak
+            rm -rf "$NO_FPB_BIN"
+          fi
+
+          BUNDLE="$(find dist/flatpak -maxdepth 3 -type f -name '*.flatpak' | head -n 1 || true)"
+          if [ -n "$BUNDLE" ]; then
+            cp "$BUNDLE" "dist/flatpak-release/Nexus-${APP_VERSION}-linux-x86_64.flatpak"
+          fi
+
+          MANIFEST_FILES="$(find dist/flatpak -maxdepth 3 -type f \( -name '*.yml' -o -name '*.yaml' -o -name '*.json' \) || true)"
+          if [ -n "$MANIFEST_FILES" ]; then
+            tar -czf "dist/flatpak-release/Nexus-${APP_VERSION}-flatpak-manifest.tar.gz" -C dist/flatpak .
+          fi
+
+          test -n "$(ls -A dist/flatpak-release)" || { echo "No Flatpak bundle or manifest produced"; exit 1; }
+          ls -lh dist/flatpak-release
+
+      - name: Upload Flatpak artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-flatpak
+          path: dist/flatpak-release/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs:
+      - resolve-version
+      - package-linux
+      - package-flatpak
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download packaged artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined release bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexus-${{ needs.resolve-version.outputs.version }}-linux-release
+          path: release-assets/*
+
+      - name: Publish GitHub Release
+        if: needs.resolve-version.outputs.should_publish == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.resolve-version.outputs.tag }}
+          name: Nexus ${{ needs.resolve-version.outputs.tag }}
+          generate_release_notes: true
+          body: |
+            ### Verification
+            ```sh
+            sha256sum -c SHA256SUMS.txt --ignore-missing
+            ```
+
+            ### Runtime & License Notes
+            - Requires **Linux (`x86_64`)** with **GTK 4.16+** and **`libmpv`** (AppImage / Flatpak recommended on older distributions).
+            - Nexus source code is licensed under MIT; bundled shaders and dynamically linked / bundled system libraries (`libmpv`, `GTK 4`) remain under their respective upstream open-source licenses (see `assets/shaders/THIRD_PARTY_LICENSES.md`).
+          files: release-assets/*
