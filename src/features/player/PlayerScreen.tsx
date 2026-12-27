@@ -270,6 +270,19 @@ export function PlayerScreen(props: PlayerScreenProps) {
   const displayPos = computed(() => playerScrubPreview() ?? playerPosition());
   const activeSkipSeg = computed(() => playerScrubPreview() === null ? activeVisibleSkipSegment(playerPosition()) : null);
 
+  const skipPrompt = overlayMotion(() => !!activeSkipSeg() && playerNextCountdown() === null);
+  const nextPrompt = overlayMotion(() => playerNextCountdown() !== null && !!playerNextEpisode());
+  const skipLabel = computed<string>(previous => activeSkipSeg()?.label ?? previous ?? "");
+  const countdown = computed<number>(previous => playerNextCountdown() ?? previous ?? 0);
+  const nextTitle = computed<string>(previous => {
+    const ep = playerNextEpisode();
+    if (!ep) return previous ?? "";
+    const epTag = ep.IndexNumber
+      ? `${ep.ParentIndexNumber ? `S${String(ep.ParentIndexNumber).padStart(2, "0")}` : ""}E${String(ep.IndexNumber).padStart(2, "0")}`
+      : "";
+    return epTag ? `${epTag} · ${ep.Name}` : ep.Name;
+  });
+
   effect(() => {
     const seg = activeSkipSeg();
     if (!seg || seg.kind !== "intro" || !playbackAutoSkipIntro()) return;
@@ -552,11 +565,13 @@ export function PlayerScreen(props: PlayerScreenProps) {
       ) : null}
 
       {/* Non-blocking Skip Intro / Outro pill (bottom-right above OSD) */}
-      {activeSkipSeg() && playerNextCountdown() === null ? (
+      {skipPrompt.mounted() ? (
         <View
+          accessibilityElementsHidden={!skipPrompt.shown()}
           onMouseEnter={() => setPointerInOsd(true)}
           onMouseLeave={() => setPointerInOsd(false)}
           style={{
+            ...skipPrompt.style("bottom"),
             position: "absolute",
             right: 28,
             bottom: playerOsdVisible() ? 128 : 32,
@@ -574,7 +589,8 @@ export function PlayerScreen(props: PlayerScreenProps) {
           }}
         >
           <Button
-            label={`${activeSkipSeg()!.label}（Enter）`}
+            label={`${skipLabel()}（Enter）`}
+            disabled={!skipPrompt.shown()}
             size="sm"
             variant="default"
             onPress={() => {
@@ -586,6 +602,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
           />
           <Button
             label="忽略"
+            disabled={!skipPrompt.shown()}
             size="sm"
             variant="ghost"
             onPress={() => {
@@ -597,11 +614,13 @@ export function PlayerScreen(props: PlayerScreenProps) {
       ) : null}
 
       {/* Non-blocking Next Episode Auto-Play Countdown Card */}
-      {playerNextCountdown() !== null && playerNextEpisode() !== null ? (
+      {nextPrompt.mounted() ? (
         <View
+          accessibilityElementsHidden={!nextPrompt.shown()}
           onMouseEnter={() => setPointerInOsd(true)}
           onMouseLeave={() => setPointerInOsd(false)}
           style={{
+            ...nextPrompt.style("bottom"),
             position: "absolute",
             right: 28,
             bottom: playerOsdVisible() ? 128 : 32,
@@ -616,30 +635,26 @@ export function PlayerScreen(props: PlayerScreenProps) {
         >
           <View style={{ gap: 3 }}>
             <Text style={{ color: "rgba(244,244,245,0.68)", fontSize: 11.5 }}>
-              即将播放下一集 · {playerNextCountdown()} 秒
+              即将播放下一集 · {countdown()} 秒
             </Text>
             <Text
               class="line-clamp-1"
               style={{ color: "#fafafa", fontSize: 14, fontWeight: "600" }}
             >
-              {(() => {
-                const ep = playerNextEpisode()!;
-                const epTag = ep.IndexNumber
-                  ? `${ep.ParentIndexNumber ? `S${String(ep.ParentIndexNumber).padStart(2, "0")}` : ""}E${String(ep.IndexNumber).padStart(2, "0")}`
-                  : "";
-                return epTag ? `${epTag} · ${ep.Name}` : ep.Name;
-              })()}
+              {nextTitle()}
             </Text>
           </View>
           <View style={{ flexDirection: "row", gap: 8 }}>
             <Button
               label="立即播放"
+              disabled={!nextPrompt.shown()}
               size="sm"
               variant="default"
               onPress={() => void playNextEpisodeNow()}
             />
             <Button
               label="本集不连播"
+              disabled={!nextPrompt.shown()}
               size="sm"
               variant="ghost"
               onPress={() => dismissNextEpisodeCountdown()}
