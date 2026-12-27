@@ -1,5 +1,10 @@
 import { expect, test } from "nsh/test";
-import { loadShelvesInBatches, splitShelfBatches } from "./homeBatch";
+import { homeSnapshotCacheTtl, loadShelvesInBatches, splitShelfBatches } from "./homeBatch";
+
+test("homeSnapshotCacheTtl marks partial home snapshots stale (0ms) until all batches finish", () => {
+  expect(homeSnapshotCacheTtl(true)).toBe(0);
+  expect(homeSnapshotCacheTtl(false)).toBeUndefined();
+});
 
 test("splitShelfBatches splits 14 libraries into initial 6 then batches of 4 without truncation", () => {
   const views = Array.from({ length: 14 }, (_, idx) => ({ Id: `lib-${idx + 1}`, Name: `Library ${idx + 1}` }));

@@ -1,5 +1,5 @@
 import { cardFeedback, heroBackdropMask, heroDotStyle, heroMotion, transition } from "../../theme/motion";
-import { uiLayout } from "../../theme/layout";
+import { notifyPageScroll, uiLayout } from "../../theme/layout";
 import { t } from "nsh/i18n";
 import { mediaLayout } from "../../theme/media";
 import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
@@ -115,6 +115,7 @@ export function HomeScreen(props: HomeScreenProps) {
       contentOffset={{ y: browsePosition.home }}
       onScroll={e => {
         browsePosition.home = e.offset.y;
+        notifyPageScroll();
         props.onScrolledChange?.(e.offset.y > uiLayout.scrollThreshold);
       }}
     >

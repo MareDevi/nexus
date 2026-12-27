@@ -39,6 +39,7 @@ export function toMediaCard(url: string, item: EmbyMediaItem): MediaCard {
     durationSeconds: seconds(item.RunTimeTicks),
     resumeSeconds: seconds(item.UserData?.PlaybackPositionTicks),
     isFavorite: Boolean(item.UserData?.IsFavorite),
+    isPlayed: Boolean(item.UserData?.Played),
     image(size) {
       if (!url) return null;
       if (size !== "portrait" && backdrop) {

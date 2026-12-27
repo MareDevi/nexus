@@ -1,8 +1,8 @@
 import { MotionPopover } from "./MotionPopover";
 import { transition } from "../theme/motion";
-import { uiLayout } from "../theme/layout";
+import { subscribePageScroll, uiLayout } from "../theme/layout";
 import { t } from "nsh/i18n";
-import { Scroll, signal, Text, View } from "nsh";
+import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button, PopoverContent, Separator, toast } from "nsh-shadcn";
 import { activateSavedServer, activeServerId, savedServers } from "../lib/emby/store";
 
@@ -15,6 +15,11 @@ export interface ServerMenuProps {
 export function ServerMenu(props: ServerMenuProps) {
   const open = signal(false);
   const switchingId = signal<string | null>(null);
+
+  const unsubscribeScroll = subscribePageScroll(() => {
+    if (open()) open.set(false);
+  });
+  cleanup(() => unsubscribeScroll());
 
   async function handleSelect(serverId: string) {
     if (switchingId()) return;

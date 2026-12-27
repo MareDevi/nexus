@@ -194,8 +194,10 @@ export function SettingsDialog(props: SettingsDialogProps) {
 
   const modalHeight = () => {
     const cfg = uiLayout.settingsModal;
-    const avail = Math.round(windowSize().height * cfg.maxHeightRatio);
-    return Math.max(cfg.minHeight, Math.min(cfg.maxHeight, avail));
+    const winH = windowSize().height;
+    const maxSafe = Math.max(0, winH - cfg.verticalMargin);
+    const avail = Math.round(winH * cfg.maxHeightRatio);
+    return Math.min(cfg.maxHeight, avail, maxSafe);
   };
 
   return (
@@ -735,6 +737,10 @@ export function SettingsDialog(props: SettingsDialogProps) {
                     }}
                     onEditServer={(srv) => props.onEditServer(srv)}
                     onAddServer={() => props.onAddServer()}
+                    onRemovedActive={() => {
+                      props.onOpenChange(false);
+                      props.onDisconnected();
+                    }}
                   />
                 </View>
               ) : null}

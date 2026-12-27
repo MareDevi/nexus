@@ -371,7 +371,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
   });
 
   const bufferSegment = computed(() =>
-    computeBufferSegment(displayPos(), playerCacheDuration(), playerDuration()),
+    computeBufferSegment(playerPosition(), playerCacheDuration(), playerDuration()),
   );
 
   return (

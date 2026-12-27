@@ -22,8 +22,8 @@ import {
 
 export interface LibraryScreenProps extends PosterNavigation {
   mode: "library" | "favorites";
-}
   onPlayItem?: (itemId: string) => void;
+}
 
 const sortOptions = () => [
   { value: "DateCreated", title: t("library.date") },
@@ -39,14 +39,14 @@ export function LibraryScreen(props: LibraryScreenProps) {
   const tileWidth = () => gridCardWidth(windowSize().width);
   const activeCollection = () =>
     collections().find((view) => view.id === selectedLibraryId()) ?? collections()[0];
-  let collectionScrollRef: ScrollRef | null = null;
   let mainScrollRef: ScrollRef | null = null;
+  let collectionScrollRef: ScrollRef | null = null;
   let collectionScrollX = 0;
-  const collectionViewport = () => Math.max(0, windowSize().width - 2 * mediaLayout.gutter);
   let chipContentWidth = 0;
   let chipViewWidth = 0;
   const chipCanScrollStart = signal(false);
   const chipCanScrollEnd = signal(true);
+  const collectionViewport = () => Math.max(0, windowSize().width - 2 * mediaLayout.gutter);
   const collectionsOverflow = () => {
     const count = collections().length;
     if (count <= 1) return false;
@@ -54,7 +54,6 @@ export function LibraryScreen(props: LibraryScreenProps) {
     const contentWidth = count * chip.width + (count - 1) * chip.gap;
     return contentWidth > collectionViewport();
   };
-  function scrollCollections(direction: -1 | 1) {
   function updateChipEdges(x: number, contentWidth: number, viewWidth: number) {
     chipContentWidth = contentWidth;
     chipViewWidth = viewWidth;
@@ -86,6 +85,7 @@ export function LibraryScreen(props: LibraryScreenProps) {
       collectionScrollRef?.scrollTo({ x: next, animated: !reducedMotion() });
     }
   }
+  function scrollCollections(direction: -1 | 1) {
     const chip = mediaLayout.collectionChip;
     const step = Math.max(chip.width + chip.gap, Math.floor(collectionViewport() * 0.7));
     const next = Math.max(0, collectionScrollX + direction * step);
@@ -102,10 +102,10 @@ export function LibraryScreen(props: LibraryScreenProps) {
 
   return (
     <Scroll
-      style={{ flex: 1 }}
       ref={(r) => {
         mainScrollRef = r;
       }}
+      style={{ flex: 1 }}
       contentStyle={{ width: "100%" }}
       smoothWheel
       contentOffset={{ y: browsePosition[props.mode] }}
@@ -132,17 +132,17 @@ export function LibraryScreen(props: LibraryScreenProps) {
                   }}
                   onScroll={(e) => {
                     collectionScrollX = e.offset.x;
+                    updateChipEdges(e.offset.x, e.contentSize.width, e.size.width);
                   }}
                   onScrollEnd={(e) => {
                     collectionScrollX = e.offset.x;
+                    updateChipEdges(e.offset.x, chipContentWidth, chipViewWidth);
                   }}
                   style={{ flex: 1, minWidth: 0 }}
                 >
-                    updateChipEdges(e.offset.x, e.contentSize.width, e.size.width);
                   <View class="flex-row items-center pb-0.5" style={{ gap: mediaLayout.collectionChip.gap }}>
                     {collections().map((view, idx) => {
                       const chip = mediaLayout.collectionChip;
-                    updateChipEdges(e.offset.x, chipContentWidth, chipViewWidth);
                       const active = () => selectedLibraryId() === view.id;
                       return (
                         <View
@@ -263,13 +263,13 @@ export function LibraryScreen(props: LibraryScreenProps) {
                     accessibilityLabel={t("library.filter")}
                     onCheckedChange={(e) => {
                       libraryUnwatchedOnly.set(e.checked);
+                      resetLibraryScroll();
                       void loadLibraryFeed();
                     }}
                   />
                 </View>
 
                 <View class="w-36 shrink-0">
-                      resetLibraryScroll();
                   <Select
                     items={sortOptions()}
                     value={librarySortBy()}
@@ -278,13 +278,13 @@ export function LibraryScreen(props: LibraryScreenProps) {
                     onValueChange={(e) => {
                       if (e.value) {
                         librarySortBy.set(e.value as LibrarySortKey);
+                        resetLibraryScroll();
                         void loadLibraryFeed();
                       }
                     }}
                   />
                 </View>
               </View>
-                        resetLibraryScroll();
             </View>
             <Separator />
           </View>

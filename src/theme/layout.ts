@@ -4,6 +4,7 @@ export const uiLayout = {
     maxHeightRatio: 0.85,
     minHeight: 520,
     maxHeight: 640,
+    verticalMargin: 32,
     sidebarWidth: 184,
     padding: 20,
   },
@@ -33,3 +34,16 @@ export const uiLayout = {
     timeMinWidth: 58,
   },
 } as const;
+
+const pageScrollListeners = new Set<() => void>();
+
+export function subscribePageScroll(listener: () => void): () => void {
+  pageScrollListeners.add(listener);
+  return () => {
+    pageScrollListeners.delete(listener);
+  };
+}
+
+export function notifyPageScroll(): void {
+  for (const listener of pageScrollListeners) listener();
+}

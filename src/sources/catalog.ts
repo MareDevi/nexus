@@ -21,6 +21,7 @@ export interface MediaCard {
   resumeSeconds?: number;
   durationSeconds?: number;
   isFavorite?: boolean;
+  isPlayed?: boolean;
   image: (size: "portrait" | "landscape" | "hero") => string | null;
 }
 

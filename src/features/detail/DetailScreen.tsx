@@ -1,5 +1,5 @@
 import { contentMotion, favoriteAccentMotion, staggeredReveal, transition } from "../../theme/motion";
-import { uiLayout } from "../../theme/layout";
+import { notifyPageScroll, uiLayout } from "../../theme/layout";
 import { MotionPopover } from "../../components/MotionPopover";
 import { t } from "nsh/i18n";
 import { sources } from "../../sources";
@@ -134,7 +134,10 @@ export function DetailScreen(props: DetailScreenProps) {
       style={{ flex: 1, ...entrance }}
       contentStyle={{ width: "100%" }}
       smoothWheel
-      onScroll={(e) => props.onScrolledChange?.(e.offset.y > uiLayout.scrollThreshold)}
+      onScroll={(e) => {
+        notifyPageScroll();
+        props.onScrolledChange?.(e.offset.y > uiLayout.scrollThreshold);
+      }}
     >
       <View class="bg-background" style={{ width: "100%", paddingBottom: 64 }}>
         {showDetailSkeleton() || !detailItem() ? (

@@ -5,9 +5,9 @@ import { ContextMenu, MenuItem, MenuSeparator } from "nsh/base";
 import type { MediaCard } from "../../sources/catalog";
 import { formatPlaybackClock } from "../../features/player/store";
 import {
-  markCardPlayed,
   removeResumeItem,
   toggleCardFavorite,
+  toggleCardPlayed,
 } from "../../features/media/store";
 
 export interface PosterContextMenuProps {
@@ -49,8 +49,13 @@ export function PosterContextMenu(props: PosterContextMenuProps) {
         <Text class="text-sm text-popover-foreground">{t("library.details")}</Text>
       </MenuItem>
       <MenuSeparator class="my-1 h-px bg-border" />
-      <MenuItem class={menuItemClass} onSelect={() => void markCardPlayed(props.item.id)}>
-        <Text class="text-sm text-popover-foreground">{t("library.markPlayed")}</Text>
+      <MenuItem
+        class={menuItemClass}
+        onSelect={() => void toggleCardPlayed(props.item.id, !props.item.isPlayed)}
+      >
+        <Text class="text-sm text-popover-foreground">
+          {props.item.isPlayed ? t("library.markUnplayed") : t("library.markPlayed")}
+        </Text>
       </MenuItem>
       <MenuItem
         class={menuItemClass}

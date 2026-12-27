@@ -14,6 +14,7 @@ export interface ServerCardListProps {
   onSwitched: () => void;
   onEditServer: (server: EmbyServerConfig) => void;
   onAddServer?: () => void;
+  onRemovedActive?: () => void;
 }
 
 export function ServerCardList(props: ServerCardListProps) {
@@ -130,8 +131,12 @@ export function ServerCardList(props: ServerCardListProps) {
                     size="sm"
                     variant="destructive"
                     onPress={() => {
+                      const wasCurrent = activeServerId() === srv.id;
                       confirmRemoveId.set(null);
                       removeSavedServer(srv.id);
+                      if (wasCurrent && !activeServerId()) {
+                        props.onRemovedActive?.();
+                      }
                     }}
                   />
                 </View>

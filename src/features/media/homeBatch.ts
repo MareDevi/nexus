@@ -2,6 +2,10 @@ export interface IdentifiableView {
   Id: string;
 }
 
+export function homeSnapshotCacheTtl(hasRemainingBatches: boolean): number | undefined {
+  return hasRemainingBatches ? 0 : undefined;
+}
+
 export function splitShelfBatches<V extends IdentifiableView>(
   views: readonly V[],
   hiddenIds: ReadonlySet<string>,

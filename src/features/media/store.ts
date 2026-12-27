@@ -16,7 +16,7 @@ import {
 } from "../../lib/trackers/store";
 import { LruSwrCache, parseJsonSafe } from "./cache";
 import { FavoriteWriteQueue, type FavoriteToggleResult } from "./favoriteQueue";
-import { loadShelvesInBatches, splitShelfBatches } from "./homeBatch";
+import { homeSnapshotCacheTtl, loadShelvesInBatches, splitShelfBatches } from "./homeBatch";
 import { activeHiddenHomeLibraryIds } from "../../lib/config";
 
 export type { FavoriteToggleResult };
@@ -68,6 +68,7 @@ export const detailSimilar = signal<EmbyMediaItem[]>([]);
 export const showHomeSkeleton = signal<boolean>(false);
 export const showLibrarySkeleton = signal<boolean>(false);
 export const showDetailSkeleton = signal<boolean>(false);
+export const showSearchSkeleton = signal<boolean>(false);
 export const searchResults = signal<{ query: string; items: MediaCard[] } | null>(null);
 
 // L1 in-memory SWR caches (stale thresholds: 30s home/detail/favorites, 60s library grids)
@@ -235,17 +236,20 @@ export async function loadHomeFeed(force = false): Promise<void> {
       const firstViews = batches[0] ?? [];
       const remainingViews = batches.slice(1).flat();
 
+      const hasRemaining = remainingViews.length > 0 && Boolean(catalog.shelf);
       const firstSnap = { views, ...await catalog.home(firstViews) };
       if (!current()) return;
       applyHomeSnapshot(firstSnap);
-      homeCache.set(cacheKey, firstSnap);
+      homeCache.set(cacheKey, firstSnap, homeSnapshotCacheTtl(hasRemaining));
       record("library.refresh", sid, { ms: Date.now() - begin });
-      writeSnapshot(cacheKey, firstSnap);
+      if (!hasRemaining) {
+        writeSnapshot(cacheKey, firstSnap);
+      }
 
-      if (remainingViews.length > 0 && catalog.shelf) {
+      if (hasRemaining && catalog.shelf) {
         const fetchShelf = catalog.shelf;
         const baseShelves = [...firstSnap.shelves];
-        void loadShelvesInBatches(
+        const finalExtra = await loadShelvesInBatches(
           remainingViews,
           hiddenIds,
           (view) => fetchShelf(view),
@@ -256,12 +260,15 @@ export async function loadHomeFeed(force = false): Promise<void> {
             onBatch: (extraShelves) => {
               const merged = [...baseShelves, ...extraShelves];
               homeShelves.set(merged);
-              const fullSnap: HomeSnapshot = { ...firstSnap, shelves: merged };
-              homeCache.set(cacheKey, fullSnap);
-              writeSnapshot(cacheKey, fullSnap);
+              const partialSnap: HomeSnapshot = { ...firstSnap, shelves: merged };
+              homeCache.set(cacheKey, partialSnap, homeSnapshotCacheTtl(true));
             },
           },
         );
+        if (!current()) return;
+        const fullSnap: HomeSnapshot = { ...firstSnap, shelves: [...baseShelves, ...finalExtra] };
+        homeCache.set(cacheKey, fullSnap, homeSnapshotCacheTtl(false));
+        writeSnapshot(cacheKey, fullSnap);
       }
     });
   } catch (err) {
@@ -436,6 +443,7 @@ export async function loadMediaDetail(itemId: string, force = false): Promise<vo
 
 export const searchState = signal<"idle" | "loading" | "empty" | "failed" | "ready">("idle");
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
+let searchSkeletonTimer: ReturnType<typeof setTimeout> | undefined;
 
 let cancelledThrough = 0;
 
@@ -447,17 +455,30 @@ export function cancelGlobalSearch(): void {
 function clearSearch(): void {
   searchRequest++;
   clearTimeout(searchTimer);
+  clearTimeout(searchSkeletonTimer);
+  showSearchSkeleton.set(false);
   searchResults.set(null);
   searchState.set("idle");
 }
 
 export function runGlobalSearch(query: string): void {
-  clearSearch();
   const srv = activeServer();
-  if (!query.trim() || !srv) return;
+  if (!query.trim() || !srv) {
+    clearSearch();
+    return;
+  }
+  searchRequest++;
+  clearTimeout(searchTimer);
+  clearTimeout(searchSkeletonTimer);
+  showSearchSkeleton.set(false);
   const request = searchRequest;
   const current = () => request === searchRequest && activeServer() === srv;
   searchState.set("loading");
+  searchSkeletonTimer = setTimeout(() => {
+    if (current() && searchState() === "loading") {
+      showSearchSkeleton.set(true);
+    }
+  }, 300);
   searchTimer = setTimeout(async () => {
     if (!current()) return;
     const sid = nextSession();
@@ -478,6 +499,10 @@ export function runGlobalSearch(query: string): void {
     } catch {
       if (current()) searchState.set("failed");
     } finally {
+      if (current()) {
+        clearTimeout(searchSkeletonTimer);
+        showSearchSkeleton.set(false);
+      }
       const result = request <= cancelledThrough ? "library.search_cancelled"
         : !current() ? "library.search_stale"
         : count === undefined ? "library.search_failed" : "library.search_ready";
@@ -623,33 +648,77 @@ export async function removeResumeItem(itemId: string): Promise<void> {
   }
 }
 
-export async function markCardPlayed(itemId: string): Promise<void> {
-  if (resumeItems().some((item) => item.Id === itemId)) {
-    await markResumeItemPlayed(itemId);
-    return;
-  }
+export async function toggleCardPlayed(itemId: string, played: boolean): Promise<void> {
   const srv = activeServer();
   const catalog = currentCatalog();
   if (!srv || !catalog?.setPlayed) return;
+
+  const prevResume = resumeItems();
+  const prevLibrary = libraryItems();
+  const prevLatest = latestItems();
+  const prevNextUp = nextUpItems();
+  const prevShelves = homeShelves();
+  const prevFavorites = favoriteItems();
+  const prevSearch = searchResults();
+  const targetResume = prevResume.find((item) => item.Id === itemId);
+
+  const patchList = (list: EmbyMediaItem[]) =>
+    list.map((item) =>
+      item.Id === itemId
+        ? { ...item, UserData: { ...(item.UserData ?? {}), Played: played } }
+        : item,
+    );
+
+  if (played && targetResume) {
+    resumeItems.set(prevResume.filter((item) => item.Id !== itemId));
+  } else {
+    resumeItems.set(patchList(prevResume));
+  }
+  libraryItems.set(patchList(prevLibrary));
+  latestItems.set(patchList(prevLatest));
+  nextUpItems.set(patchList(prevNextUp));
+  homeShelves.set(prevShelves.map((shelf) => ({ ...shelf, items: patchList(shelf.items) })));
+  favoriteItems.set(patchList(prevFavorites));
+  if (prevSearch) {
+    searchResults.set({
+      ...prevSearch,
+      items: prevSearch.items.map((c) => (c.id === itemId ? { ...c, isPlayed: played } : c)),
+    });
+  }
+
   try {
-    await catalog.setPlayed(itemId, true);
+    await catalog.setPlayed(itemId, played);
     invalidateLists(srv);
     if (activeServer() !== srv) return;
-    toast(t("library.markedPlayed"));
+    toast(played ? t("library.markedPlayed") : t("library.markedUnplayed"));
+    if (played && targetResume) {
+      void syncPlaybackProgressToTrackers(targetResume, 1);
+    }
   } catch (err) {
     if (activeServer() !== srv) return;
+    resumeItems.set(prevResume);
+    libraryItems.set(prevLibrary);
+    latestItems.set(prevLatest);
+    nextUpItems.set(prevNextUp);
+    homeShelves.set(prevShelves);
+    favoriteItems.set(prevFavorites);
+    searchResults.set(prevSearch);
     toast(err instanceof Error ? err.message : t("library.playedFailed"));
   }
 }
 
 export async function toggleCardFavorite(itemId: string, favorite: boolean): Promise<void> {
-  if (resumeItems().some((item) => item.Id === itemId)) {
-    await toggleResumeItemFavorite(itemId, favorite);
-    return;
-  }
   const srv = activeServer();
   const catalog = currentCatalog();
   if (!srv || !catalog?.setFavorite) return;
+
+  const prevResume = resumeItems();
+  const prevLibrary = libraryItems();
+  const prevLatest = latestItems();
+  const prevNextUp = nextUpItems();
+  const prevShelves = homeShelves();
+  const prevFavorites = favoriteItems();
+  const prevSearch = searchResults();
 
   const patchList = (list: EmbyMediaItem[]) =>
     list.map((item) =>
@@ -658,18 +727,20 @@ export async function toggleCardFavorite(itemId: string, favorite: boolean): Pro
         : item,
     );
 
-  libraryItems.set(patchList(libraryItems()));
-  latestItems.set(patchList(latestItems()));
-  nextUpItems.set(patchList(nextUpItems()));
-  homeShelves.set(homeShelves().map((shelf) => ({ ...shelf, items: patchList(shelf.items) })));
+  resumeItems.set(patchList(prevResume));
+  libraryItems.set(patchList(prevLibrary));
+  latestItems.set(patchList(prevLatest));
+  nextUpItems.set(patchList(prevNextUp));
+  homeShelves.set(prevShelves.map((shelf) => ({ ...shelf, items: patchList(shelf.items) })));
   if (!favorite) {
-    favoriteItems.set(favoriteItems().filter((item) => item.Id !== itemId));
+    favoriteItems.set(prevFavorites.filter((item) => item.Id !== itemId));
+  } else {
+    favoriteItems.set(patchList(prevFavorites));
   }
-  const currentSearch = searchResults();
-  if (currentSearch) {
+  if (prevSearch) {
     searchResults.set({
-      ...currentSearch,
-      items: currentSearch.items.map((c) => (c.id === itemId ? { ...c, isFavorite: favorite } : c)),
+      ...prevSearch,
+      items: prevSearch.items.map((c) => (c.id === itemId ? { ...c, isFavorite: favorite } : c)),
     });
   }
 
@@ -680,6 +751,13 @@ export async function toggleCardFavorite(itemId: string, favorite: boolean): Pro
     toast(favorite ? t("library.favoriteAdded") : t("library.favoriteRemoved"));
   } catch (err) {
     if (activeServer() !== srv) return;
+    resumeItems.set(prevResume);
+    libraryItems.set(prevLibrary);
+    latestItems.set(prevLatest);
+    nextUpItems.set(prevNextUp);
+    homeShelves.set(prevShelves);
+    favoriteItems.set(prevFavorites);
+    searchResults.set(prevSearch);
     toast(err instanceof Error ? err.message : t("library.favoriteFailed"));
   }
 }

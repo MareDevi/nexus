@@ -45,7 +45,17 @@ function App() {
   const screen = signal<AppScreen>(activeServer() ? "shell" : "connect");
   const returnScreen = signal<Exclude<AppScreen, "player">>("shell");
   const detailBackScreen = signal<"shell" | "search">("shell");
+  const searchBackScreen = signal<"shell" | "detail">("shell");
   const route = signal<TopRoute>("home");
+
+  function openSearchScreen() {
+    const current = screen();
+    if (current === "detail" || current === "shell") {
+      searchBackScreen.set(current);
+    }
+    settingsOpen.set(false);
+    screen.set("search");
+  }
   const settingsOpen = signal<boolean>(false);
   const addServerOpen = signal<boolean>(false);
   const editingServer = signal<EmbyServerConfig | null>(null);
@@ -77,13 +87,11 @@ function App() {
   effect(() => {
     const unbindSearchCmd = keymap.bind("cmd+k", () => {
       if (screen() === "player" || screen() === "connect") return;
-      settingsOpen.set(false);
-      screen.set("search");
+      openSearchScreen();
     }, { when: "always", overFocused: true });
     const unbindSearchCtrl = keymap.bind("ctrl+k", () => {
       if (screen() === "player" || screen() === "connect") return;
-      settingsOpen.set(false);
-      screen.set("search");
+      openSearchScreen();
     }, { when: "always", overFocused: true });
     const unbindSettingsCmd = keymap.bind("cmd+,", () => {
       if (screen() === "player") return;
@@ -101,7 +109,7 @@ function App() {
         return;
       }
       if (screen() === "search") {
-        screen.set("shell");
+        screen.set(searchBackScreen());
         return;
       }
       if (screen() === "detail") {
@@ -264,12 +272,12 @@ function App() {
             route={route()}
             settingsOpen={settingsOpen()}
             showBack
-            onBack={() => screen.set("shell")}
+            onBack={() => screen.set(searchBackScreen())}
             serverName={activeServer()?.name ?? null}
             onNavigate={handleNavigate}
             onServerSwitched={handleServerActivated}
             onAddServer={() => openAddServerDialog()}
-            onOpenSearch={() => screen.set("search")}
+            onOpenSearch={openSearchScreen}
           />
           <SearchScreen
             restorePoster={restorePoster}
@@ -297,7 +305,7 @@ function App() {
             onNavigate={handleNavigate}
             onServerSwitched={handleServerActivated}
             onAddServer={() => openAddServerDialog()}
-            onOpenSearch={() => screen.set("search")}
+            onOpenSearch={openSearchScreen}
           />
           <DetailScreen
             poster={detailPoster()}
@@ -322,7 +330,7 @@ function App() {
             onNavigate={handleNavigate}
             onServerSwitched={handleServerActivated}
             onAddServer={() => openAddServerDialog()}
-            onOpenSearch={() => screen.set("search")}
+            onOpenSearch={openSearchScreen}
           />
 
           {route() === "home" ? (

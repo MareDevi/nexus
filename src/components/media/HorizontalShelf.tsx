@@ -20,7 +20,7 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
   let lastContentWidth = 0;
   let lastViewWidth = 0;
   const canScrollStart = signal((props.initialX ?? 0) > 2);
-  const canScrollEnd = signal(true);
+  const canScrollEnd = signal(false);
   const cardWidth = props.cardWidth ?? mediaLayout.poster.portrait;
   const step = () => visibleCards(viewport, cardWidth) * (cardWidth + mediaLayout.gap);
 
@@ -30,18 +30,24 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
     canScrollStart.set(x > 2);
     if (contentWidth > 0 && viewWidth > 0) {
       canScrollEnd.set(x + viewWidth < contentWidth - 2);
+    } else {
+      canScrollEnd.set(false);
     }
   }
 
   function scrollBy(delta: number) {
-    const next = Math.max(0, currentX + delta);
+    const maxScroll = Math.max(0, lastContentWidth - (lastViewWidth || viewport));
+    const next = Math.max(0, Math.min(maxScroll, currentX + delta));
     currentX = next;
     scrollRef?.scrollTo({ x: next, animated: !reducedMotion() });
   }
 
   return (
     <View
-      onLayout={e => { viewport = e.bounds.size.width; }}
+      onLayout={e => {
+        viewport = e.bounds.size.width;
+        if (lastContentWidth > 0) updateEdges(currentX, lastContentWidth, viewport);
+      }}
       style={{ width: "100%", gap: mediaLayout.headingGap }}
     >
       <View
@@ -102,7 +108,12 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
           updateEdges(e.offset.x, lastContentWidth, lastViewWidth);
         }}
       >
-        <View style={{ flexDirection: "row", gap: mediaLayout.gap, paddingHorizontal: mediaLayout.gutter }}>
+        <View
+          onLayout={(e) => {
+            updateEdges(currentX, e.bounds.size.width, lastViewWidth || viewport);
+          }}
+          style={{ flexDirection: "row", gap: mediaLayout.gap, paddingHorizontal: mediaLayout.gutter }}
+        >
           {props.children}
         </View>
       </Scroll>

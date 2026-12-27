@@ -1,17 +1,20 @@
 import { contentMotion, transition } from "../../theme/motion";
 import { gridCardWidth, mediaLayout, posterHeight } from "../../theme/media";
 import { t } from "nsh/i18n";
-import { computed, Scroll, signal, Text, View, windowSize } from "nsh";
-import { Button, Input, Separator, Skeleton } from "nsh-shadcn";
+import { computed, Scroll, signal, Text, View, windowSize, type InputRef } from "nsh";
+import { Input as BaseInput } from "nsh/base";
+import { Button, Separator, Skeleton } from "nsh-shadcn";
 import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
 import { PosterContextMenu } from "../../components/media/PosterContextMenu";
 import { duplicateItemIds } from "../../components/media/posterMotion";
+import { notifyPageScroll } from "../../theme/layout";
 import type { MediaCard } from "../../sources/catalog";
 import {
   cancelGlobalSearch,
   runGlobalSearch,
   searchResults,
   searchState,
+  showSearchSkeleton,
 } from "../media/store";
 
 type KindFilter = "all" | MediaCard["kind"];
@@ -37,7 +40,7 @@ export function SearchScreen(props: SearchScreenProps) {
 
   const filteredItems = computed<MediaCard[]>(() => {
     const filter = kindFilter();
-    if (filter === "all") return allItems();
+    if (filter === "all" || counts()[filter] === 0) return allItems();
     return allItems().filter((item) => item.kind === filter);
   });
 
@@ -45,8 +48,8 @@ export function SearchScreen(props: SearchScreenProps) {
 
   function handleQueryChange(next: string) {
     query.set(next);
+    kindFilter.set("all");
     if (!next.trim()) {
-      kindFilter.set("all");
       cancelGlobalSearch();
       return;
     }
@@ -67,8 +70,15 @@ export function SearchScreen(props: SearchScreenProps) {
     { id: "other", labelKey: "library.other" },
   ];
 
+  let searchInputRef: InputRef | null = null;
+
   return (
-    <Scroll class="flex-1 bg-background" contentStyle={{ width: "100%" }} smoothWheel>
+    <Scroll
+      class="flex-1 bg-background"
+      contentStyle={{ width: "100%" }}
+      smoothWheel
+      onScroll={() => notifyPageScroll()}
+    >
       <View
         class="py-6 bg-background"
         style={{ width: "100%", paddingHorizontal: mediaLayout.gutter, gap: mediaLayout.gap }}
@@ -77,9 +87,14 @@ export function SearchScreen(props: SearchScreenProps) {
           <Text class="text-foreground font-semibold text-xl">{t("library.searchTitle")}</Text>
           <View class="flex-row items-center gap-2">
             <View class="flex-1 min-w-0">
-              <Input
+              <BaseInput
+                ref={(r) => {
+                  searchInputRef = r;
+                  if (r) setTimeout(() => searchInputRef?.focus(), 0);
+                }}
                 value={query()}
                 placeholder={t("library.searchInputPlaceholder")}
+                class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 onChange={(e) => handleQueryChange(e.value)}
                 onSubmit={() => {
                   if (query().trim()) runGlobalSearch(query());
@@ -124,7 +139,7 @@ export function SearchScreen(props: SearchScreenProps) {
             <Text class="text-foreground font-medium text-base">{t("library.searchIdleTitle")}</Text>
             <Text class="text-muted-foreground text-xs">{t("library.searchIdleHint")}</Text>
           </View>
-        ) : searchState() === "loading" && allItems().length === 0 ? (
+        ) : showSearchSkeleton() && allItems().length === 0 ? (
           <View
             style={{
               width: "100%",

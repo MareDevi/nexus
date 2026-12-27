@@ -21,6 +21,7 @@ import {
   connectAndSaveServer,
   discoveredServers,
   scanLanEmbyServers,
+  updateSavedServer,
 } from "../../lib/emby/store";
 import type { EmbyServerConfig } from "../../lib/emby/types";
 
@@ -95,11 +96,25 @@ export function AddServerDialog(props: AddServerDialogProps) {
     connecting.set(true);
     try {
       const fullUrl = composeServerUrl(protocol(), serverHost(), serverPort());
-      const server = await connectAndSaveServer(fullUrl, username(), password(), customName());
-      dirty.set(false);
-      props.onOpenChange(false);
-      toast(t("source.connected", { name: server.name }));
-      props.onConnected();
+      if (props.editingServer) {
+        const res = await updateSavedServer(
+          props.editingServer.id,
+          fullUrl,
+          username(),
+          password(),
+          customName(),
+        );
+        dirty.set(false);
+        props.onOpenChange(false);
+        toast(t("source.connected", { name: res.server.name }));
+        if (res.switchedActive) props.onConnected();
+      } else {
+        const server = await connectAndSaveServer(fullUrl, username(), password(), customName());
+        dirty.set(false);
+        props.onOpenChange(false);
+        toast(t("source.connected", { name: server.name }));
+        props.onConnected();
+      }
     } catch (err) {
       errorText.set(err instanceof Error ? err.message : t("source.failed"));
     } finally {
