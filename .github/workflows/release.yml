@@ -73,6 +73,7 @@ jobs:
     env:
       APP_VERSION: ${{ needs.resolve-version.outputs.version }}
       APPIMAGE_EXTRACT_AND_RUN: "1"
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_TERM_COLOR: always
       MISE_DISABLE_TOOLS: rust
       MISE_YES: "1"
@@ -197,6 +198,7 @@ jobs:
       image: fedora:41
     env:
       APP_VERSION: ${{ needs.resolve-version.outputs.version }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_TERM_COLOR: always
       MISE_DISABLE_TOOLS: rust
       MISE_YES: "1"
