@@ -73,8 +73,10 @@ import {
   disconnectActiveServer,
   savedServers,
 } from "../../lib/emby/store";
+import type { EmbyServerConfig } from "../../lib/emby/types";
 import { changeLanguage, language, persistAppConfig } from "../../lib/config";
 import { DiagnosticsPanel } from "./DiagnosticsPanel";
+import { ServerCardList } from "../servers/ServerCardList";
 
 export type SettingsSection = "appearance" | "playback" | "servers" | "trackers" | "diagnostics";
 
@@ -82,7 +84,10 @@ export interface SettingsDialogProps {
   open: boolean;
   initialSection?: SettingsSection;
   onOpenChange: (open: boolean) => void;
-  onOpenConnect: () => void;
+  onAddServer: () => void;
+  onEditServer: (server: EmbyServerConfig) => void;
+  onServerSwitched: () => void;
+  onDisconnected: () => void;
 }
 
 export function SettingsDialog(props: SettingsDialogProps) {
@@ -632,37 +637,49 @@ export function SettingsDialog(props: SettingsDialogProps) {
 
               {section() === "servers" ? (
                 <View class="gap-4">
-                  <View class="gap-1">
-                    <Text class="text-foreground font-semibold text-base">{t("settings.serversTitle")}</Text>
-                    <Text class="text-muted-foreground text-xs">{t("settings.serversDescription")}</Text>
+                  <View class="flex-row flex-wrap items-center justify-between gap-3">
+                    <View class="gap-1 flex-1 min-w-0">
+                      <Text class="text-foreground font-semibold text-base">{t("settings.serversTitle")}</Text>
+                      <Text class="text-muted-foreground text-xs">{t("settings.serversDescription")}</Text>
+                    </View>
+                    <View class="flex-row items-center gap-2 shrink-0">
+                      <Button
+                        style={transition()}
+                        label={t("source.add")}
+                        icon="plus"
+                        variant="default"
+                        size="sm"
+                        onPress={() => props.onAddServer()}
+                      />
+                      {activeServer() ? (
+                        <Button
+                          style={transition()}
+                          label={t("settings.disconnectCurrent")}
+                          variant="outline"
+                          size="sm"
+                          onPress={() => {
+                            if (disconnectActiveServer()) {
+                              props.onOpenChange(false);
+                              props.onDisconnected();
+                            }
+                          }}
+                        />
+                      ) : null}
+                    </View>
                   </View>
+
                   <Text class="text-muted-foreground text-xs">
                     {t("settings.savedServersCount", { count: savedServers().length })}
                   </Text>
-                  <View class="flex-row gap-2">
-                    <Button
-                      label={t("settings.addOrSwitchServer")}
-                      variant="default"
-                      size="sm"
-                      onPress={() => {
-                        props.onOpenChange(false);
-                        props.onOpenConnect();
-                      }}
-                    />
-                    {activeServer() ? (
-                      <Button
-                        label={t("settings.disconnectCurrent")}
-                        variant="outline"
-                        size="sm"
-                        onPress={() => {
-                          if (disconnectActiveServer()) {
-                            props.onOpenChange(false);
-                            props.onOpenConnect();
-                          }
-                        }}
-                      />
-                    ) : null}
-                  </View>
+
+                  <ServerCardList
+                    onSwitched={() => {
+                      props.onOpenChange(false);
+                      props.onServerSwitched();
+                    }}
+                    onEditServer={(srv) => props.onEditServer(srv)}
+                    onAddServer={() => props.onAddServer()}
+                  />
                 </View>
               ) : null}
 

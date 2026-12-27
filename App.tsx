@@ -23,9 +23,11 @@ import {
 } from "./src/features/media/store";
 import { PlayerScreen } from "./src/features/player/PlayerScreen";
 import { startPlaybackSession, stopPlaybackSession } from "./src/features/player/store";
+import { AddServerDialog } from "./src/features/servers/AddServerDialog";
 import { ConnectScreen } from "./src/features/servers/ConnectScreen";
 import { SettingsDialog } from "./src/features/settings/SettingsDialog";
 import type { EmbyMediaItem } from "./src/lib/emby/media";
+import type { EmbyServerConfig } from "./src/lib/emby/types";
 import type { PlaybackSelection } from "./src/lib/emby/playback";
 import { activeServer, bootstrapAppState } from "./src/lib/config";
 
@@ -44,8 +46,32 @@ function App() {
   const route = signal<TopRoute>("home");
   const searchOpen = signal<boolean>(false);
   const settingsOpen = signal<boolean>(false);
+  const addServerOpen = signal<boolean>(false);
+  const editingServer = signal<EmbyServerConfig | null>(null);
+  const serverPrefill = signal<{ url?: string; name?: string } | null>(null);
   const homeScrolled = signal<boolean>(false);
   const detailScrolled = signal<boolean>(false);
+
+  function openAddServerDialog(prefill?: { url?: string; name?: string }) {
+    editingServer.set(null);
+    serverPrefill.set(prefill ?? null);
+    addServerOpen.set(true);
+  }
+
+  function openEditServerDialog(server: EmbyServerConfig) {
+    serverPrefill.set(null);
+    editingServer.set(server);
+    addServerOpen.set(true);
+  }
+
+  function handleServerActivated() {
+    returning = undefined;
+    homeScrolled.set(false);
+    detailScrolled.set(false);
+    route.set("home");
+    screen.set("shell");
+    void loadHomeFeed(true);
+  }
 
   effect(() => {
     const unbindSearchCmd = keymap.bind("cmd+k", () => {
@@ -70,6 +96,7 @@ function App() {
     }, { when: "always", overFocused: true });
     const unbindEsc = keymap.bind("escape", () => {
       if (screen() === "player") return;
+      if (addServerOpen()) return;
       if (settingsOpen()) {
         settingsOpen.set(false);
         return;
@@ -197,19 +224,34 @@ function App() {
       <SettingsDialog
         open={settingsOpen()}
         onOpenChange={(open) => settingsOpen.set(open)}
-        onOpenConnect={() => screen.set("connect")}
+        onAddServer={() => openAddServerDialog()}
+        onEditServer={(srv) => openEditServerDialog(srv)}
+        onServerSwitched={handleServerActivated}
+        onDisconnected={() => screen.set("connect")}
       />
+
+      {addServerOpen() ? (
+        <AddServerDialog
+          open={addServerOpen()}
+          editingServer={editingServer()}
+          prefill={serverPrefill()}
+          onOpenChange={(open) => {
+            addServerOpen.set(open);
+            if (!open) {
+              editingServer.set(null);
+              serverPrefill.set(null);
+            }
+          }}
+          onConnected={handleServerActivated}
+        />
+      ) : null}
 
       {screen() === "connect" ? (
         <ConnectScreen
-          onConnected={() => {
-            returning = undefined;
-            homeScrolled.set(false);
-            route.set("home");
-            screen.set("shell");
-            void loadHomeFeed(true);
-          }}
+          onConnected={handleServerActivated}
           onOpenSettings={() => settingsOpen.set(true)}
+          onAddServer={(prefill) => openAddServerDialog(prefill)}
+          onEditServer={(srv) => openEditServerDialog(srv)}
         />
       ) : null}
 
@@ -229,7 +271,8 @@ function App() {
             }}
             serverName={activeServer()?.name ?? null}
             onNavigate={handleNavigate}
-            onOpenConnect={() => screen.set("connect")}
+            onServerSwitched={handleServerActivated}
+            onAddServer={() => openAddServerDialog()}
             onOpenSearch={() => searchOpen.set(true)}
           />
           <DetailScreen
@@ -253,7 +296,8 @@ function App() {
             settingsOpen={settingsOpen()}
             serverName={activeServer()?.name ?? null}
             onNavigate={handleNavigate}
-            onOpenConnect={() => screen.set("connect")}
+            onServerSwitched={handleServerActivated}
+            onAddServer={() => openAddServerDialog()}
             onOpenSearch={() => searchOpen.set(true)}
           />
 

@@ -3,6 +3,7 @@ import { t } from "nsh/i18n";
 import { Text, View } from "nsh";
 import { Tab, Tabs } from "nsh/base";
 import { Button } from "nsh-shadcn";
+import { ServerMenu } from "./ServerMenu";
 
 const sections = ["home", "library", "favorites"] as const;
 export type TopRoute = (typeof sections)[number] | "settings";
@@ -16,7 +17,8 @@ export interface FloatingNavProps {
   onBack?: () => void;
   serverName?: string | null;
   onNavigate: (next: TopRoute) => void;
-  onOpenConnect: () => void;
+  onServerSwitched: () => void;
+  onAddServer: () => void;
   onOpenSearch: () => void;
 }
 
@@ -118,12 +120,10 @@ export function FloatingNav(props: FloatingNavProps) {
           onPress={props.onOpenSearch}
         />
         {props.serverName ? (
-          <Button
-            style={transition()}
-            label={props.serverName}
-            variant="ghost"
-            size="sm"
-            onPress={props.onOpenConnect}
+          <ServerMenu
+            serverName={props.serverName}
+            onSwitched={props.onServerSwitched}
+            onAddServer={props.onAddServer}
           />
         ) : null}
         <Button
