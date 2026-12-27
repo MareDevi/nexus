@@ -37,6 +37,9 @@ jobs:
 
       - name: Resolve version and publish mode
         id: meta
+        env:
+          INPUT_VER: ${{ inputs.version }}
+          PUBLISH_INPUT: ${{ inputs.publish_release }}
         run: |
           MANIFEST_VERSION="$(python3 -c 'import json; print(json.load(open("nsh.json"))["version"])')"
           if [ "${{ github.event_name }}" = "push" ]; then
@@ -44,14 +47,13 @@ jobs:
             APP_VERSION="${TAG_NAME#v}"
             SHOULD_PUBLISH="true"
           else
-            INPUT_VER="${{ inputs.version }}"
             if [ -n "$INPUT_VER" ]; then
               APP_VERSION="${INPUT_VER#v}"
             else
               APP_VERSION="$MANIFEST_VERSION"
             fi
             TAG_NAME="v${APP_VERSION}"
-            SHOULD_PUBLISH="${{ inputs.publish_release }}"
+            SHOULD_PUBLISH="$PUBLISH_INPUT"
           fi
 
           if [ "$APP_VERSION" != "$MANIFEST_VERSION" ]; then

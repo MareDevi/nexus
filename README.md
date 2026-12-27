@@ -73,7 +73,7 @@ Nexus uses [mise](https://mise.jdx.dev) to manage its development toolchain (`ns
 
 ```sh
 # Fedora 41+ (with RPM Fusion Free enabled)
-sudo dnf install gtk4-devel mpv-libs-devel wayland-devel wayland-protocols-devel pkgconf-pkg-config gcc gcc-c++
+sudo dnf install gtk4-devel mpv-libs-devel wayland-devel wayland-protocols-devel pkgconf-pkg-config gcc gcc-c++ clang
 
 # Arch Linux
 sudo pacman -S gtk4 mpv wayland wayland-protocols pkgconf base-devel

@@ -6,7 +6,7 @@ The 49 GLSL / hook user shaders bundled under `assets/shaders/` (and embedded in
 ## Bundled Shaders
 
 - **Anime4K** (`Anime4K_AutoDownscalePre_x2.glsl`, `Anime4K_AutoDownscalePre_x4.glsl`): Public Domain (Unlicense) — https://github.com/bloc97/Anime4K
-- **Anime4K** (all other 38 `Anime4K_*.glsl` files): MIT License, Copyright (c) 2019-2021 bloc97 — https://github.com/bloc97/Anime4K
+- **Anime4K** (all other 37 `Anime4K_*.glsl` files): MIT License, Copyright (c) 2019-2021 bloc97 — https://github.com/bloc97/Anime4K
 - **ArtCNN** (`ArtCNN_C4F16.glsl`, `ArtCNN_C4F32.glsl`): MIT License, Copyright (c) 2024 Joao Chrisostomo, Kacper Michajłow — https://github.com/Artoriuz/ArtCNN
 - **Chroma From Luma (`CfL_Prediction`)** (`CfL_Prediction.glsl`, `CfL_Prediction_Lite.glsl`): MIT License, Copyright (c) 2023 João Chrisóstomo — https://github.com/Artoriuz/glsl-chroma-from-luma-prediction
 - **adaptive-sharpen** (`adaptive-sharpen.glsl`): BSD-2-Clause License, Copyright (c) 2015-2021 bacondither (mpv port by igv) — https://gist.github.com/igv/8a77e4eb8276753b54bb94c1c50c317e
