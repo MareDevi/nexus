@@ -24,6 +24,18 @@ export const mediaLayout = {
     track: "rgba(255,255,255,0.25)",
     fill: "#f4f4f5",
   },
+  collectionChip: {
+    width: 152,
+    height: 54,
+    gap: 10,
+    insetX: 12,
+    insetY: 8,
+    title: 13,
+    inactiveOpacity: 0.68,
+    activeOpacity: 0.96,
+    scrim: "linear-gradient(180deg, rgba(0,0,0,0.28) 0%, rgba(0,0,0,0.78) 100%)",
+    activeScrim: "linear-gradient(180deg, rgba(0,0,0,0.14) 0%, rgba(0,0,0,0.62) 100%)",
+  },
 } as const;
 
 export function visibleCards(width: number, cardWidth: number): number {

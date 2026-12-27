@@ -1,7 +1,7 @@
-import { contentMotion, transition } from "../../theme/motion";
+import { cardFeedback, contentMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { mediaLayout, gridCardWidth, posterHeight } from "../../theme/media";
-import { Scroll, Text, View, windowSize } from "nsh";
+import { Image, Scroll, Text, View, windowSize } from "nsh";
 import { Button, Select, Separator, Skeleton, Switch } from "nsh-shadcn";
 import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
 import { duplicateItemIds } from "../../components/media/posterMotion";
@@ -66,18 +66,74 @@ export function LibraryScreen(props: LibraryScreenProps) {
                 smoothWheel
                 fadingEdgeLength={{ end: mediaLayout.fade }}
               >
-                <View class="flex-row items-center gap-1.5 pb-0.5">
+                <View class="flex-row items-center pb-0.5" style={{ gap: mediaLayout.collectionChip.gap }}>
                   {collections().map((view) => {
+                    const chip = mediaLayout.collectionChip;
                     const active = () => selectedLibraryId() === view.id;
                     return (
-                      <Button
-                        class="rounded-full shrink-0"
-                        style={transition()}
-                        label={view.title}
-                        size="sm"
-                        variant={active() ? "secondary" : "ghost"}
+                      <View
+                        focusable
+                        accessibilityLabel={view.title}
                         onPress={() => void loadLibraryFeed(view.id)}
-                      />
+                        hoverStyle={cardFeedback.hover}
+                        activeStyle={cardFeedback.pressed}
+                        focusVisibleStyle={cardFeedback.focus}
+                        class={
+                          active()
+                            ? "rounded-lg bg-card overflow-hidden border-2 border-primary shrink-0"
+                            : "rounded-lg bg-card overflow-hidden border border-border/70 shrink-0"
+                        }
+                        style={{
+                          width: chip.width,
+                          height: chip.height,
+                          position: "relative",
+                          justifyContent: "flex-end",
+                          ...transition("border-color, opacity"),
+                        }}
+                      >
+                        {view.cover ? (
+                          <Image
+                            src={view.cover}
+                            class="object-cover"
+                            style={{
+                              position: "absolute",
+                              top: 0,
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              opacity: active() ? chip.activeOpacity : chip.inactiveOpacity,
+                              ...transition("opacity"),
+                            }}
+                          />
+                        ) : null}
+                        <View
+                          style={{
+                            position: "absolute",
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            backgroundImage: active() ? chip.activeScrim : chip.scrim,
+                          }}
+                        />
+                        <View
+                          style={{
+                            paddingHorizontal: chip.insetX,
+                            paddingVertical: chip.insetY,
+                          }}
+                        >
+                          <Text
+                            class={
+                              active()
+                                ? "text-foreground font-semibold line-clamp-1"
+                                : "text-foreground/85 font-medium line-clamp-1"
+                            }
+                            style={{ fontSize: chip.title }}
+                          >
+                            {view.title}
+                          </Text>
+                        </View>
+                      </View>
                     );
                   })}
                 </View>
