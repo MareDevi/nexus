@@ -19,7 +19,7 @@ import { HorizontalShelf } from "../../components/media/HorizontalShelf";
 import { PosterTile, posterTransition, type PosterPair } from "../../components/media/PosterTile";
 import { matchingPosterKey } from "../../components/media/posterMotion";
 import {
-  buildEmbyImageUrl,
+  buildImageUrl,
   formatBitrateMbps,
   formatFileSizeBytes,
   formatPositionTicks,
@@ -27,6 +27,7 @@ import {
   type EmbyMediaItem,
 } from "../../lib/emby/media";
 import { activeServer } from "../../lib/emby/store";
+import { resolveServerKind } from "../../lib/emby/types";
 import {
   getTrackerAdapter,
   TRACKER_ORDER,
@@ -107,8 +108,10 @@ export function DetailScreen(props: DetailScreenProps) {
     }
   }
 
-  const serverUrl = activeServer()?.url ?? "";
-  const posterImage = (item: EmbyMediaItem) => sources.emby.card(serverUrl, item).image("portrait");
+  const server = activeServer();
+  const serverUrl = server?.url ?? "";
+  const serverKind = resolveServerKind(server);
+  const posterImage = (item: EmbyMediaItem) => sources[serverKind].card(serverUrl, item).image("portrait");
   const preview = detailItem();
   const pair = preview && props.poster?.image === posterImage(preview) ? props.poster : undefined;
   const entrance = contentMotion(() => detailItem()?.Id, props.animateEntry && !pair);
@@ -158,7 +161,7 @@ export function DetailScreen(props: DetailScreenProps) {
             const backdropTag = item.BackdropImageTags?.[0];
             const backdropUrl =
               serverUrl && backdropTag
-                ? buildEmbyImageUrl(serverUrl, item.Id, "Backdrop", backdropTag, 1920)
+                ? buildImageUrl(serverUrl, item.Id, "Backdrop", backdropTag, 1920, serverKind)
                 : null;
 
             const allEps = detailEpisodes();
@@ -488,7 +491,7 @@ export function DetailScreen(props: DetailScreenProps) {
                           const epThumbTag = ep.ImageTags?.Primary;
                           const epThumbUrl =
                             serverUrl && epThumbTag
-                              ? buildEmbyImageUrl(serverUrl, ep.Id, "Primary", epThumbTag, 520)
+                              ? buildImageUrl(serverUrl, ep.Id, "Primary", epThumbTag, 520, serverKind)
                               : null;
                           const epProgress = Math.min(
                             100,
@@ -605,12 +608,13 @@ export function DetailScreen(props: DetailScreenProps) {
                         {actors.map((person) => {
                           const portraitUrl =
                             serverUrl && person.Id && person.PrimaryImageTag
-                              ? buildEmbyImageUrl(
+                              ? buildImageUrl(
                                   serverUrl,
                                   person.Id,
                                   "Primary",
                                   person.PrimaryImageTag,
                                   320,
+                                  serverKind,
                                 )
                               : null;
                           return (

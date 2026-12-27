@@ -1,5 +1,6 @@
 import { activeServer, deviceIdSignal, deviceNameSignal } from "../lib/config";
 import { serverToken } from "../lib/emby/store";
+import { resolveServerKind } from "../lib/emby/types";
 import { sources } from "../sources";
 
 export function currentCatalog() {
@@ -7,7 +8,9 @@ export function currentCatalog() {
   if (!server) return null;
   const token = serverToken(server);
   if (!token) return null;
-  return sources.emby.openCatalog({
+  const kind = resolveServerKind(server);
+  return sources[kind].openCatalog({
+    kind,
     url: server.url,
     userId: server.userId,
     token,

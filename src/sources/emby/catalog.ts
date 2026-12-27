@@ -1,33 +1,58 @@
-import { fetchUserViews } from "../../lib/emby/client";
+import { fetchUserViews } from "../../lib/mediabrowser/client";
 import {
-  buildEmbyImageUrl, fetchLatestItems, fetchLibraryItems, fetchNextUpItems, fetchResumeItems,
-  fetchItemDetail, fetchSimilarItems, fetchSeriesEpisodes, hideItemFromResume, setItemFavorite, setItemPlayed,
-  searchEmbyItems, type EmbyMediaItem, type EmbySessionAuth,
-} from "../../lib/emby/media";
-import type { EmbyLibraryView } from "../../lib/emby/types";
+  buildImageUrl,
+  fetchItemDetail,
+  fetchLatestItems,
+  fetchLibraryItems,
+  fetchNextUpItems,
+  fetchResumeItems,
+  fetchSeriesEpisodes,
+  fetchSimilarItems,
+  hideItemFromResume,
+  searchMediaItems,
+  setItemFavorite,
+  setItemPlayed,
+  type MediaItem,
+  type MediaSessionAuth,
+} from "../../lib/mediabrowser/media";
+import type { MediaLibraryView, MediaServerKind } from "../../lib/mediabrowser/types";
 import type { Catalog, Collection, MediaCard } from "../catalog";
 
 function seconds(ticks?: number): number | undefined {
   return ticks && ticks > 0 ? ticks / 10_000_000 : undefined;
 }
 
-export function toCollection(url: string, view: EmbyLibraryView): Collection {
+export function toMediaBrowserCollection(
+  kind: MediaServerKind,
+  url: string,
+  view: MediaLibraryView,
+): Collection {
   const tag = view.ImageTags?.Primary;
   return {
     id: view.Id,
     title: view.Name,
-    cover: url && tag ? buildEmbyImageUrl(url, view.Id, "Primary", tag, 640) : null,
+    cover: url && tag ? buildImageUrl(url, view.Id, "Primary", tag, 640, kind) : null,
   };
 }
 
-export function toMediaCard(url: string, item: EmbyMediaItem): MediaCard {
+export function toMediaBrowserCard(
+  kind: MediaServerKind,
+  url: string,
+  item: MediaItem,
+): MediaCard {
   const primary = item.ImageTags?.Primary;
   const backdrop = item.BackdropImageTags?.[0];
   return {
     id: item.Id,
     title: item.Name || item.OriginalTitle || item.Id,
-    kind: item.Type === "Episode" ? "episode" : item.Type === "Series" ? "series"
-      : item.Type === "Movie" ? "movie" : "other",
+    kind:
+      item.Type === "Episode"
+        ? "episode"
+        : item.Type === "Series"
+          ? "series"
+          : item.Type === "Movie"
+            ? "movie"
+            : "other",
     series: item.SeriesName,
     season: item.ParentIndexNumber,
     episode: item.IndexNumber,
@@ -43,42 +68,67 @@ export function toMediaCard(url: string, item: EmbyMediaItem): MediaCard {
     image(size) {
       if (!url) return null;
       if (size !== "portrait" && backdrop) {
-        return buildEmbyImageUrl(url, item.Id, "Backdrop", backdrop, size === "hero" ? 1920 : 640);
+        return buildImageUrl(url, item.Id, "Backdrop", backdrop, size === "hero" ? 1920 : 640, kind);
       }
       const width = size === "hero" ? 1600 : size === "landscape" ? 640 : 480;
-      return primary ? buildEmbyImageUrl(url, item.Id, "Primary", primary, width) : null;
+      return primary ? buildImageUrl(url, item.Id, "Primary", primary, width, kind) : null;
     },
   };
 }
 
-export function openEmbyCatalog(session: EmbySessionAuth): Catalog<EmbyMediaItem, EmbyLibraryView> {
+export function openMediaBrowserCatalog(
+  kind: MediaServerKind,
+  session: MediaSessionAuth,
+): Catalog<MediaItem, MediaLibraryView> {
+  const typedSession: MediaSessionAuth = { ...session, kind };
   return {
-    collections: () => fetchUserViews(
-      session.url, session.userId, session.token, session.deviceId, session.deviceName,
-    ),
+    collections: () =>
+      fetchUserViews(
+        typedSession.url,
+        typedSession.userId,
+        typedSession.token,
+        typedSession.deviceId,
+        typedSession.deviceName,
+        fetch,
+        kind,
+      ),
     async home(views) {
       const [resume, nextUp, latest, shelves] = await Promise.all([
-        fetchResumeItems(session, 12),
-        fetchNextUpItems(session, 12),
-        fetchLatestItems(session, 16),
-        Promise.all(views.map(async view => {
-          const items = await fetchLatestItems(session, 16, view.Id).catch(() => []);
-          return { view, items };
-        })),
+        fetchResumeItems(typedSession, 12),
+        fetchNextUpItems(typedSession, 12),
+        fetchLatestItems(typedSession, 16),
+        Promise.all(
+          views.map(async (view) => {
+            const items = await fetchLatestItems(typedSession, 16, view.Id).catch(() => []);
+            return { view, items };
+          }),
+        ),
       ]);
-      return { resume, nextUp, latest, shelves: shelves.filter(shelf => shelf.items.length > 0) };
+      return { resume, nextUp, latest, shelves: shelves.filter((shelf) => shelf.items.length > 0) };
     },
-    shelf: view => fetchLatestItems(session, 16, view.Id),
-    list: query => fetchLibraryItems(session, query),
-    detail: id => fetchItemDetail(session, id),
-    similar: id => fetchSimilarItems(session, id, 14).catch(() => []),
-    episodes: async item => item.Type === "Series" ? fetchSeriesEpisodes(session, item.Id) : [],
-    setFavorite: (id, value) => setItemFavorite(session, id, value),
-    setPlayed: (id, value) => setItemPlayed(session, id, value),
-    hideFromResume: (id) => hideItemFromResume(session, id),
+    shelf: (view) => fetchLatestItems(typedSession, 16, view.Id),
+    list: (query) => fetchLibraryItems(typedSession, query),
+    detail: (id) => fetchItemDetail(typedSession, id),
+    similar: (id) => fetchSimilarItems(typedSession, id, 14).catch(() => []),
+    episodes: async (item) => (item.Type === "Series" ? fetchSeriesEpisodes(typedSession, item.Id) : []),
+    setFavorite: (id, value) => setItemFavorite(typedSession, id, value),
+    setPlayed: (id, value) => setItemPlayed(typedSession, id, value),
+    hideFromResume: (id) => hideItemFromResume(typedSession, id),
     async search(query) {
-      const items = await searchEmbyItems(session, query, 16);
-      return items.map(item => toMediaCard(session.url, item));
+      const items = await searchMediaItems(typedSession, query, 16);
+      return items.map((item) => toMediaBrowserCard(kind, typedSession.url, item));
     },
   };
+}
+
+export function toCollection(url: string, view: MediaLibraryView): Collection {
+  return toMediaBrowserCollection("emby", url, view);
+}
+
+export function toMediaCard(url: string, item: MediaItem): MediaCard {
+  return toMediaBrowserCard("emby", url, item);
+}
+
+export function openEmbyCatalog(session: MediaSessionAuth): Catalog<MediaItem, MediaLibraryView> {
+  return openMediaBrowserCatalog("emby", session);
 }

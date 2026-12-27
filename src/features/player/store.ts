@@ -9,8 +9,8 @@ import {
 import {
   createPlaybackReporter,
   extractSkipSegmentsFromChapters,
-  fetchIntroSkipperSegments,
   fetchPlaybackInfo,
+  fetchSkipSegments,
   findActiveSkipSegment,
   findNextEpisode,
   PlaybackHttpError,
@@ -22,6 +22,7 @@ import {
   type SkipSegment,
 } from "../../lib/emby/playback";
 import { activeServer, serverToken, deviceIdSignal, deviceNameSignal } from "../../lib/emby/store";
+import { resolveServerKind } from "../../lib/emby/types";
 import {
   syncPlaybackProgressToTrackers,
   trackerAutoSyncThreshold,
@@ -255,6 +256,7 @@ function currentSession(): EmbySessionAuth | null {
   const token = serverToken(srv);
   if (!token) return null;
   return {
+    kind: resolveServerKind(srv),
     url: srv.url,
     userId: srv.userId,
     token,
@@ -396,9 +398,9 @@ export async function startPlaybackSession(
     playerSelectedAudioId.set(plan.initialAudioMpvId);
     playerSelectedSubId.set(plan.initialSubtitleMpvId);
 
-    // Best-effort Intro Skipper plugin segments (merges with chapter heuristics)
+    // Best-effort MediaSegments / Intro Skipper segments (merges with chapter heuristics)
     if (item.Type === "Episode") {
-      void fetchIntroSkipperSegments(session, item.Id).then((remoteSegs) => {
+      void fetchSkipSegments(session, item.Id).then((remoteSegs) => {
         if (generation !== playbackGeneration || remoteSegs.length === 0) return;
         playerSkipSegments.set(remoteSegs);
       });
