@@ -34,7 +34,7 @@ export function visibleCards(width: number, cardWidth: number): number {
 export function gridCardWidth(width: number): number {
   const { gap, gutter, poster } = mediaLayout;
   const columns = visibleCards(width, poster.portrait);
-  return Math.max(0, Math.floor((width - 2 * gutter - (columns - 1) * gap) / columns));
+  return Math.max(0, Math.floor((width - 2 * gutter - (columns - 1) * gap - 1) / columns));
 }
 
 export function posterHeight(width: number, landscape = false): number {

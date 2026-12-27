@@ -45,8 +45,8 @@ export function PosterTile(props: PosterTileProps) {
   let target: { focus(): void } | undefined;
   const { poster, progress: bar } = mediaLayout;
   const isLandscape = props.variant === "landscape";
-  const width = props.width ?? (isLandscape ? poster.landscape : poster.portrait);
-  const height = posterHeight(width, isLandscape);
+  const width = () => props.width ?? (isLandscape ? poster.landscape : poster.portrait);
+  const height = () => posterHeight(width(), isLandscape);
 
   const imageUrl = props.item.image(props.variant ?? "portrait");
   const key = props.pairPoster && props.section && !isLandscape && imageUrl
@@ -99,18 +99,18 @@ export function PosterTile(props: PosterTileProps) {
       hoverStyle={cardFeedback.hover}
       activeStyle={cardFeedback.pressed}
       focusVisibleStyle={cardFeedback.focus}
-      style={{ width, gap: poster.gap, ...transition("opacity") }}
+      style={{ width: width(), gap: poster.gap, ...transition("opacity") }}
     >
       <View
         class="rounded-md bg-card overflow-hidden"
-        style={{ width, height }}
+        style={{ width: width(), height: height() }}
         {...posterTransition(ready?.() ? key : undefined, "return")}
       >
         {imageUrl ? (
           <Image
             src={imageUrl}
             class="object-cover"
-            style={{ width, height, ...posterInnerStyle(hovered(), pressed()) }}
+            style={{ width: width(), height: height(), ...posterInnerStyle(hovered(), pressed()) }}
             onLoad={ready ? () => ready.set(true) : undefined}
             onError={ready ? () => ready.set(false) : undefined}
           />
@@ -129,7 +129,7 @@ export function PosterTile(props: PosterTileProps) {
             position: "absolute",
             left: bar.inset,
             right: bar.inset,
-            top: height - bar.inset - bar.height,
+            top: height() - bar.inset - bar.height,
             height: bar.height,
             backgroundColor: bar.track,
             borderRadius: bar.radius,

@@ -1,7 +1,7 @@
 import { contentMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { mediaLayout, gridCardWidth, posterHeight } from "../../theme/media";
-import { Scroll, Text, View, signal, windowSize } from "nsh";
+import { Scroll, Text, View, windowSize } from "nsh";
 import { Button, Select, Separator, Skeleton, Switch } from "nsh-shadcn";
 import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
 import { duplicateItemIds } from "../../components/media/posterMotion";
@@ -34,8 +34,9 @@ export function LibraryScreen(props: LibraryScreenProps) {
   const page = () => pages[props.mode]();
   const items = () => (props.mode === "favorites" ? favoriteCards() : libraryCards());
 
-  const containerWidth = signal(windowSize().width);
-  const tileWidth = () => gridCardWidth(containerWidth());
+  const tileWidth = () => gridCardWidth(windowSize().width);
+  const activeCollection = () =>
+    collections().find((view) => view.id === selectedLibraryId()) ?? collections()[0];
   const gridMotion = contentMotion(() => props.mode === "favorites"
     ? props.mode
     : JSON.stringify([selectedLibraryId(), librarySortBy(), libraryUnwatchedOnly()]));
@@ -54,34 +55,50 @@ export function LibraryScreen(props: LibraryScreenProps) {
     >
       <View
         class="py-6 bg-background"
-        onLayout={e => containerWidth.set(e.bounds.size.width)}
         style={{ width: "100%", paddingHorizontal: mediaLayout.gutter, gap: mediaLayout.gap }}
       >
         {props.mode === "library" ? (
-          <View style={{ gap: 14 }}>
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 16,
-              }}
-            >
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                {collections().map((view) => (
-                  <Button
-                    style={transition()}
-                    label={view.title}
-                    size="sm"
-                    variant={selectedLibraryId() === view.id ? "secondary" : "ghost"}
-                    onPress={() => void loadLibraryFeed(view.id)}
-                  />
-                ))}
+          <View class="w-full gap-4">
+            {collections().length > 0 ? (
+              <Scroll
+                horizontal
+                scrollbar={false}
+                smoothWheel
+                fadingEdgeLength={{ end: mediaLayout.fade }}
+              >
+                <View class="flex-row items-center gap-1.5 pb-0.5">
+                  {collections().map((view) => {
+                    const active = () => selectedLibraryId() === view.id;
+                    return (
+                      <Button
+                        class="rounded-full shrink-0"
+                        style={transition()}
+                        label={view.title}
+                        size="sm"
+                        variant={active() ? "secondary" : "ghost"}
+                        onPress={() => void loadLibraryFeed(view.id)}
+                      />
+                    );
+                  })}
+                </View>
+              </Scroll>
+            ) : null}
+
+            <View class="w-full flex-row flex-wrap items-center justify-between gap-4">
+              <View class="flex-row items-baseline gap-3 min-w-0">
+                <Text class="text-foreground font-semibold text-xl line-clamp-1">
+                  {activeCollection()?.title ?? t("common.library")}
+                </Text>
+                {libraryTotalCount() !== undefined ? (
+                  <Text class="text-muted-foreground text-xs shrink-0">
+                    {t(libraryTotalCount() === 1 ? "library.one" : "library.many", { count: libraryTotalCount()! })}
+                  </Text>
+                ) : null}
               </View>
 
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 14 }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                  <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+              <View class="flex-row items-center gap-4 shrink-0">
+                <View class="flex-row items-center gap-2 shrink-0">
+                  <Text class="text-muted-foreground text-xs">
                     {t("library.unplayed")}
                   </Text>
                   <Switch
@@ -95,7 +112,7 @@ export function LibraryScreen(props: LibraryScreenProps) {
                   />
                 </View>
 
-                <View style={{ width: 148 }}>
+                <View class="w-36 shrink-0">
                   <Select
                     items={sortOptions()}
                     value={librarySortBy()}
@@ -111,26 +128,20 @@ export function LibraryScreen(props: LibraryScreenProps) {
                 </View>
               </View>
             </View>
-
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-              }}
-            >
-              <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                {libraryTotalCount() === undefined ? null :
-                  t(libraryTotalCount() === 1 ? "library.one" : "library.many", { count: libraryTotalCount()! })}
-              </Text>
-            </View>
             <Separator />
           </View>
         ) : (
-          <View style={{ gap: 10 }}>
-            <Text class="text-foreground font-semibold" style={{ fontSize: 20 }}>
-              {t("library.favorites")}
-            </Text>
+          <View class="w-full gap-3">
+            <View class="flex-row items-baseline gap-3">
+              <Text class="text-foreground font-semibold text-xl">
+                {t("library.favorites")}
+              </Text>
+              {items().length > 0 ? (
+                <Text class="text-muted-foreground text-xs">
+                  {t(items().length === 1 ? "library.one" : "library.many", { count: items().length })}
+                </Text>
+              ) : null}
+            </View>
             <Separator />
           </View>
         )}
