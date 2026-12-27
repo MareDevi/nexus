@@ -1,6 +1,6 @@
 import { signal } from "nsh";
 import { t } from "nsh/i18n";
-import { OAuthCallback, SecretStore } from "nexus-native";
+import { OAuthCallback, SecretStore, StateStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
 import type { FetchLike } from "../http";
 import type { SourceAccount, WorkMetadata } from "../../sources/catalog";
@@ -47,30 +47,22 @@ export const trackerClientSecrets = signal<Record<TrackerId, string>>({
 });
 export const trackerAuthorizingId = signal<TrackerId | null>(null);
 
+export interface TrackerGlobalSettings {
+  autoSyncEnabled: boolean;
+  autoSyncThresholdPercent: number;
+  accounts: Record<TrackerId, TrackerAccountConfig>;
+}
+
+let activeTrackerSourceId: string | null = null;
 let authGeneration = 0;
 let callbackState: string | null = null;
-const pending = signal<NonNullable<TrackerPreferences["pending"]>>([]);
 
 export function pendingTrackerCounts() {
-  let bindings = 0;
-  let retries = 0;
-  for (const group of pending()) {
-    for (const targets of Object.values(group?.bindings ?? {})) {
-      bindings += TRACKER_ORDER.filter(id => targets?.[id]).length;
-    }
-    retries += group?.retryQueue?.length ?? 0;
-  }
-  return { bindings, retries };
+  return { bindings: 0, retries: 0 };
 }
 
 export function discardPendingTrackerData(): void {
-  const previous = pending();
-  pending.set([]);
-  if (persistHook?.() === false) {
-    pending.set(previous);
-    return;
-  }
-  toast(t("tracker.discardedPending"));
+  // No-op: per-source bindings are isolated directly in SQLite.
 }
 
 let sourceGeneration = 0;
@@ -94,48 +86,116 @@ let bindingOwners: NonNullable<TrackerPreferences["bindingOwners"]> = {};
 
 function bindingOwner(id: TrackerId): string | undefined {
   const server = currentServer?.();
-  if (!server?.id || !server.userId) return;
+  const sourceId = activeTrackerSourceId ?? server?.id;
+  if (!sourceId) return;
   const token = getTrackerAccessToken(id);
   if (!token) return;
   return crypto.createHmac("sha256", token)
-    .update(JSON.stringify(["nexus-binding-v1", server.id, server.userId, id]))
+    .update(JSON.stringify(["nexus-binding", sourceId, server?.userId ?? "", id]))
     .digest("hex");
 }
 
-function suspendTrackerData(platform?: TrackerId, prefs?: Partial<TrackerPreferences>): void {
-  resetDetailTrackers();
-  if (platform) accountGeneration[platform]++;
-  else sourceGeneration++;
-  if (platform) delete bindingOwners[platform];
-  else bindingOwners = {};
-  if (prefs?.bindingOwners) {
-    for (const id of TRACKER_ORDER) {
-      const proof = prefs.bindingOwners[id];
-      if (proof && proof === bindingOwner(id)) bindingOwners[id] = proof;
-    }
-  }
-  const bindings: TrackerPreferences["bindings"] = Object.create(null);
-  const retained: TrackerPreferences["bindings"] = Object.create(null);
-  for (const [key, targets] of Object.entries(prefs ? prefs.bindings ?? {} : trackerBindings())) {
-    for (const id of TRACKER_ORDER) {
-      if (!targets?.[id]) continue;
-      const keep = platform ? id !== platform : !!bindingOwners[id];
-      const dest = keep ? retained : bindings;
-      (dest[key] ??= {})[id] = targets[id];
-    }
-  }
-  const queue = prefs ? (Array.isArray(prefs.retryQueue) ? prefs.retryQueue : []) : trackerRetryQueue();
-  const retryQueue = queue.filter(j => !platform || j.trackerId === platform);
-  if (retryQueue.length || Object.keys(bindings).length) {
-    pending.set([...pending(), { bindings, retryQueue }]);
-  }
-  trackerBindings.set(retained);
-  trackerRetryQueue.set(queue.filter(j => platform && j.trackerId !== platform));
+function persistRetryQueue(): void {
+  if (!activeTrackerSourceId) return;
+  const payload = trackerRetryQueue().map((j) => ({
+    id: j.id,
+    sourceId: activeTrackerSourceId,
+    itemId: j.embyItemId,
+    trackerId: j.trackerId,
+    remoteId: j.remoteId,
+    title: j.title,
+    update: j.update,
+    attempts: j.attempts,
+    lastError: j.lastError ?? null,
+    createdAt: j.createdAt,
+  }));
+  StateStore.replaceTrackerRetries(activeTrackerSourceId, JSON.stringify(payload));
 }
 
-export function changeTrackerSource(): void {
+function clearTrackerStateForPlatform(platform: TrackerId): void {
+  resetDetailTrackers();
+  accountGeneration[platform]++;
+  delete bindingOwners[platform];
+  const nextBindings: TrackerPreferences["bindings"] = Object.create(null);
+  for (const [key, targets] of Object.entries(trackerBindings())) {
+    const rest: Partial<Record<TrackerId, string>> = {};
+    for (const id of TRACKER_ORDER) {
+      if (id !== platform && targets?.[id]) rest[id] = targets[id];
+    }
+    if (Object.keys(rest).length > 0) nextBindings[key] = rest;
+  }
+  trackerBindings.set(nextBindings);
+  trackerRetryQueue.set(trackerRetryQueue().filter((j) => j.trackerId !== platform));
+  if (activeTrackerSourceId) {
+    StateStore.clearTrackerBindingsForTracker(activeTrackerSourceId, platform);
+    persistRetryQueue();
+  }
+}
+
+export function hydrateTrackerSourceState(sourceId: string | null): void {
+  activeTrackerSourceId = sourceId;
+  resetDetailTrackers();
+  bindingOwners = {};
+  if (!sourceId) {
+    trackerBindings.set({});
+    trackerRetryQueue.set([]);
+    return;
+  }
+  try {
+    const rows = JSON.parse(StateStore.listTrackerBindings(sourceId)) as Array<{
+      itemId: string;
+      trackerId: TrackerId;
+      remoteId: string;
+      ownerHash?: string | null;
+    }>;
+    const loaded: TrackerPreferences["bindings"] = Object.create(null);
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        if (!row?.itemId || !row?.trackerId || !row?.remoteId) continue;
+        (loaded[row.itemId] ??= {})[row.trackerId] = row.remoteId;
+        if (row.ownerHash) bindingOwners[row.trackerId] = row.ownerHash;
+      }
+    }
+    trackerBindings.set(loaded);
+  } catch {
+    trackerBindings.set({});
+  }
+  try {
+    const retries = JSON.parse(StateStore.listTrackerRetries(sourceId)) as Array<{
+      id: string;
+      itemId: string;
+      trackerId: TrackerId;
+      remoteId: string;
+      title: string;
+      update: TrackerProgressUpdate;
+      attempts: number;
+      lastError?: string | null;
+      createdAt: number;
+    }>;
+    trackerRetryQueue.set(
+      Array.isArray(retries)
+        ? retries.map((r) => ({
+            id: r.id,
+            trackerId: r.trackerId,
+            embyItemId: r.itemId,
+            remoteId: r.remoteId,
+            title: r.title,
+            update: r.update,
+            attempts: r.attempts,
+            lastError: r.lastError ?? undefined,
+            createdAt: r.createdAt,
+          }))
+        : [],
+    );
+  } catch {
+    trackerRetryQueue.set([]);
+  }
+}
+
+export function changeTrackerSource(sourceId?: string | null): void {
   cancelTrackerAuthorization();
-  suspendTrackerData();
+  sourceGeneration++;
+  hydrateTrackerSourceState(sourceId ?? currentServer?.()?.id ?? null);
 }
 
 /** Live tracker entries for the currently viewed DetailScreen item. */
@@ -243,7 +303,7 @@ export function saveTrackerTokens(id: TrackerId, bundle: TrackerTokenBundle): vo
   if (bundle.expiresAt !== undefined && bundle.expiresAt <= Date.now()) throw new Error(t("tracker.authExpired"));
   if (!token || !SecretStore.setSecret(accessTokenKey(id), token) ||
       SecretStore.getSecret(accessTokenKey(id)) !== token) throw new Error(t("tracker.saveTokenFailed"));
-  suspendTrackerData(id);
+  clearTrackerStateForPlatform(id);
   const refresh = bundle.refreshToken?.trim();
   const saved = refresh ? SecretStore.setSecret(refreshTokenKey(id), refresh)
     : SecretStore.deleteSecret(refreshTokenKey(id));
@@ -270,7 +330,7 @@ export function saveTrackerManualToken(id: TrackerId, accessToken: string): bool
 
 export function disconnectTracker(id: TrackerId): void {
   cancelTrackerAuthorization();
-  suspendTrackerData(id);
+  clearTrackerStateForPlatform(id);
   const accessCleared = SecretStore.deleteSecret(accessTokenKey(id));
   const refreshCleared = SecretStore.deleteSecret(refreshTokenKey(id));
   if (accessCleared) {
@@ -320,11 +380,13 @@ export function bindTrackerRemoteId(
   const clean = remoteId.trim();
   if (clean) {
     const proof = bindingOwner(trackerId);
-    if (currentServer && !proof) {
+    if (currentServer && activeTrackerSourceId && !proof) {
       toast(t("tracker.connectSourceFirst"));
       return false;
     }
-    if (bindingOwners[trackerId] && bindingOwners[trackerId] !== proof) suspendTrackerData(trackerId);
+    if (bindingOwners[trackerId] && proof && bindingOwners[trackerId] !== proof) {
+      clearTrackerStateForPlatform(trackerId);
+    }
     if (proof) bindingOwners[trackerId] = proof;
   }
   const current = trackerBindings();
@@ -345,48 +407,65 @@ export function bindTrackerRemoteId(
     ...current,
     [embyItemId]: nextForItem,
   });
-  notifyPersist();
+  if (activeTrackerSourceId) {
+    if (clean) {
+      StateStore.upsertTrackerBinding(
+        JSON.stringify({
+          sourceId: activeTrackerSourceId,
+          itemId: embyItemId,
+          trackerId,
+          remoteId: clean,
+          ownerHash: bindingOwners[trackerId] ?? null,
+          updatedAt: Date.now(),
+          deletedAt: null,
+        }),
+      );
+    } else {
+      StateStore.deleteTrackerBinding(activeTrackerSourceId, embyItemId, trackerId);
+    }
+    persistRetryQueue();
+  }
   return true;
 }
 
-export function snapshotTrackerPreferences(): TrackerPreferences {
+export function snapshotTrackerSettings(): TrackerGlobalSettings {
   return {
     autoSyncEnabled: trackerAutoSyncEnabled(),
     autoSyncThresholdPercent: trackerAutoSyncThreshold(),
     accounts: trackerAccounts(),
-    bindings: trackerBindings(),
-    bindingOwners: { ...bindingOwners },
-    retryQueue: trackerRetryQueue(),
-    pending: pending(),
   };
 }
 
-export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | null): boolean {
-  let migrated = false;
-  pending.set(Array.isArray(prefs?.pending) ? prefs.pending : []);
+export function snapshotTrackerPreferences(): TrackerPreferences {
+  return {
+    ...snapshotTrackerSettings(),
+    bindings: trackerBindings(),
+    bindingOwners: { ...bindingOwners },
+    retryQueue: trackerRetryQueue(),
+  };
+}
+
+export function hydrateTrackerSettings(prefs?: Partial<TrackerGlobalSettings> | null): void {
   cancelTrackerAuthorization();
   const defaults = defaultAccounts();
   if (prefs) {
     if (typeof prefs.autoSyncEnabled === "boolean") {
       trackerAutoSyncEnabled.set(prefs.autoSyncEnabled);
+    } else {
+      trackerAutoSyncEnabled.set(true);
     }
     if (typeof prefs.autoSyncThresholdPercent === "number") {
       trackerAutoSyncThreshold.set(
         Math.max(50, Math.min(100, Math.round(prefs.autoSyncThresholdPercent))),
       );
+    } else {
+      trackerAutoSyncThreshold.set(85);
     }
     if (prefs.accounts && typeof prefs.accounts === "object") {
       const merged: Record<TrackerId, TrackerAccountConfig> = { ...defaults };
       for (const id of TRACKER_ORDER) {
         if (prefs.accounts[id]) {
           const account = prefs.accounts[id];
-          const secret = account.clientSecret?.trim();
-          if (secret && !SecretStore.getSecret(clientSecretKey(id))) {
-            if (!SecretStore.setSecret(clientSecretKey(id), secret) || getTrackerClientSecret(id) !== secret) {
-              throw new Error(t("tracker.migrationFailed"));
-            }
-          }
-          if (account.clientSecret !== undefined) migrated = true;
           merged[id] = {
             id,
             enabled: account.enabled ?? defaults[id].enabled,
@@ -402,11 +481,20 @@ export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | 
       trackerAccounts.set(defaults);
     }
   } else {
+    trackerAutoSyncEnabled.set(true);
+    trackerAutoSyncThreshold.set(85);
     trackerAccounts.set(defaults);
   }
-  suspendTrackerData(undefined, prefs ?? {});
   refreshTrackerAuthFlags();
-  return migrated;
+}
+
+export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | null): boolean {
+  hydrateTrackerSettings(prefs);
+  resetDetailTrackers();
+  bindingOwners = { ...(prefs?.bindingOwners ?? {}) };
+  trackerBindings.set(prefs?.bindings ? { ...prefs.bindings } : {});
+  trackerRetryQueue.set(Array.isArray(prefs?.retryQueue) ? [...prefs.retryQueue] : []);
+  return false;
 }
 
 export function cancelTrackerAuthorization(): void {
@@ -518,8 +606,7 @@ export async function authorizeTrackerWithBrowser(
 export function resolveItemTrackerRemoteId(item: WorkMetadata, id: TrackerId): string | null {
   const key = trackerBindingKey(item);
   const bound = trackerBindings()[key]?.[id];
-  if (bound && currentServer && (!bindingOwners[id] || bindingOwners[id] !== bindingOwner(id))) return null;
-  if (!bound && pending().some(record => record?.bindings?.[key]?.[id])) return null;
+  if (bound && currentServer && activeTrackerSourceId && (!bindingOwners[id] || bindingOwners[id] !== bindingOwner(id))) return null;
   const keys = id === "bangumi" ? ["Bangumi", "BangumiId", "Bgm"]
     : id === "anilist" ? ["AniList", "AniListId"] : ["MyAnimeList", "Mal", "MalId"];
   const remoteId = bound ?? pickProviderId(item, keys);
@@ -641,7 +728,7 @@ function enqueueRetryJob(job: Omit<TrackerRetryJob, "id" | "attempts" | "created
     createdAt: Date.now(),
   };
   trackerRetryQueue.set([next, ...filtered].slice(0, 50));
-  notifyPersist();
+  persistRetryQueue();
 }
 
 export interface TrackerSyncSummary {
@@ -698,7 +785,7 @@ export async function syncPlaybackProgressToTrackers(
     const retained = queue.filter(j => j.trackerId !== id || j.remoteId !== remoteId);
     if (queue.length !== retained.length) {
       trackerRetryQueue.set(retained);
-      notifyPersist();
+      persistRetryQueue();
     }
     const target = `${id}:${remoteId}`;
     const intent = ++sequence;
@@ -763,7 +850,7 @@ export async function flushTrackerRetryQueue(
           lastError: err instanceof Error ? err.message : t("tracker.retryFailed"),
         }));
       }
-      notifyPersist();
+      persistRetryQueue();
     });
   }
   return { succeeded, remaining: trackerRetryQueue().length };

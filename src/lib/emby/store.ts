@@ -3,7 +3,7 @@ import { traceConnection } from "../diagnostics";
 import { t } from "nsh/i18n";
 import { toast } from "nsh-shadcn";
 import { signal } from "nsh";
-import { LanDiscovery, SecretStore } from "nexus-native";
+import { LanDiscovery } from "nexus-native";
 import {
   activeServer,
   activeServerId,
@@ -11,11 +11,18 @@ import {
   deviceIdSignal,
   deviceNameSignal,
   isServerActive,
+  persistActiveSourceRef,
+  removeSourceRecord,
   savedServers,
-  setActiveServerRef,
-  writeProfile,
+  saveMediaServer,
 } from "../config";
-import { changeTrackerSource, snapshotTrackerPreferences } from "../trackers/store";
+import {
+  credentialUsesFallback,
+  deleteCredential,
+  readTokenCredential,
+  saveCredential,
+} from "../credentials";
+import { changeTrackerSource } from "../trackers/store";
 export {
   activeServer,
   activeServerId,
@@ -60,18 +67,24 @@ function sameServer(
   return resolveServerKind(a) === kind;
 }
 
-function secretKeyForServer(server: EmbyServerConfig): string {
-  const kind = resolveServerKind(server);
-  if (server.credentialId) return `source-${kind}-${server.credentialId}`;
-  return kind === "emby" ? `emby:${server.id}` : `${kind}:${server.id}`;
+function sameServerAccount(
+  a: Pick<EmbyServerConfig, "externalId" | "userId" | "kind">,
+  externalId: string,
+  userId: string,
+  kind: MediaServerKind,
+): boolean {
+  return (
+    resolveServerKind(a) === kind &&
+    a.externalId === externalId &&
+    a.userId === userId
+  );
 }
 
 export function serverToken(server: EmbyServerConfig): string {
-  return SecretStore.getSecret(secretKeyForServer(server));
+  return readTokenCredential(server.credentialId);
 }
 
 function commitSelection(
-  servers: EmbyServerConfig[],
   target: EmbyServerConfig | null,
   views: EmbyLibraryView[],
 ): boolean {
@@ -80,29 +93,16 @@ function commitSelection(
     previous?.id !== target?.id ||
     previous?.userId !== target?.userId ||
     resolveServerKind(previous) !== resolveServerKind(target);
-  const trackers = snapshotTrackerPreferences();
-  if (changed) {
-    const { bindings, retryQueue } = trackers;
-    if (Object.keys(bindings).length || retryQueue.length) {
-      trackers.pending = [...(trackers.pending ?? []), { bindings, retryQueue }];
-    }
-    trackers.bindings = {};
-    trackers.bindingOwners = {};
-    trackers.retryQueue = [];
-  }
   const nextRef = target ? { kind: resolveServerKind(target), id: target.id } : null;
-  if (!writeProfile(servers, nextRef, trackers)) return false;
+  if (!persistActiveSourceRef(nextRef)) return false;
   if (previous !== target) endSourceSession?.();
-  if (changed) changeTrackerSource();
-  savedServers.set(servers);
-  setActiveServerRef(nextRef);
+  if (changed) changeTrackerSource(target?.id ?? null);
   activeLibraryViews.set(views);
   return true;
 }
 
 function clearCredential(server: EmbyServerConfig): void {
-  const key = secretKeyForServer(server);
-  if (!SecretStore.deleteSecret(key) || SecretStore.getSecret(key)) {
+  if (!deleteCredential(server.credentialId)) {
     toast(t("emby.clearCredentialFailed"));
   }
 }
@@ -136,12 +136,17 @@ export async function connectAndSaveServer(
       kind,
     );
 
-    const serverId = auth.ServerId || info.Id;
+    const externalServerId = auth.ServerId || info.Id;
     const resolvedName = customName?.trim() || info.ServerName || normalizedUrl;
+    const previous = savedServers().find((s) =>
+      sameServerAccount(s, externalServerId, auth.User.Id, kind),
+    );
+    const credentialId = crypto.randomUUID();
     const server: EmbyServerConfig = {
-      id: serverId,
+      id: previous?.id ?? crypto.randomUUID(),
+      externalId: externalServerId,
       kind,
-      credentialId: crypto.randomUUID(),
+      credentialId,
       name: resolvedName,
       url: normalizedUrl,
       userId: auth.User.Id,
@@ -159,22 +164,22 @@ export async function connectAndSaveServer(
       fetch,
       kind,
     );
-    const key = secretKeyForServer(server);
-    const previous = savedServers().find((s) => sameServer(s, serverId, kind));
-    const others = savedServers().filter((s) => !sameServer(s, serverId, kind));
+
     try {
-      if (!SecretStore.setSecret(key, auth.AccessToken) || serverToken(server) !== auth.AccessToken) {
+      if (!saveCredential(credentialId, { type: "token", token: auth.AccessToken })) {
         throw new Error(t("emby.saveCredentialFailed"));
       }
-      if (!commitSelection([server, ...others], server, views)) {
+      if (!saveMediaServer(server) || !commitSelection(server, views)) {
         throw new Error(t("emby.saveConnectionFailed"));
       }
     } catch (error) {
       clearCredential(server);
       throw error;
     }
-    if (previous?.credentialId) clearCredential(previous);
-    if (SecretStore.usesFallback(key)) toast(t("emby.secretFallback"));
+    if (previous?.credentialId && previous.credentialId !== credentialId) {
+      clearCredential(previous);
+    }
+    if (credentialUsesFallback(credentialId)) toast(t("emby.secretFallback"));
     return server;
   });
 }
@@ -199,11 +204,9 @@ export async function updateSavedServer(
   if (!shouldReauthenticateOnEdit(existing, rawUrl, username, password)) {
     const resolvedName = customName?.trim() || existing.name;
     const updated: EmbyServerConfig = { ...existing, kind: serverKind, name: resolvedName };
-    const nextServers = savedServers().map((s) => (sameServer(s, serverId, serverKind) ? updated : s));
-    if (!writeProfile(nextServers, activeServerRef(), snapshotTrackerPreferences())) {
+    if (!saveMediaServer(updated)) {
       throw new Error(t("emby.saveConnectionFailed"));
     }
-    savedServers.set(nextServers);
     return { server: updated, switchedActive: false };
   }
 
@@ -220,10 +223,12 @@ export async function updateSavedServer(
       serverKind,
     );
     const resolvedName = customName?.trim() || info.ServerName || existing.name;
+    const credentialId = crypto.randomUUID();
     const updated: EmbyServerConfig = {
       ...existing,
+      externalId: auth.ServerId || info.Id || existing.externalId,
       kind: serverKind,
-      credentialId: crypto.randomUUID(),
+      credentialId,
       name: resolvedName,
       url: normalizedUrl,
       userId: auth.User.Id,
@@ -240,29 +245,25 @@ export async function updateSavedServer(
       fetch,
       serverKind,
     );
-    const key = secretKeyForServer(updated);
-    const nextServers = savedServers().map((s) => (sameServer(s, serverId, serverKind) ? updated : s));
     const shouldActivate = wasActive || !activeServerRef();
     try {
-      if (!SecretStore.setSecret(key, auth.AccessToken) || serverToken(updated) !== auth.AccessToken) {
+      if (!saveCredential(credentialId, { type: "token", token: auth.AccessToken })) {
         throw new Error(t("emby.saveCredentialFailed"));
       }
-      if (shouldActivate) {
-        if (!commitSelection(nextServers, updated, views)) {
-          throw new Error(t("emby.saveConnectionFailed"));
-        }
-      } else {
-        if (!writeProfile(nextServers, activeServerRef(), snapshotTrackerPreferences())) {
-          throw new Error(t("emby.saveConnectionFailed"));
-        }
-        savedServers.set(nextServers);
+      if (!saveMediaServer(updated)) {
+        throw new Error(t("emby.saveConnectionFailed"));
+      }
+      if (shouldActivate && !commitSelection(updated, views)) {
+        throw new Error(t("emby.saveConnectionFailed"));
       }
     } catch (error) {
       clearCredential(updated);
       throw error;
     }
-    if (existing.credentialId) clearCredential(existing);
-    if (SecretStore.usesFallback(key)) toast(t("emby.secretFallback"));
+    if (existing.credentialId && existing.credentialId !== credentialId) {
+      clearCredential(existing);
+    }
+    if (credentialUsesFallback(credentialId)) toast(t("emby.secretFallback"));
     return { server: updated, switchedActive: shouldActivate };
   });
 }
@@ -288,8 +289,8 @@ export async function activateSavedServer(
       fetch,
       serverKind,
     );
-    if (!savedServers().includes(target)) return false;
-    if (!commitSelection(savedServers(), target, views)) {
+    if (!savedServers().some((s) => s.id === target.id)) return false;
+    if (!commitSelection(target, views)) {
       throw new Error(t("emby.saveActiveServerFailed"));
     }
     return true;
@@ -299,19 +300,22 @@ export async function activateSavedServer(
 export function removeSavedServer(serverId: string, kind?: MediaServerKind): void {
   const removed = savedServers().find((s) => sameServer(s, serverId, kind));
   if (!removed) return;
-  const removedKind = resolveServerKind(removed);
-  const next = savedServers().filter((s) => !sameServer(s, serverId, removedKind));
-  const target = isServerActive(removed) ? null : activeServer();
-  if (!commitSelection(next, target, target ? activeLibraryViews() : [])) {
+  const wasActive = isServerActive(removed);
+  if (!removeSourceRecord(removed.id)) {
     toast(t("emby.saveConfigFailed"));
     return;
+  }
+  if (wasActive) {
+    endSourceSession?.();
+    changeTrackerSource(null);
+    activeLibraryViews.set([]);
   }
   invalidateSnapshots(removed, true);
   clearCredential(removed);
 }
 
 export function disconnectActiveServer(): boolean {
-  if (commitSelection(savedServers(), null, [])) return true;
+  if (commitSelection(null, [])) return true;
   toast(t("emby.saveConfigKeptConnection"));
   return false;
 }

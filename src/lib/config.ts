@@ -1,13 +1,15 @@
 import type { SourceKind } from "../sources";
 import { setLocale, t } from "nsh/i18n";
 import { signal } from "nsh";
-import { ConfigStore, DeviceInfo } from "nexus-native";
+import { ConfigStore, DeviceInfo, StateStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
 import { resolveServerKind, type EmbyServerConfig } from "./emby/types";
 import {
   hydratePlaybackPreferences,
-  snapshotPlaybackPreferences,
-  type PlaybackPreferences,
+  snapshotCommonPlaybackPreferences,
+  snapshotLocalPlaybackPreferences,
+  type CommonPlaybackPreferences,
+  type LocalPlaybackPreferences,
 } from "../features/player/preferences";
 import {
   hydrateThemePreferences,
@@ -16,49 +18,119 @@ import {
   type ThemePreferences,
 } from "../theme/store";
 import {
-  hydrateTrackerPreferences,
+  hydrateTrackerSettings,
+  hydrateTrackerSourceState,
   registerTrackerPersistHook,
-  snapshotTrackerPreferences,
+  snapshotTrackerSettings,
+  type TrackerGlobalSettings,
 } from "./trackers/store";
-import type { TrackerPreferences } from "./trackers/types";
+import {
+  mediaServerToSourceRecord,
+  sourceRecordToMediaServer,
+  validateSourceRecord,
+  type SourceRecord,
+  type SyncScope,
+} from "./sourceRegistry";
 
 type Language = "zh-CN" | "en" | null;
 export const language = signal<Language>(null);
 
-export function changeLanguage(next: Language): void {
-  const previous = language();
-  language.set(next);
-  if (persistAppConfig()) setLocale(next);
-  else language.set(previous);
-}
+export const SETTINGS_NS = {
+  locale: "app.locale",
+  theme: "theme",
+  playbackCommon: "playback.common",
+  playbackLocal: "playback.local",
+  trackersConfig: "trackers.config",
+  deviceIdentity: "device.identity",
+  activeSource: "ui.active_source",
+} as const;
+
+export const SOURCE_SETTINGS_NS = {
+  hiddenHomeLibraries: "home.hidden_libraries",
+} as const;
 
 export interface ActiveServerRef {
   kind: SourceKind;
   id: string;
 }
 
-interface PersistedNexusConfig {
-  locale?: Language;
-  deviceId: string;
-  activeServerId: string | null;
-  activeServerRef: ActiveServerRef | null;
-  servers: EmbyServerConfig[];
-  theme: ThemePreferences;
-  playback?: PlaybackPreferences;
-  trackers?: TrackerPreferences;
-  hiddenHomeLibraries?: Record<string, string[]>;
-}
-
+export const savedSources = signal<SourceRecord[]>([]);
 export const savedServers = signal<EmbyServerConfig[]>([]);
 export const activeServerRef = signal<ActiveServerRef | null>(null);
 export const activeServerId = signal<string | null>(null);
 export const hiddenHomeLibraries = signal<Record<string, string[]>>({});
 export const deviceIdSignal = signal<string>(DeviceInfo.generateDeviceId());
 export const deviceNameSignal = signal<string>(DeviceInfo.deviceName());
+export const hostPlatformSignal = signal<string>(DeviceInfo.platform());
+
+function readJsonSetting<T>(scope: SyncScope, namespace: string): T | null {
+  const raw = StateStore.getSetting(scope, namespace);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonSetting(scope: SyncScope, namespace: string, value: unknown): boolean {
+  return StateStore.setSetting(scope, namespace, JSON.stringify(value));
+}
+
+function readJsonSourceSetting<T>(sourceId: string, namespace: string): T | null {
+  const raw = StateStore.getSourceSetting(sourceId, namespace);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonSourceSetting(
+  sourceId: string,
+  namespace: string,
+  syncScope: SyncScope,
+  value: unknown,
+): boolean {
+  return StateStore.setSourceSetting(sourceId, namespace, syncScope, JSON.stringify(value));
+}
+
+function parseSourceRecords(raw: string): SourceRecord[] {
+  if (!raw) return [];
+  try {
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list)) return [];
+    return list.filter((item): item is SourceRecord => Boolean(item) && typeof item === "object");
+  } catch {
+    return [];
+  }
+}
+
+function syncDerivedServers(records: SourceRecord[]): void {
+  savedSources.set(records);
+  const mediaServers: EmbyServerConfig[] = [];
+  for (const record of records) {
+    const mapped = sourceRecordToMediaServer(record);
+    if (mapped) mediaServers.push(mapped);
+  }
+  savedServers.set(mediaServers);
+}
+
+function loadHiddenLibrariesForSource(sourceId: string | null): void {
+  if (!sourceId) return;
+  const hidden = readJsonSourceSetting<string[]>(sourceId, SOURCE_SETTINGS_NS.hiddenHomeLibraries);
+  const current = hiddenHomeLibraries();
+  hiddenHomeLibraries.set({
+    ...current,
+    [sourceId]: Array.isArray(hidden) ? hidden.filter((id) => typeof id === "string") : [],
+  });
+}
 
 export function setActiveServerRef(ref: ActiveServerRef | null): void {
   activeServerRef.set(ref);
   activeServerId.set(ref?.id ?? null);
+  loadHiddenLibrariesForSource(ref?.id ?? null);
 }
 
 export function isServerActive(server: Pick<EmbyServerConfig, "id" | "kind">): boolean {
@@ -68,32 +140,39 @@ export function isServerActive(server: Pick<EmbyServerConfig, "id" | "kind">): b
 }
 
 export function activeHiddenHomeLibraryIds(): Set<string> {
-  const serverId = activeServerId();
-  if (!serverId) return new Set();
-  return new Set(hiddenHomeLibraries()[serverId] ?? []);
+  const sourceId = activeServerId();
+  if (!sourceId) return new Set();
+  return new Set(hiddenHomeLibraries()[sourceId] ?? []);
 }
 
 export function setHomeLibraryVisible(libraryId: string, visible: boolean): void {
-  const serverId = activeServerId();
-  if (!serverId) return;
+  const sourceId = activeServerId();
+  if (!sourceId) return;
   const current = hiddenHomeLibraries();
-  const prevList = current[serverId] ?? [];
+  const prevList = current[sourceId] ?? [];
   const nextSet = new Set(prevList);
   if (visible) nextSet.delete(libraryId);
   else nextSet.add(libraryId);
-  const nextMap = { ...current, [serverId]: [...nextSet] };
+  const nextList = [...nextSet];
+  const nextMap = { ...current, [sourceId]: nextList };
   hiddenHomeLibraries.set(nextMap);
-  if (!persistAppConfig()) hiddenHomeLibraries.set(current);
+  if (!writeJsonSourceSetting(sourceId, SOURCE_SETTINGS_NS.hiddenHomeLibraries, "global", nextList)) {
+    hiddenHomeLibraries.set(current);
+    toast(t("config.saveFailed"));
+  }
 }
 
 export function showAllHomeLibraries(): void {
-  const serverId = activeServerId();
-  if (!serverId) return;
+  const sourceId = activeServerId();
+  if (!sourceId) return;
   const current = hiddenHomeLibraries();
-  if (!(current[serverId]?.length)) return;
-  const nextMap = { ...current, [serverId]: [] };
+  if (!(current[sourceId]?.length)) return;
+  const nextMap = { ...current, [sourceId]: [] };
   hiddenHomeLibraries.set(nextMap);
-  if (!persistAppConfig()) hiddenHomeLibraries.set(current);
+  if (!writeJsonSourceSetting(sourceId, SOURCE_SETTINGS_NS.hiddenHomeLibraries, "global", [])) {
+    hiddenHomeLibraries.set(current);
+    toast(t("config.saveFailed"));
+  }
 }
 
 export function activeServer(): EmbyServerConfig | null {
@@ -104,192 +183,135 @@ export function activeServer(): EmbyServerConfig | null {
   );
 }
 
-export interface Profile {
-  version: 2;
-  app: Omit<PersistedNexusConfig, "servers" | "activeServerId" | "activeServerRef">;
-  sources: {
-    emby: EmbyServerConfig[];
-    jellyfin?: EmbyServerConfig[];
-    active: ActiveServerRef | null;
-  };
+export function changeLanguage(next: Language): void {
+  const previous = language();
+  language.set(next);
+  if (writeJsonSetting("global", SETTINGS_NS.locale, next)) {
+    setLocale(next);
+  } else {
+    language.set(previous);
+    toast(t("config.saveFailed"));
+  }
 }
 
-let writable = true;
-
-function isValidSourceKind(kind: unknown): kind is SourceKind {
-  return kind === "emby" || kind === "jellyfin";
+export function saveSourceRecord(record: SourceRecord): boolean {
+  if (!validateSourceRecord(record)) return false;
+  if (!StateStore.upsertSource(JSON.stringify(record))) return false;
+  reloadSourcesFromStore();
+  return true;
 }
 
-export function encodeProfile(
-  servers: EmbyServerConfig[],
-  active: ActiveServerRef | null,
-  trackers: TrackerPreferences,
-): Profile {
-  const emby: EmbyServerConfig[] = [];
-  const jellyfin: EmbyServerConfig[] = [];
-  for (const server of servers) {
-    const kind = resolveServerKind(server);
-    const normalized: EmbyServerConfig = { ...server, kind };
-    if (kind === "jellyfin") jellyfin.push(normalized);
-    else emby.push(normalized);
-  }
-  const sourcesPayload: Profile["sources"] = {
-    emby,
-    active,
-  };
-  if (jellyfin.length > 0) {
-    sourcesPayload.jellyfin = jellyfin;
-  }
-  return {
-    version: 2,
-    app: {
-      locale: language(),
-      deviceId: deviceIdSignal(),
-      theme: snapshotThemePreferences(),
-      playback: snapshotPlaybackPreferences(),
-      trackers,
-      hiddenHomeLibraries: hiddenHomeLibraries(),
-    },
-    sources: sourcesPayload,
-  };
+export function saveMediaServer(server: EmbyServerConfig): boolean {
+  const existing = savedSources().find((s) => s.id === server.id) ?? null;
+  const record = mediaServerToSourceRecord(server, existing, savedSources().length);
+  return saveSourceRecord(record);
 }
 
-export function writeProfile(
-  servers: EmbyServerConfig[],
-  active: ActiveServerRef | string | null,
-  trackers: TrackerPreferences,
-): boolean {
-  if (!writable) return false;
-  let resolvedActive: ActiveServerRef | null = null;
-  if (typeof active === "string") {
-    const matched = servers.find((s) => s.id === active);
-    resolvedActive = matched ? { kind: resolveServerKind(matched), id: matched.id } : null;
-  } else if (active) {
-    resolvedActive = active;
+export function removeSourceRecord(sourceId: string): boolean {
+  if (!StateStore.softDeleteSource(sourceId)) return false;
+  reloadSourcesFromStore();
+  if (activeServerId() === sourceId) {
+    persistActiveSourceRef(null);
   }
-  const profile = encodeProfile(servers, resolvedActive, trackers);
-  return ConfigStore.writeProfile(JSON.stringify(profile, null, 2));
+  return true;
+}
+
+export function reorderSavedSources(orderedIds: string[]): boolean {
+  if (!StateStore.reorderSources(JSON.stringify(orderedIds))) return false;
+  reloadSourcesFromStore();
+  return true;
+}
+
+export function persistActiveSourceRef(ref: ActiveServerRef | null): boolean {
+  if (!writeJsonSetting("device", SETTINGS_NS.activeSource, ref)) return false;
+  setActiveServerRef(ref);
+  hydrateTrackerSourceState(ref?.id ?? null);
+  return true;
+}
+
+export function reloadSourcesFromStore(): SourceRecord[] {
+  const records = parseSourceRecords(StateStore.listSources(false));
+  syncDerivedServers(records);
+  return records;
 }
 
 export function persistAppConfig(): boolean {
-  if (!writeProfile(savedServers(), activeServerRef(), snapshotTrackerPreferences())) {
+  const ok =
+    writeJsonSetting("global", SETTINGS_NS.locale, language()) &&
+    writeJsonSetting("global", SETTINGS_NS.theme, snapshotThemePreferences()) &&
+    writeJsonSetting("global", SETTINGS_NS.playbackCommon, snapshotCommonPlaybackPreferences()) &&
+    writeJsonSetting("device", SETTINGS_NS.playbackLocal, snapshotLocalPlaybackPreferences()) &&
+    writeJsonSetting("global", SETTINGS_NS.trackersConfig, snapshotTrackerSettings()) &&
+    writeJsonSetting("device", SETTINGS_NS.deviceIdentity, { deviceId: deviceIdSignal() });
+  if (!ok) {
     toast(t("config.saveFailed"));
-    return false;
   }
+  return ok;
+}
+
+export function exportConfigSnapshot(): string {
+  return StateStore.exportSnapshot();
+}
+
+export function importConfigSnapshot(snapshotJson: string): boolean {
+  if (!StateStore.importSnapshot(snapshotJson)) return false;
+  bootstrapAppState();
   return true;
 }
 
 registerTrackerPersistHook(persistAppConfig, activeServer);
 
-function validateServerBucket(
-  rawList: unknown,
-  kind: SourceKind,
-  seenKeys: Set<string>,
-): EmbyServerConfig[] {
-  if (!Array.isArray(rawList)) throw new Error(t("config.invalidSources"));
-  const result: EmbyServerConfig[] = [];
-  for (const server of rawList) {
-    if (
-      ![server?.id, server?.url, server?.userId].every(
-        (v) => typeof v === "string" && v.trim(),
-      )
-    ) {
-      throw new Error(t("config.invalidSourceIdentity"));
-    }
-    const key = `${kind}:${server.id}`;
-    if (seenKeys.has(key)) throw new Error(t("config.invalidSourceIdentity"));
-    if (
-      server.credentialId !== undefined &&
-      (typeof server.credentialId !== "string" ||
-        !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(server.credentialId))
-    ) {
-      throw new Error(t("config.invalidCredentialRef"));
-    }
-    seenKeys.add(key);
-    result.push({ ...server, kind });
-  }
-  return result;
-}
-
-export function decodeProfile(raw: string, legacy: boolean): Partial<PersistedNexusConfig> {
-  const data = JSON.parse(raw);
-  if (!data || typeof data !== "object" || Array.isArray(data)) {
-    throw new Error(t("config.invalidFormat"));
-  }
-  if (
-    !legacy &&
-    (data.version !== 2 ||
-      !data.app ||
-      !Array.isArray(data.sources?.emby) ||
-      (data.sources.jellyfin !== undefined && !Array.isArray(data.sources.jellyfin)) ||
-      (data.sources.active != null && !isValidSourceKind(data.sources.active.kind)))
-  ) {
-    throw new Error(t("config.unsupportedVersion"));
-  }
-
-  const seenKeys = new Set<string>();
-  const embyServers = validateServerBucket(
-    legacy ? (data.servers ?? []) : data.sources.emby,
-    "emby",
-    seenKeys,
-  );
-  const jellyfinServers =
-    !legacy && data.sources.jellyfin
-      ? validateServerBucket(data.sources.jellyfin, "jellyfin", seenKeys)
-      : [];
-  const servers = [...embyServers, ...jellyfinServers];
-
-  let resolvedActive: ActiveServerRef | null = null;
-  if (legacy) {
-    if (typeof data.activeServerId === "string" && data.activeServerId) {
-      resolvedActive = { kind: "emby", id: data.activeServerId };
-    }
-  } else if (data.sources.active != null) {
-    resolvedActive = { kind: data.sources.active.kind, id: data.sources.active.id };
-  }
-
-  if (resolvedActive != null && !seenKeys.has(`${resolvedActive.kind}:${resolvedActive.id}`)) {
-    throw new Error(t("config.activeSourceMissing"));
-  }
-
-  return {
-    ...(legacy ? data : data.app),
-    servers,
-    activeServerRef: resolvedActive,
-    activeServerId: resolvedActive?.id ?? null,
-  };
-}
-
 export function bootstrapAppState(): void {
   loadCustomThemesFromJsonList(ConfigStore.listCustomThemes());
-  const profile = ConfigStore.readProfile();
-  const raw = profile || ConfigStore.readConfig();
   try {
-    const parsed = raw ? decodeProfile(raw, !profile) : {};
-    const preferred = parsed.locale === undefined && raw ? "zh-CN" : parsed.locale;
-    language.set(preferred === "zh-CN" || preferred === "en" ? preferred : null);
+    const savedLocale = readJsonSetting<Language>("global", SETTINGS_NS.locale);
+    language.set(savedLocale === "zh-CN" || savedLocale === "en" ? savedLocale : null);
     setLocale(language());
-    if (typeof parsed.deviceId === "string" && parsed.deviceId.trim()) {
-      deviceIdSignal.set(parsed.deviceId);
-    }
-    savedServers.set(parsed.servers ?? []);
-    setActiveServerRef(parsed.activeServerRef ?? null);
-    if (parsed.hiddenHomeLibraries && typeof parsed.hiddenHomeLibraries === "object") {
-      hiddenHomeLibraries.set(parsed.hiddenHomeLibraries);
+
+    const identity = readJsonSetting<{ deviceId?: string }>("device", SETTINGS_NS.deviceIdentity);
+    if (typeof identity?.deviceId === "string" && identity.deviceId.trim()) {
+      deviceIdSignal.set(identity.deviceId);
     } else {
-      hiddenHomeLibraries.set({});
+      const generated = DeviceInfo.generateDeviceId();
+      deviceIdSignal.set(generated);
+      writeJsonSetting("device", SETTINGS_NS.deviceIdentity, { deviceId: generated });
     }
-    hydrateThemePreferences(parsed.theme);
-    hydratePlaybackPreferences(parsed.playback);
-    const migratedSecrets = hydrateTrackerPreferences(parsed.trackers);
-    if (migratedSecrets || (!profile && raw)) persistAppConfig();
+
+    const records = reloadSourcesFromStore();
+    const savedActive = readJsonSetting<ActiveServerRef | null>("device", SETTINGS_NS.activeSource);
+    const activeExists =
+      savedActive &&
+      records.some((r) => r.id === savedActive.id && r.kind === savedActive.kind && r.enabled);
+    const resolvedActive = activeExists ? savedActive : null;
+    setActiveServerRef(resolvedActive);
+
+    const theme = readJsonSetting<ThemePreferences>("global", SETTINGS_NS.theme);
+    hydrateThemePreferences(theme);
+
+    const commonPlayback = readJsonSetting<Partial<CommonPlaybackPreferences>>(
+      "global",
+      SETTINGS_NS.playbackCommon,
+    );
+    const localPlayback = readJsonSetting<Partial<LocalPlaybackPreferences>>(
+      "device",
+      SETTINGS_NS.playbackLocal,
+    );
+    hydratePlaybackPreferences(commonPlayback, localPlayback);
+
+    const trackerSettings = readJsonSetting<Partial<TrackerGlobalSettings>>(
+      "global",
+      SETTINGS_NS.trackersConfig,
+    );
+    hydrateTrackerSettings(trackerSettings);
+    hydrateTrackerSourceState(resolvedActive?.id ?? null);
   } catch {
-    writable = false;
+    savedSources.set([]);
     savedServers.set([]);
     setActiveServerRef(null);
     hydrateThemePreferences(null);
-    hydratePlaybackPreferences(null);
-    hydrateTrackerPreferences(null);
+    hydratePlaybackPreferences(null, null);
+    hydrateTrackerSettings(null);
+    hydrateTrackerSourceState(null);
     toast(t("config.loadFailed"));
   }
 }

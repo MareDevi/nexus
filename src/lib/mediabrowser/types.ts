@@ -10,6 +10,7 @@ export function resolveServerKind(
 
 export interface MediaServerConfig {
   id: string;
+  externalId?: string;
   kind?: MediaServerKind;
   name: string;
   url: string;

@@ -1,73 +1,226 @@
 import { expect, test } from "nsh/test";
-import { decodeProfile, encodeProfile } from "./config";
-import { snapshotTrackerPreferences } from "./trackers/store";
+import { StateStore } from "nexus-native";
+import {
+  activeHiddenHomeLibraryIds,
+  bootstrapAppState,
+  exportConfigSnapshot,
+  importConfigSnapshot,
+  persistActiveSourceRef,
+  persistAppConfig,
+  reloadSourcesFromStore,
+  removeSourceRecord,
+  reorderSavedSources,
+  savedServers,
+  savedSources,
+  saveMediaServer,
+  saveSourceRecord,
+  setHomeLibraryVisible,
+} from "./config";
+import { deleteCredential, readCredential, readTokenCredential, saveCredential } from "./credentials";
 import { sources } from "../sources";
+import {
+  hwdecOptionsForPlatform,
+  playbackHwdec,
+  sanitizeHwdecForPlatform,
+} from "../features/player/preferences";
 
-test("decodeProfile reads legacy Profile v2 without sources.jellyfin and defaults kind to emby", () => {
-  const raw = JSON.stringify({
-    version: 2,
-    app: {
-      locale: "zh-CN",
-      deviceId: "dev-1",
-      theme: {},
-    },
-    sources: {
-      emby: [
-        {
-          id: "srv-1",
-          name: "Home Emby",
-          url: "http://192.168.1.8:8096",
-          userId: "u-1",
-          username: "alice",
-        },
-      ],
-      active: { kind: "emby", id: "srv-1" },
-    },
-  });
+function cleanupSources(ids: string[]): void {
+  for (const id of ids) {
+    StateStore.purgeSource(id);
+  }
+  reloadSourcesFromStore();
+}
 
-  const decoded = decodeProfile(raw, false);
-  expect(decoded.servers).toHaveLength(1);
-  expect(decoded.servers?.[0]).toMatchObject({
-    id: "srv-1",
-    kind: "emby",
-    name: "Home Emby",
-  });
-  expect(decoded.activeServerRef).toEqual({ kind: "emby", id: "srv-1" });
+test("SQLite StateStore supports multi-account same server and isolated per-source hidden libraries", () => {
+  const aliceId = `test-alice-${Date.now()}`;
+  const bobId = `test-bob-${Date.now()}`;
+  const credAlice = crypto.randomUUID();
+  const credBob = crypto.randomUUID();
+
+  try {
+    expect(saveCredential(credAlice, { type: "token", token: "tok-alice" })).toBe(true);
+    expect(saveCredential(credBob, { type: "token", token: "tok-bob" })).toBe(true);
+
+    expect(
+      saveMediaServer({
+        id: aliceId,
+        externalId: "shared-emby-server",
+        kind: "emby",
+        name: "Home Emby (Alice)",
+        url: "http://192.168.1.8:8096",
+        userId: "u-alice",
+        username: "alice",
+        credentialId: credAlice,
+      }),
+    ).toBe(true);
+
+    expect(
+      saveMediaServer({
+        id: bobId,
+        externalId: "shared-emby-server",
+        kind: "emby",
+        name: "Home Emby (Bob)",
+        url: "http://192.168.1.8:8096",
+        userId: "u-bob",
+        username: "bob",
+        credentialId: credBob,
+      }),
+    ).toBe(true);
+
+    expect(savedServers().some((s) => s.id === aliceId)).toBe(true);
+    expect(savedServers().some((s) => s.id === bobId)).toBe(true);
+    expect(readTokenCredential(credAlice)).toBe("tok-alice");
+    expect(readTokenCredential(credBob)).toBe("tok-bob");
+
+    expect(persistActiveSourceRef({ kind: "emby", id: aliceId })).toBe(true);
+    setHomeLibraryVisible("lib-movies", false);
+    expect(activeHiddenHomeLibraryIds().has("lib-movies")).toBe(true);
+
+    expect(persistActiveSourceRef({ kind: "emby", id: bobId })).toBe(true);
+    expect(activeHiddenHomeLibraryIds().has("lib-movies")).toBe(false);
+
+    expect(persistActiveSourceRef({ kind: "emby", id: aliceId })).toBe(true);
+    expect(activeHiddenHomeLibraryIds().has("lib-movies")).toBe(true);
+  } finally {
+    persistActiveSourceRef(null);
+    deleteCredential(credAlice);
+    deleteCredential(credBob);
+    cleanupSources([aliceId, bobId]);
+  }
 });
 
-test("encodeProfile and decodeProfile preserve both Emby and Jellyfin sources even with identical server IDs", () => {
-  const encoded = encodeProfile(
-    [
-      {
-        id: "shared-id",
-        kind: "emby",
-        name: "My Emby",
-        url: "http://192.168.1.8:8096",
-        userId: "u-e",
-        username: "alice",
-      },
-      {
-        id: "shared-id",
-        kind: "jellyfin",
-        name: "My Jellyfin",
-        url: "https://media.example.com/jellyfin",
-        userId: "u-j",
-        username: "bob",
-      },
-    ],
-    { kind: "jellyfin", id: "shared-id" },
-    snapshotTrackerPreferences(),
-  );
+test("polymorphic sources (local, webdav, cloud_115, unknown kind) round-trip with ordering and sync scope", () => {
+  const now = Date.now();
+  const localId = `test-local-${now}`;
+  const davId = `test-dav-${now}`;
+  const cloudId = `test-115-${now}`;
+  const futureId = `test-future-${now}`;
+  const cloudCred = crypto.randomUUID();
 
-  expect(encoded.version).toBe(2);
-  expect(encoded.sources.emby).toHaveLength(1);
-  expect(encoded.sources.jellyfin).toHaveLength(1);
-  expect(encoded.sources.active).toEqual({ kind: "jellyfin", id: "shared-id" });
+  try {
+    expect(
+      saveCredential(cloudCred, {
+        type: "cookie",
+        cookie: "UID=123; CID=456",
+        userAgent: "Nexus/1.0",
+      }),
+    ).toBe(true);
+    expect(readCredential(cloudCred)).toEqual({
+      type: "cookie",
+      cookie: "UID=123; CID=456",
+      userAgent: "Nexus/1.0",
+    });
 
-  const roundTripped = decodeProfile(JSON.stringify(encoded), false);
-  expect(roundTripped.servers).toHaveLength(2);
-  expect(roundTripped.servers?.find((s) => s.kind === "jellyfin")?.name).toBe("My Jellyfin");
-  expect(roundTripped.activeServerRef).toEqual({ kind: "jellyfin", id: "shared-id" });
+    expect(
+      saveSourceRecord({
+        id: localId,
+        kind: "local",
+        name: "Local Anime",
+        enabled: true,
+        sortOrder: 0,
+        syncScope: "device",
+        platformScope: "linux",
+        configVersion: 1,
+        config: { roots: ["/mnt/anime"], watchFs: true },
+        createdAt: now,
+        updatedAt: now,
+      }),
+    ).toBe(true);
+
+    expect(
+      saveSourceRecord({
+        id: davId,
+        kind: "webdav",
+        name: "NAS WebDAV",
+        enabled: true,
+        sortOrder: 1,
+        accountId: "dav-user",
+        syncScope: "global",
+        configVersion: 1,
+        config: { url: "https://dav.example.com", rootPath: "/media", username: "dav-user" },
+        createdAt: now,
+        updatedAt: now,
+      }),
+    ).toBe(true);
+
+    expect(
+      saveSourceRecord({
+        id: cloudId,
+        kind: "cloud_115",
+        name: "My 115",
+        enabled: true,
+        sortOrder: 2,
+        credentialId: cloudCred,
+        syncScope: "global",
+        configVersion: 1,
+        config: { rootCid: "0", rateLimit: { qps: 2, concurrency: 2 } },
+        createdAt: now,
+        updatedAt: now,
+      }),
+    ).toBe(true);
+
+    expect(
+      saveSourceRecord({
+        id: futureId,
+        kind: "future_custom_source",
+        name: "Future Source",
+        enabled: true,
+        sortOrder: 3,
+        syncScope: "global",
+        configVersion: 1,
+        config: { endpoint: "custom://demo" },
+        createdAt: now,
+        updatedAt: now,
+      }),
+    ).toBe(true);
+
+    expect(reorderSavedSources([cloudId, davId, localId, futureId])).toBe(true);
+    const ids = savedSources()
+      .filter((s) => [cloudId, davId, localId, futureId].includes(s.id))
+      .map((s) => s.id);
+    expect(ids).toEqual([cloudId, davId, localId, futureId]);
+
+    // Export excludes device-scoped local source and never leaks credentialId
+    const exported = JSON.parse(exportConfigSnapshot());
+    const exportedIds = (exported.sources as Array<{ id: string }>).map((s) => s.id);
+    expect(exportedIds).toContain(davId);
+    expect(exportedIds).toContain(cloudId);
+    expect(exportedIds).toContain(futureId);
+    expect(exportedIds).not.toContain(localId);
+    const exportedCloud = exported.sources.find((s: { id: string }) => s.id === cloudId);
+    expect(exportedCloud.credentialId ?? null).toBe(null);
+
+    // Import updates global source while preserving local credentialId and device settings
+    playbackHwdec.set("no");
+    expect(persistAppConfig()).toBe(true);
+    exportedCloud.name = "My 115 (Synced)";
+    exportedCloud.updatedAt = now + 50_000;
+    expect(importConfigSnapshot(JSON.stringify(exported))).toBe(true);
+
+    bootstrapAppState();
+    const mergedCloud = savedSources().find((s) => s.id === cloudId);
+    expect(mergedCloud?.name).toBe("My 115 (Synced)");
+    expect(mergedCloud?.credentialId).toBe(cloudCred);
+    expect(playbackHwdec()).toBe("no");
+
+    expect(removeSourceRecord(futureId)).toBe(true);
+    expect(savedSources().some((s) => s.id === futureId)).toBe(false);
+  } finally {
+    playbackHwdec.set("auto-safe");
+    persistAppConfig();
+    deleteCredential(cloudCred);
+    cleanupSources([localId, davId, cloudId, futureId]);
+  }
+});
+
+test("hwdec options and sanitization adapt cleanly across platforms", () => {
+  expect(hwdecOptionsForPlatform("linux").map((o) => o.value)).toContain("vaapi");
+  expect(hwdecOptionsForPlatform("macos").map((o) => o.value)).toContain("videotoolbox");
+  expect(hwdecOptionsForPlatform("windows").map((o) => o.value)).toContain("d3d11va");
+
+  expect(sanitizeHwdecForPlatform("vaapi", "macos")).toBe("auto-safe");
+  expect(sanitizeHwdecForPlatform("videotoolbox", "linux")).toBe("auto-safe");
+  expect(sanitizeHwdecForPlatform("d3d11va", "windows")).toBe("d3d11va");
 });
 
 test("sources.jellyfin builds image URLs without /emby prefix", () => {

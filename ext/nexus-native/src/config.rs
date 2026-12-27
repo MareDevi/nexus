@@ -5,7 +5,7 @@ use std::process::Command;
 use nsh_core::prelude::*;
 
 use crate::blocking::run_on_thread;
-use crate::storage::{resolve_config_dir, write_private_file};
+use crate::storage::resolve_config_dir;
 
 /// Platform directories, custom theme files, and native directory chooser.
 #[module]
@@ -16,23 +16,6 @@ impl ConfigStore {
     /// Returns the resolved Nexus config directory path.
     pub fn config_dir() -> String {
         resolve_config_dir().to_string_lossy().into_owned()
-    }
-
-    pub fn read_config() -> String {
-        let path = resolve_config_dir().join("config.json");
-        fs::read_to_string(path).unwrap_or_default()
-    }
-
-    pub fn read_profile() -> String {
-        match fs::read_to_string(resolve_config_dir().join("config-v2.json")) {
-            Ok(raw) if !raw.trim().is_empty() => raw,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            _ => "null".to_owned(),
-        }
-    }
-
-    pub fn write_profile(json: String) -> bool {
-        write_private_file(&resolve_config_dir().join("config-v2.json"), &json)
     }
 
     /// Reads all `*.json` custom theme files inside `<config_dir>/themes/`.
