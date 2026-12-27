@@ -2,6 +2,7 @@ import { contentMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { Scroll, Text, View, signal } from "nsh";
 import { Button, Separator, toast } from "nsh-shadcn";
+import { NexusBrand } from "../../components/NexusBrand";
 import {
   discoveredServers,
   scanLanEmbyServers,
@@ -37,7 +38,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
   return (
     <View class="flex-1 bg-background text-foreground" style={entrance}>
       <View class="w-full px-8 py-3 border-b border-border flex-row items-center justify-between">
-        <Text class="text-foreground font-semibold text-base">Nexus</Text>
+        <NexusBrand />
         <Button
           style={transition()}
           label={t("common.settings")}

@@ -3,6 +3,7 @@ import { t } from "nsh/i18n";
 import { Text, View } from "nsh";
 import { Tab, Tabs } from "nsh/base";
 import { Button } from "nsh-shadcn";
+import { NexusBrand } from "./NexusBrand";
 import { ServerMenu } from "./ServerMenu";
 
 const sections = ["home", "library", "favorites"] as const;
@@ -70,9 +71,7 @@ export function FloatingNav(props: FloatingNavProps) {
             onPress={() => (props.onBack ? props.onBack() : props.onNavigate("home"))}
           />
         ) : (
-          <Text class="text-foreground font-semibold" style={{ fontSize: 16 }}>
-            Nexus
-          </Text>
+          <NexusBrand />
         )}
       </View>
 
