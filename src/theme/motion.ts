@@ -419,3 +419,97 @@ export function dialogPanelMotion(open: () => boolean) {
     }),
   };
 }
+
+export function transientFeedbackMotion() {
+  const mounted = signal(false);
+  const label = signal("");
+  const opacity = createAnimatedValue(0);
+  const scale = createAnimatedValue(0.92);
+  let revision = 0;
+  let running: ReturnType<typeof Animated.parallel> | undefined;
+
+  function clear() {
+    revision++;
+    running?.stop();
+    running = undefined;
+    opacity.set(0);
+    scale.set(0.92);
+    mounted.set(false);
+  }
+
+  effect(() => {
+    if (reducedMotion()) clear();
+    return clear;
+  });
+
+  function pulse(text: string) {
+    if (reducedMotion()) return;
+    const id = ++revision;
+    running?.stop();
+    label.set(text);
+    mounted.set(true);
+    opacity.set(0);
+    scale.set(0.92);
+    const anim = Animated.parallel([
+      Animated.sequence([
+        Animated.timing(opacity, {
+          toValue: 0.92,
+          duration: duration.fast,
+          easing: Easing.out(Easing.cubic),
+        }),
+        Animated.timing(opacity, {
+          toValue: 0,
+          duration: duration.pauseFeedback - duration.fast,
+          easing: Easing.in(Easing.quad),
+        }),
+      ]),
+      Animated.timing(scale, {
+        toValue: 1.04,
+        duration: duration.pauseFeedback,
+        easing: Easing.out(Easing.cubic),
+      }),
+    ]);
+    running = anim;
+    void anim.start(({ finished }) => {
+      if (id === revision && finished) {
+        running = undefined;
+        mounted.set(false);
+      }
+    });
+  }
+
+  return {
+    mounted,
+    label,
+    pulse,
+    clear,
+    style: {
+      pointerEvents: "none" as const,
+      paddingLeft: 18,
+      paddingRight: 18,
+      paddingTop: 10,
+      paddingBottom: 10,
+      borderRadius: 99,
+      backgroundColor: "rgba(12, 12, 15, 0.78)",
+      borderWidth: 1,
+      borderColor: "rgba(255, 255, 255, 0.16)",
+      opacity,
+      transform: [{ scale }],
+    },
+    textStyle: {
+      color: "#fafafa",
+      fontSize: 13,
+      fontWeight: "600" as const,
+    },
+  };
+}
+
+export function scrubTrackStyle(scrubbing: boolean) {
+  if (reducedMotion()) return {};
+  return {
+    transform: [{ scaleY: scrubbing ? 1.4 : 1 }],
+    transitionProperty: "transform" as const,
+    transitionDuration: duration.fast,
+    transitionTimingFunction: "ease-out" as const,
+  };
+}

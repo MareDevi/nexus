@@ -1,4 +1,4 @@
-import { overlayMotion, reducedMotion } from "../../theme/motion";
+import { overlayMotion, reducedMotion, scrubTrackStyle, transientFeedbackMotion, transition } from "../../theme/motion";
 import { MotionPopover } from "../../components/MotionPopover";
 import { t } from "nsh/i18n";
 import {
@@ -161,6 +161,9 @@ export function PlayerScreen(props: PlayerScreenProps) {
     playerPaused.set(nextPaused);
     sendCommand("setPaused", { paused: nextPaused });
     reportDiscretePlayerEvent(nextPaused ? "Pause" : "Unpause");
+    if (!playerLoading() && !playerBuffering() && !playerError()) {
+      pauseCue.pulse(nextPaused ? t("player.pauseLabel") : t("player.playLabel"));
+    }
   }
 
   function handleSeekAbsolute(seconds: number) {
@@ -294,6 +297,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
   }
 
   const controls = overlayMotion(playerOsdVisible);
+  const pauseCue = transientFeedbackMotion();
   const displayPos = computed(() => playerScrubPreview() ?? playerPosition());
   const activeSkipSeg = computed(() => playerScrubPreview() === null ? activeVisibleSkipSegment(playerPosition()) : null);
 
@@ -456,6 +460,12 @@ export function PlayerScreen(props: PlayerScreenProps) {
                   ? t("player.bufferingPercent", { percent: playerBufferPercent() })
                   : t("player.buffering")}
             </Text>
+          </View>
+        ) : null}
+
+        {!playerLoading() && !playerBuffering() && !playerError() && pauseCue.mounted() ? (
+          <View style={pauseCue.style}>
+            <Text style={pauseCue.textStyle}>{pauseCue.label()}</Text>
           </View>
         ) : null}
 
@@ -730,6 +740,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                     height: 4,
                     borderRadius: 99,
                     backgroundColor: "rgba(255,255,255,0.24)",
+                    ...scrubTrackStyle(playerScrubPreview() !== null),
                   }}
                 />
               ) : null}
@@ -807,6 +818,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                 onPress={() => handleSeekRelative(-10)}
               />
               <Button
+                style={transition()}
                 label={playerPaused() ? t("player.playLabel") : t("player.pauseLabel")}
                 variant="default"
                 size="sm"
