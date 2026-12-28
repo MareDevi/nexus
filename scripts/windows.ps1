@@ -1,5 +1,5 @@
 # Run from the checkout with the pinned x64 libmpv runtime on this process's PATH.
-param([ValidateSet('run', 'check', 'build')][string]$Task = 'run')
+param([ValidateSet('run', 'check', 'build', 'libmpv-path')][string]$Task = 'run')
 
 $ErrorActionPreference = 'Stop'
 # mise may inherit a different PowerShell edition's module path.
@@ -31,6 +31,9 @@ $dll = Join-Path $cache 'libmpv-2.dll'
 $dllHash = '94fb87247732c59915cd59808bc582e843a71c22214b7b6c1e5563aa8149cef4'
 if (!(Test-Path -LiteralPath $dll) -or (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -ne $dllHash) {
     Expand-Archive -LiteralPath $archive -DestinationPath $cache -Force
+}
+if ($Task -eq 'libmpv-path') {
+    return $cache
 }
 $oldPath = $env:PATH
 $oldDebug = $env:CARGO_PROFILE_DEV_DEBUG

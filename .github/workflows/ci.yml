@@ -161,6 +161,11 @@ jobs:
           cargo check --manifest-path ext/nexus-native/Cargo.toml
           cargo check --manifest-path ext/nexus-mpv/Cargo.toml
 
+      # Windows loads libmpv-2.dll before the test harness applies --skip.
+      - name: Prepare libmpv runtime for Rust tests
+        shell: pwsh
+        run: ./scripts/windows.ps1 libmpv-path >> $env:GITHUB_PATH
+
       - name: Test Rust extension crates
         shell: pwsh
         run: |
