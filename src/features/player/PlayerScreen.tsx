@@ -47,6 +47,7 @@ import {
   resolveActiveRoute,
 } from "../../lib/mediabrowser/routes";
 import { buildSystemMediaSnapshot, createSystemMediaBridge } from "./systemMedia";
+import { preloadedNextState } from "./preload";
 import {
   activeVisibleSkipSegment,
   applyMpvState,
@@ -133,6 +134,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
   let rootRef: { focus: () => void } | null = null;
   let surfaceRef: NativeComponentRef | null = null;
   let lastLoadedUrl: string | null = null;
+  let lastPreloadedUrl: string | null = null;
   let lastAutoSkippedKey: string | null = null;
   let lastPointerPos: { x: number; y: number } | null = null;
 
@@ -224,6 +226,19 @@ export function PlayerScreen(props: PlayerScreenProps) {
     const plan = playerPlan();
     if (plan) {
       dispatchLoad();
+    }
+  });
+
+  effect(() => {
+    const pre = preloadedNextState();
+    const url = pre?.plan?.streamUrl ?? null;
+    if (!surfaceRef) return;
+    if (url && url !== lastPreloadedUrl && url !== lastLoadedUrl) {
+      lastPreloadedUrl = url;
+      surfaceRef.command("preloadNext", { url });
+    } else if (!url && lastPreloadedUrl !== null) {
+      lastPreloadedUrl = null;
+      surfaceRef.command("clearPreload", {});
     }
   });
 

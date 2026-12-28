@@ -41,6 +41,12 @@ import {
 import { detailEpisodes } from "../media/store";
 import type { MpvStateEvent, MpvStatsEvent, MpvTrackItem } from "./MpvSurface";
 import {
+  clearPreloadedNext,
+  consumePreloadedNext,
+  prepareNextEpisodePreload,
+  shouldTriggerNextPreload,
+} from "./preload";
+import {
   playbackAutoPlayNext,
   playbackCountdownSeconds,
   playbackNoticeSeconds,
@@ -359,6 +365,24 @@ export function applyMpvState(ev: MpvStateEvent): void {
   } else if (!held) {
     startNextEpisodeCountdownIfNeeded();
   }
+
+  const nextEp = playerNextEpisode();
+  if (
+    nextEp &&
+    shouldTriggerNextPreload({
+      hasNextEpisode: true,
+      paused: ev.paused,
+      hasError: Boolean(playerError()),
+      durationSeconds: ev.duration,
+      positionSeconds: ev.position,
+      cacheDurationSeconds: ev.cacheDuration,
+    })
+  ) {
+    const sess = currentSession();
+    if (sess) {
+      void prepareNextEpisodePreload(sess, nextEp);
+    }
+  }
 }
 
 export function applyMpvTracks(tracks: MpvTrackItem[]): void {
@@ -448,6 +472,7 @@ export async function switchPlaybackRoute(
     }
 
     const resumeAt = Math.max(0, playerPosition());
+    clearPreloadedNext();
     setActiveRouteForServer(baseServer.id, nextRoute.id, { auto: isAuto });
     const nextPlan = rewritePlanForRoute(plan, currentRoute.url, nextRoute.url, resumeAt);
     playerError.set(null);
@@ -472,6 +497,7 @@ export async function startPlaybackSession(
   item: EmbyMediaItem,
   selection?: PlaybackSelection,
 ): Promise<ResolvedPlaybackPlan | null> {
+  const preloaded = selection?.fromStart ? consumePreloadedNext(item.Id) : null;
   const sid = nextSession();
   const begin = Date.now();
   const generation = ++playbackGeneration;
@@ -503,24 +529,34 @@ export async function startPlaybackSession(
   trackerSyncedForSession = false;
 
   try {
-    const startTicks = selection?.fromStart
-      ? 0
-      : (item.UserData?.PlaybackPositionTicks ?? 0);
-    let http: number | undefined;
-    const playbackInfo = await fetchPlaybackInfo(session, item.Id, {
-      mediaSourceId: selection?.sourceId,
-      startTimeTicks: startTicks,
-    }).catch((error) => {
-      if (error instanceof PlaybackHttpError) http = error.status;
-      return null;
-    });
-    if (generation !== playbackGeneration) return null;
-    record(playbackInfo ? "playback.info" : "playback.fallback", sid, { http, ms: Math.max(0, Date.now() - begin) });
+    let plan: ResolvedPlaybackPlan;
+    if (preloaded) {
+      plan = preloaded.plan;
+      record("playback.info", sid, { ms: 0 });
+    } else {
+      const startTicks = selection?.fromStart
+        ? 0
+        : (item.UserData?.PlaybackPositionTicks ?? 0);
+      let http: number | undefined;
+      const playbackInfo = await fetchPlaybackInfo(session, item.Id, {
+        mediaSourceId: selection?.sourceId,
+        startTimeTicks: startTicks,
+      }).catch((error) => {
+        if (error instanceof PlaybackHttpError) http = error.status;
+        return null;
+      });
+      if (generation !== playbackGeneration) return null;
+      record(playbackInfo ? "playback.info" : "playback.fallback", sid, { http, ms: Math.max(0, Date.now() - begin) });
+      plan = resolvePlaybackPlan(session, item, playbackInfo, selection);
+    }
 
-    const plan = resolvePlaybackPlan(session, item, playbackInfo, selection);
     endingSession = false;
     playerPlan.set(plan);
-    playerSkipSegments.set(extractSkipSegmentsFromChapters(plan.chapters, plan.durationSeconds));
+    playerSkipSegments.set(
+      preloaded && preloaded.skipSegments.length > 0
+        ? preloaded.skipSegments
+        : extractSkipSegmentsFromChapters(plan.chapters, plan.durationSeconds),
+    );
     playerPosition.set(plan.startSeconds);
     playerDuration.set(plan.durationSeconds);
     playerPaused.set(false);
@@ -531,10 +567,12 @@ export async function startPlaybackSession(
 
     // Best-effort MediaSegments / Intro Skipper segments (merges with chapter heuristics)
     if (item.Type === "Episode") {
-      void fetchSkipSegments(session, item.Id).then((remoteSegs) => {
-        if (generation !== playbackGeneration || remoteSegs.length === 0) return;
-        playerSkipSegments.set(remoteSegs);
-      });
+      if (!preloaded || preloaded.skipSegments.length === 0) {
+        void fetchSkipSegments(session, item.Id).then((remoteSegs) => {
+          if (generation !== playbackGeneration || remoteSegs.length === 0) return;
+          playerSkipSegments.set(remoteSegs);
+        });
+      }
 
       // Resolve next episode for auto-play countdown
       if (item.SeriesId) {
@@ -603,6 +641,7 @@ async function clearPlaybackSession(generation: number): Promise<void> {
   playerScrubPreview.set(null);
   clearOsdHideTimer();
   clearNextEpisodeTimer();
+  clearPreloadedNext();
   const reporter = activeReporter;
   activeReporter = null;
   const stopped = reporter?.stop();
