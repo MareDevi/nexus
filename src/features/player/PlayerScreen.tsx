@@ -1131,6 +1131,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                     position: "absolute",
                     left: `${bufferSegment().startPercent}%`,
                     width: `${bufferSegment().widthPercent}%`,
+                    marginLeft: uiLayout.playerBuffer.thumbClearance,
                     height: uiLayout.playerBuffer.trackHeight,
                     borderRadius: uiLayout.playerBuffer.trackRadius,
                     pointerEvents: "none",

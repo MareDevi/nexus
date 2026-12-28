@@ -34,8 +34,9 @@ export const uiLayout = {
   },
   scrollThreshold: 24,
   playerBuffer: {
-    trackHeight: 4,
+    trackHeight: 6,
     trackRadius: 99,
+    thumbClearance: 8,
     trackBg: "rgba(255,255,255,0.16)",
     bufferBg: "rgba(255,255,255,0.44)",
     timeMinWidth: 58,
