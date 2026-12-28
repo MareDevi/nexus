@@ -1,10 +1,17 @@
 import { signal } from "nsh";
 import { MpvInfo } from "nexus-mpv";
 
-export type RifeBackend = "vsncnn-vk" | "vstrt" | "vsort-cuda" | "vsov" | "vsort-cpu";
+export type RifeBackend =
+  | "vs-rife-vulkan"
+  | "vsncnn-vk"
+  | "vstrt"
+  | "vsort-cuda"
+  | "vsov"
+  | "vsort-cpu";
 export type RifeMode = "2x" | "60fps";
 
 export const RIFE_BACKENDS: RifeBackend[] = [
+  "vs-rife-vulkan",
   "vsncnn-vk",
   "vstrt",
   "vsort-cuda",
@@ -31,7 +38,7 @@ export interface RifeCapabilities {
 
 export const DEFAULT_RIFE_PREFS: RifePreferences = {
   enabled: false,
-  backend: "vsncnn-vk",
+  backend: "vs-rife-vulkan",
   mode: "2x",
   sceneThreshold: 0.15,
   bypassAbove1080p: true,

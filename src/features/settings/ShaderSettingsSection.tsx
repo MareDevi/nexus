@@ -700,7 +700,7 @@ export function ShaderSettingsSection() {
                 </View>
 
                 <Text class="text-xs text-muted-foreground">{t("rife.copyBackNotice")}</Text>
-                {caps.mpvVapourSynthSupported && !caps.vsmlrtAvailable ? (
+                {caps.mpvVapourSynthSupported && prefs.backend !== "vs-rife-vulkan" && !caps.vsmlrtAvailable ? (
                   <Text class="text-xs text-destructive">
                     {t("rife.vsmlrtMissing", { dir: caps.rifeDataDir || "~/.local/share/nexus/rife" })}
                   </Text>
