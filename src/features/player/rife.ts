@@ -17,6 +17,7 @@ export interface RifeCapabilities {
   vsrifeAvailable: boolean;
   trtAvailable: boolean;
   trtCacheDir: string;
+  trtCachedEngines: number;
 }
 
 export const DEFAULT_RIFE_PREFS: RifePreferences = {
@@ -30,6 +31,7 @@ export const DEFAULT_RIFE_PREFS: RifePreferences = {
 
 export const rifePrefs = signal<RifePreferences>({ ...DEFAULT_RIFE_PREFS });
 export const rifeCapabilities = signal<RifeCapabilities | null>(null);
+export const rifePrewarming = signal<boolean>(false);
 
 export function updateRifePrefs(patch: Partial<RifePreferences>): void {
   rifePrefs.set({ ...rifePrefs(), ...patch });
@@ -43,6 +45,10 @@ export function parseRifeCapabilities(rawJson: string): RifeCapabilities {
       vsrifeAvailable: Boolean(obj.vsrifeAvailable),
       trtAvailable: Boolean(obj.trtAvailable),
       trtCacheDir: typeof obj.trtCacheDir === "string" ? obj.trtCacheDir : "",
+      trtCachedEngines:
+        typeof obj.trtCachedEngines === "number" && Number.isFinite(obj.trtCachedEngines)
+          ? Math.max(0, Math.floor(obj.trtCachedEngines))
+          : 0,
     };
   } catch {
     return {
@@ -50,6 +56,7 @@ export function parseRifeCapabilities(rawJson: string): RifeCapabilities {
       vsrifeAvailable: false,
       trtAvailable: false,
       trtCacheDir: "",
+      trtCachedEngines: 0,
     };
   }
 }
@@ -65,9 +72,41 @@ export function refreshRifeCapabilities(): RifeCapabilities {
       vsrifeAvailable: false,
       trtAvailable: false,
       trtCacheDir: "",
+      trtCachedEngines: 0,
     };
     rifeCapabilities.set(fallback);
     return fallback;
+  }
+}
+
+export interface RifePrewarmResult {
+  ok: boolean;
+  cachedEngines: number;
+  detail: string;
+}
+
+export async function prewarmRifeEngine(): Promise<RifePrewarmResult> {
+  if (rifePrewarming()) {
+    return { ok: false, cachedEngines: rifeCapabilities()?.trtCachedEngines ?? 0, detail: "busy" };
+  }
+  rifePrewarming.set(true);
+  try {
+    const raw = await MpvInfo.prewarmRifeEngine(JSON.stringify(rifePrefs()));
+    const parsed = JSON.parse(raw) as Partial<RifePrewarmResult>;
+    refreshRifeCapabilities();
+    return {
+      ok: Boolean(parsed.ok),
+      cachedEngines: typeof parsed.cachedEngines === "number" ? parsed.cachedEngines : 0,
+      detail: typeof parsed.detail === "string" ? parsed.detail : "",
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      cachedEngines: rifeCapabilities()?.trtCachedEngines ?? 0,
+      detail: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    rifePrewarming.set(false);
   }
 }
 

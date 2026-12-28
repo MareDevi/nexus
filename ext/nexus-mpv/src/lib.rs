@@ -35,9 +35,14 @@ impl MpvInfo {
         cfg!(any(target_os = "linux", windows))
     }
 
-    /// Probes host libmpv VapourSynth support and available vs-mlrt backends/models (JSON).
+    /// Probes host libmpv VapourSynth support and available vsrife / TensorRT status (JSON).
     pub fn probe_rife_capabilities() -> String {
         mpv::probe_rife_capabilities_json()
+    }
+
+    /// Downloads RIFE weights and pre-compiles the 1080p TensorRT FP16 engine cache in background.
+    pub async fn prewarm_rife_engine(args_json: String) -> String {
+        mpv::prewarm_rife_engine_async(args_json).await
     }
 }
 

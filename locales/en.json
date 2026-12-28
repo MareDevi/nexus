@@ -768,7 +768,12 @@
     "disabled": "Off",
     "mode": "Target Mode",
     "bypass4k": "Auto-bypass above 1080p",
-    "copyBackNotice": "Performance note: Enabling RIFE switches hwdec to auto-copy (exiting decode zero-copy). First-time TensorRT engine build is cached automatically.",
+    "prewarm": "Prewarm Model & TRT Engine (1080p)",
+    "prewarming": "Downloading & building TRT engine…",
+    "prewarmDone": "RIFE 4.6 weights and 1080p TensorRT engine cached",
+    "prewarmFailed": "Engine prewarm failed: %{detail}",
+    "engineCached": "%{count} cached engine(s)",
+    "copyBackNotice": "Performance note: Enabling RIFE switches hwdec to auto-copy (exiting decode zero-copy). Prewarm the engine above to avoid first-play compilation delay.",
     "heavyShaderHint": "Notice: Combining RIFE with heavy neural shaders significantly increases GPU load."
   }
 }

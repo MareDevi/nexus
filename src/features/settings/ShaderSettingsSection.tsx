@@ -24,9 +24,11 @@ import {
   type ShaderTier,
 } from "../player/shaders";
 import {
+  prewarmRifeEngine,
   refreshRifeCapabilities,
   rifeCapabilities,
   rifePrefs,
+  rifePrewarming,
   shouldWarnRifeHeavyShader,
   updateRifePrefs,
 } from "../player/rife";
@@ -658,6 +660,7 @@ export function ShaderSettingsSection() {
               vsrifeAvailable: false,
               trtAvailable: false,
               trtCacheDir: "",
+              trtCachedEngines: 0,
             };
             const prefs = rifePrefs();
             const canEnable = caps.mpvVapourSynthSupported && caps.vsrifeAvailable;
@@ -679,6 +682,12 @@ export function ShaderSettingsSection() {
                       label={caps.trtAvailable ? t("rife.trtReady") : t("rife.trtMissing")}
                       variant={caps.trtAvailable ? "secondary" : "outline"}
                     />
+                    {caps.trtCachedEngines > 0 ? (
+                      <Badge
+                        label={t("rife.engineCached", { count: caps.trtCachedEngines })}
+                        variant="secondary"
+                      />
+                    ) : null}
                   </View>
                   <Button
                     label={prefs.enabled ? t("rife.enabled") : t("rife.disabled")}
@@ -713,6 +722,21 @@ export function ShaderSettingsSection() {
                     variant={prefs.bypassAbove1080p ? "secondary" : "outline"}
                     disabled={!canEnable}
                     onPress={() => updateRifePrefs({ bypassAbove1080p: !prefs.bypassAbove1080p })}
+                  />
+                  <Button
+                    label={rifePrewarming() ? t("rife.prewarming") : t("rife.prewarm")}
+                    size="xs"
+                    variant="outline"
+                    disabled={!canEnable || rifePrewarming()}
+                    onPress={() => {
+                      void prewarmRifeEngine().then((res) => {
+                        if (res.ok) {
+                          toast(t("rife.prewarmDone"));
+                        } else if (res.detail && res.detail !== "busy") {
+                          toast(t("rife.prewarmFailed", { detail: res.detail }));
+                        }
+                      });
+                    }}
                   />
                 </View>
 

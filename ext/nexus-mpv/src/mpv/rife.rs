@@ -8,9 +8,13 @@
 //! 4. Coordinate `hwdec` switching to `auto-copy` while RIFE is enabled and restore on disable.
 
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+use std::thread;
 
 use serde_json::{Value as JsonValue, json};
 
@@ -164,20 +168,159 @@ print(json.dumps(out))
     }
 }
 
+fn count_cached_trt_engines(cache_dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|e| {
+            e.path().is_file()
+                && e.file_name()
+                    .to_str()
+                    .is_some_and(|n| !n.starts_with('.'))
+        })
+        .count()
+}
+
 /// Returns a JSON report of host VapourSynth + `HolyWu/vs-rife` + TensorRT capabilities.
 pub fn probe_rife_capabilities_json() -> String {
     let data_dir = resolve_rife_data_dir();
     let trt_cache_dir = data_dir.join("trt_cache");
     let mpv_vs = probe_mpv_vapoursynth_support();
     let py = probe_python_vsrife();
+    let cached_engines = count_cached_trt_engines(&trt_cache_dir);
 
     json!({
         "mpvVapourSynthSupported": mpv_vs,
         "vsrifeAvailable": py.vsrife_available,
         "trtAvailable": py.trt_available,
         "trtCacheDir": trt_cache_dir.to_string_lossy(),
+        "trtCachedEngines": cached_engines,
     })
     .to_string()
+}
+
+struct PrewarmState {
+    result: Option<String>,
+    waker: Option<Waker>,
+}
+
+struct PrewarmFuture {
+    state: Arc<Mutex<PrewarmState>>,
+}
+
+impl Future for PrewarmFuture {
+    type Output = String;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(val) = guard.result.take() {
+            Poll::Ready(val)
+        } else {
+            guard.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+}
+
+pub fn build_prewarm_python_script(cfg: &RifeScriptConfig, trt_cache_dir: &Path) -> String {
+    let rate_args = if cfg.mode == "60fps" {
+        "fps_num=60000, fps_den=1001"
+    } else {
+        "factor_num=2, factor_den=1"
+    };
+    let trt_flag = if cfg.trt { "True" } else { "False" };
+    let escaped_cache = trt_cache_dir
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    format!(
+        r#"import vapoursynth as vs
+from vsrife import rife
+core = vs.core
+clip = core.std.BlankClip(width=1920, height=1080, format=vs.RGBH, length=4, fpsnum=24000, fpsden=1001)
+out = rife(
+    clip,
+    model="{model}",
+    auto_download=True,
+    {rate_args},
+    sc=False,
+    trt={trt_flag},
+    trt_cache_dir="{escaped_cache}",
+)
+out.get_frame(0)
+out.get_frame(1)
+print("PREWARM_OK")
+"#,
+        model = cfg.model,
+    )
+}
+
+/// Asynchronously downloads the RIFE model weights and builds a 1080p TensorRT FP16 engine cache.
+pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = String> {
+    let state = Arc::new(Mutex::new(PrewarmState {
+        result: None,
+        waker: None,
+    }));
+    let worker_state = Arc::clone(&state);
+    thread::spawn(move || {
+        let parsed: JsonValue = serde_json::from_str(&args_json).unwrap_or(JsonValue::Null);
+        let cfg = RifeScriptConfig::from_json(&parsed);
+        let data_dir = resolve_rife_data_dir();
+        let trt_cache_dir = data_dir.join("trt_cache");
+        let outcome = match fs::create_dir_all(&trt_cache_dir) {
+            Err(err) => json!({
+                "ok": false,
+                "cachedEngines": 0,
+                "detail": format!("failed to create cache dir: {err}"),
+            })
+            .to_string(),
+            Ok(()) => {
+                let script = build_prewarm_python_script(&cfg, &trt_cache_dir);
+                match Command::new("python3").args(["-c", &script]).output() {
+                    Ok(out) if out.status.success() => {
+                        let cached = count_cached_trt_engines(&trt_cache_dir);
+                        json!({
+                            "ok": true,
+                            "cachedEngines": cached,
+                            "detail": "",
+                        })
+                        .to_string()
+                    }
+                    Ok(out) => {
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        let last_line = stderr
+                            .lines()
+                            .rev()
+                            .find(|l| !l.trim().is_empty())
+                            .unwrap_or("prewarm script failed")
+                            .trim()
+                            .to_owned();
+                        json!({
+                            "ok": false,
+                            "cachedEngines": count_cached_trt_engines(&trt_cache_dir),
+                            "detail": last_line,
+                        })
+                        .to_string()
+                    }
+                    Err(err) => json!({
+                        "ok": false,
+                        "cachedEngines": 0,
+                        "detail": format!("python3 launch failed: {err}"),
+                    })
+                    .to_string(),
+                }
+            }
+        };
+
+        let mut guard = worker_state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.result = Some(outcome);
+        if let Some(waker) = guard.waker.take() {
+            waker.wake();
+        }
+    });
+    PrewarmFuture { state }
 }
 
 pub fn generate_rife_script(cfg: &RifeScriptConfig, trt_cache_dir: &Path) -> String {
@@ -297,6 +440,14 @@ mod tests {
         assert!(script.contains("trt=True"));
         assert!(script.contains("trt_cache_dir=\"/tmp/nexus-rife/trt_cache\""));
         assert!(script.contains("clip.height > 1088"));
+
+        let prewarm = build_prewarm_python_script(
+            &RifeScriptConfig::default(),
+            Path::new("/tmp/nexus-rife/trt_cache"),
+        );
+        assert!(prewarm.contains("BlankClip(width=1920, height=1080, format=vs.RGBH"));
+        assert!(prewarm.contains("auto_download=True"));
+        assert!(prewarm.contains("out.get_frame(1)"));
     }
 
     #[test]

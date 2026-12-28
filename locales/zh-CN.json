@@ -768,7 +768,12 @@
     "disabled": "已关闭",
     "mode": "目标帧率",
     "bypass4k": "超过 1080p 自动旁路",
-    "copyBackNotice": "性能代价：启用 RIFE 时将自动切换至 auto-copy 硬解（退出解码端零拷贝），首次编译 TensorRT 引擎需等待约半分钟并自动缓存。",
+    "prewarm": "预热模型与 TRT 引擎 (1080p)",
+    "prewarming": "正在下载并编译 TRT 引擎…",
+    "prewarmDone": "RIFE 4.6 权重与 1080p TensorRT 引擎预热完成",
+    "prewarmFailed": "引擎预热失败：%{detail}",
+    "engineCached": "已缓存 %{count} 个引擎",
+    "copyBackNotice": "性能代价：启用 RIFE 时将自动切换至 auto-copy 硬解（退出解码端零拷贝），建议先在上方点击预热引擎以避免首播等待。",
     "heavyShaderHint": "提示：当前同时启用了高负载超分着色器与 RIFE 补帧，GPU 负载将显著上升。"
   }
 }

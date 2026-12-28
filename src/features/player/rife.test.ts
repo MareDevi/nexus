@@ -8,12 +8,14 @@ test("parseRifeCapabilities validates host VapourSynth, vsrife, and TensorRT sta
       vsrifeAvailable: true,
       trtAvailable: true,
       trtCacheDir: "/home/user/.local/share/nexus/rife/trt_cache",
+      trtCachedEngines: 2,
     }),
   );
   expect(caps.mpvVapourSynthSupported).toBe(true);
   expect(caps.vsrifeAvailable).toBe(true);
   expect(caps.trtAvailable).toBe(true);
   expect(caps.trtCacheDir).toBe("/home/user/.local/share/nexus/rife/trt_cache");
+  expect(caps.trtCachedEngines).toBe(2);
 
   const invalid = parseRifeCapabilities("{broken");
   expect(invalid.mpvVapourSynthSupported).toBe(false);
