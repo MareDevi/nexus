@@ -1126,13 +1126,13 @@ export function PlayerScreen(props: PlayerScreenProps) {
               {/* Buffer ahead segment rendered above slider track with pointerEvents none */}
               {bufferSegment().widthPercent > 0 ? (
                 <View
+                  class="bg-primary/45"
                   style={{
                     position: "absolute",
                     left: `${bufferSegment().startPercent}%`,
                     width: `${bufferSegment().widthPercent}%`,
                     height: uiLayout.playerBuffer.trackHeight,
                     borderRadius: uiLayout.playerBuffer.trackRadius,
-                    backgroundColor: uiLayout.playerBuffer.bufferBg,
                     pointerEvents: "none",
                     ...scrubTrackStyle(playerScrubPreview() !== null),
                   }}
@@ -1148,12 +1148,12 @@ export function PlayerScreen(props: PlayerScreenProps) {
                   .filter((ch) => ch.startSeconds > 2 && ch.startSeconds < dur - 2)
                   .map((ch) => (
                     <View
+                      class="bg-foreground/55"
                       style={{
                         position: "absolute",
                         left: `${Math.min(99, Math.max(1, (ch.startSeconds / dur) * 100))}%`,
                         width: 2,
                         height: 8,
-                        backgroundColor: "rgba(255,255,255,0.55)",
                         pointerEvents: "none",
                       }}
                     />
