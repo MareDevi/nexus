@@ -1,4 +1,4 @@
-import type { MediaServerConfig, MediaServerKind } from "./mediabrowser/types";
+import type { MediaServerConfig, MediaServerKind, RouteMode, ServerRoute } from "./mediabrowser/types";
 
 export type SyncScope = "global" | "device";
 
@@ -8,12 +8,18 @@ export interface SourceConfigMap {
     username: string;
     version?: string;
     lastLatencyMs?: number;
+    routes?: ServerRoute[];
+    routeMode?: RouteMode;
+    pinnedRouteId?: string;
   };
   jellyfin: {
     url: string;
     username: string;
     version?: string;
     lastLatencyMs?: number;
+    routes?: ServerRoute[];
+    routeMode?: RouteMode;
+    pinnedRouteId?: string;
   };
   plex: {
     connections: Array<{ uri: string; local: boolean; relay?: boolean }>;
@@ -104,21 +110,65 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function isValidServerRoute(value: unknown): value is ServerRoute {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.id) &&
+    typeof value.name === "string" &&
+    isNonEmptyString(value.url)
+  );
+}
+
+function sanitizePersistedRoutes(routes?: ServerRoute[]): ServerRoute[] | undefined {
+  if (!Array.isArray(routes) || routes.length === 0) return undefined;
+  const seen = new Set<string>();
+  const cleaned: ServerRoute[] = [];
+  for (const r of routes) {
+    if (!isValidServerRoute(r)) continue;
+    const id = r.id.trim();
+    const url = r.url.trim();
+    if (!id || !url || seen.has(id)) continue;
+    seen.add(id);
+    const entry: ServerRoute = {
+      id,
+      name: r.name.trim() || url,
+      url,
+    };
+    if (typeof r.isLocal === "boolean") entry.isLocal = r.isLocal;
+    if (typeof r.priority === "number" && Number.isFinite(r.priority)) {
+      entry.priority = Math.round(r.priority);
+    }
+    cleaned.push(entry);
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 function isMediaBrowserConfig(value: unknown): value is SourceConfigMap["emby"] {
-  return isRecord(value) && isNonEmptyString(value.url) && typeof value.username === "string";
+  if (!isRecord(value) || !isNonEmptyString(value.url) || typeof value.username !== "string") {
+    return false;
+  }
+  if (value.routes !== undefined) {
+    if (!Array.isArray(value.routes) || !value.routes.every(isValidServerRoute)) {
+      return false;
+    }
+  }
+  if (value.routeMode !== undefined && value.routeMode !== "auto" && value.routeMode !== "pinned") {
+    return false;
+  }
+  return true;
 }
 
 registerSourceSchema({
   kind: "emby",
   defaultSyncScope: "global",
-  currentConfigVersion: 1,
+  currentConfigVersion: 2,
   validate: isMediaBrowserConfig,
 });
 
 registerSourceSchema({
   kind: "jellyfin",
   defaultSyncScope: "global",
-  currentConfigVersion: 1,
+  currentConfigVersion: 2,
   validate: isMediaBrowserConfig,
 });
 
@@ -188,12 +238,16 @@ export function sourceRecordToMediaServer(record: SourceRecord): MediaServerConf
   if (!isNonEmptyString(record.accountId)) {
     return null;
   }
+  const routes = sanitizePersistedRoutes(record.config.routes);
   return {
     id: record.id,
     externalId: record.externalId ?? undefined,
     kind: record.kind,
     name: record.name,
     url: record.config.url,
+    routes,
+    routeMode: record.config.routeMode,
+    pinnedRouteId: record.config.pinnedRouteId,
     userId: record.accountId,
     credentialId: record.credentialId ?? undefined,
     username: record.config.username,
@@ -209,6 +263,7 @@ export function mediaServerToSourceRecord(
 ): SourceRecord<SourceConfigMap["emby"]> {
   const now = Date.now();
   const kind: MediaServerKind = server.kind === "jellyfin" ? "jellyfin" : "emby";
+  const routes = sanitizePersistedRoutes(server.routes);
   return {
     id: server.id,
     kind,
@@ -220,12 +275,15 @@ export function mediaServerToSourceRecord(
     credentialId: server.credentialId ?? null,
     syncScope: existing?.syncScope ?? "global",
     platformScope: existing?.platformScope ?? null,
-    configVersion: 1,
+    configVersion: routes ? 2 : 1,
     config: {
       url: server.url,
       username: server.username,
       version: server.version,
       lastLatencyMs: server.lastLatencyMs,
+      ...(routes ? { routes } : {}),
+      ...(server.routeMode ? { routeMode: server.routeMode } : {}),
+      ...(server.pinnedRouteId ? { pinnedRouteId: server.pinnedRouteId } : {}),
     },
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,

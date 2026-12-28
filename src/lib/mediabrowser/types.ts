@@ -8,12 +8,39 @@ export function resolveServerKind(
   return target.kind === "jellyfin" ? "jellyfin" : "emby";
 }
 
+export interface ServerRoute {
+  id: string;
+  name: string;
+  url: string;
+  isLocal?: boolean;
+  priority?: number;
+}
+
+export type RouteMode = "auto" | "pinned";
+
+export interface RouteRuntimeMetrics {
+  verified: boolean;
+  verifiedServerId?: string;
+  apiLatencyMs?: number;
+  ttfbMs?: number;
+  throughputMbps?: number;
+  successCount: number;
+  failureCount: number;
+  consecutiveFailures: number;
+  cooldownUntil?: number;
+  lastCheckedAt?: number;
+  lastError?: string | null;
+}
+
 export interface MediaServerConfig {
   id: string;
   externalId?: string;
   kind?: MediaServerKind;
   name: string;
   url: string;
+  routes?: ServerRoute[];
+  routeMode?: RouteMode;
+  pinnedRouteId?: string;
   userId: string;
   credentialId?: string;
   username: string;
