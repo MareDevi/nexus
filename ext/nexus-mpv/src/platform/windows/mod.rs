@@ -297,7 +297,7 @@ fn session(
     observe_playback(handle);
     let pending = Arc::new(Mutex::new(None));
     let sessions = Arc::new(Mutex::new(HashMap::new()));
-    let client = Arc::new(HandlePtr(handle));
+    let client = Arc::new(HandlePtr::new(handle));
     let mut output = hdr::Output::new(handle);
     let target = Mutex::new(hdr::Target::default());
     // Client must outlive both the event reader and the render context.
@@ -307,17 +307,17 @@ fn session(
         let renderer = client.clone();
         let running = alive.clone();
         let target = &target;
-        let render = scope.spawn(move || {
+        scope.spawn(move || {
             if let Err(err) = render_loop(renderer, device, swap, changes, ready, target) {
                 report(ctx, "renderContextFailed", err);
             }
             running.store(false, Ordering::Release);
         });
-        if started.recv().is_err() {
+        let Ok(render_wake) = started.recv() else {
             return;
-        }
+        };
         let events = (
-            client,
+            client.clone(),
             alive.clone(),
             ctx.clone(),
             pending.clone(),
@@ -332,7 +332,7 @@ fn session(
         while alive.load(Ordering::Acquire) {
             if Instant::now() >= refresh {
                 if output.refresh(handle, target, ctx) {
-                    render.thread().unpark();
+                    let _ = render_wake.try_send(());
                 }
                 refresh = Instant::now() + Duration::from_millis(500);
             }
@@ -350,7 +350,7 @@ fn session(
                     if sizes.send((w, h)).is_err() {
                         break;
                     }
-                    render.thread().unpark();
+                    let _ = render_wake.try_send(());
                 }
                 Message::Load(req) => {
                     output.begin_load(handle, req.diagnostic_id);
@@ -362,17 +362,7 @@ fn session(
                     let _ = unsafe { set_property_str(handle, name, &value) };
                 }
                 Message::Command(name, args) if name == "setShaders" && !external => {
-                    let shaders = parse_shader_list(args.get("shaders"));
-                    let result = resolve_builtin_shaders_dir()
-                        .ok_or_else(|| "builtin shaders directory unavailable".to_string())
-                        .and_then(|dir| unsafe { apply_builtin_shaders(handle, &dir, &shaders) });
-                    ctx.emit(
-                        "debug",
-                        match result {
-                            Ok(list) => json!({"kind":"setShaders","ok":true,"glslShaders":list}),
-                            Err(err) => json!({"kind":"setShaders","ok":false,"error":err}),
-                        },
-                    );
+                    client.queue_shaders(parse_shader_list(args.get("shaders")));
                 }
                 Message::Command(name, args) => playback_command(handle, &name, &args),
             }
@@ -380,7 +370,7 @@ fn session(
         alive.store(false, Ordering::Release);
         unsafe { mpv_wakeup(handle) };
         drop(sizes);
-        render.thread().unpark();
+        let _ = render_wake.try_send(());
     });
     Ok(())
 }
@@ -409,7 +399,7 @@ fn check(rc: i32) -> Result<()> {
 
 struct Renderer {
     raw: *mut mpv_render_context,
-    wake: Box<thread::Thread>,
+    wake: Box<mpsc::SyncSender<()>>,
 }
 impl Drop for Renderer {
     fn drop(&mut self) {
@@ -421,8 +411,9 @@ impl Drop for Renderer {
 }
 
 unsafe extern "C" fn wake(ctx: *mut c_void) {
-    // Renderer unregisters this callback before releasing its boxed thread.
-    unsafe { (&*ctx.cast::<thread::Thread>()).unpark() };
+    // The receiver drains all pending changes. A full slot already guarantees a wake.
+    let sender = unsafe { &*ctx.cast::<mpsc::SyncSender<()>>() };
+    let _ = sender.try_send(());
 }
 
 fn render_loop(
@@ -430,7 +421,7 @@ fn render_loop(
     device: ID3D11Device,
     swap: IDXGISwapChain1,
     changes: mpsc::Receiver<(u32, u32)>,
-    ready: mpsc::Sender<()>,
+    ready: mpsc::Sender<mpsc::SyncSender<()>>,
     target: &Mutex<hdr::Target>,
 ) -> Result<()> {
     // Only this thread touches the immediate context. All blocking libmpv
@@ -453,16 +444,19 @@ fn render_loop(
             client.0,
             params.as_mut_ptr(),
         ))?;
+        // Keep notifications separate from the thread-wide park token, which
+        // other blocking calls during render/Present can consume.
+        let (notify, updates) = mpsc::sync_channel(1);
         let mut renderer = Renderer {
             raw,
-            wake: Box::new(thread::current()),
+            wake: Box::new(notify.clone()),
         };
         mpv_render_context_set_update_callback(
             raw,
             Some(wake),
             ptr::from_mut(&mut *renderer.wake).cast(),
         );
-        ready.send(())?;
+        ready.send(notify)?;
         let mut size = (0, 0);
         let mut applied = None;
         loop {
@@ -523,7 +517,7 @@ fn render_loop(
                     }
                 }
             }
-            thread::park();
+            updates.recv()?;
         }
     }
 }

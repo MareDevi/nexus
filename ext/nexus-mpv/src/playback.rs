@@ -32,9 +32,32 @@ pub(crate) struct ExternalSubtitle {
     pub select: bool,
 }
 
-pub(crate) struct HandlePtr(pub *mut mpv_handle);
+pub(crate) struct HandlePtr(pub *mut mpv_handle, Mutex<Option<Vec<String>>>);
 unsafe impl Send for HandlePtr {}
 unsafe impl Sync for HandlePtr {}
+
+impl HandlePtr {
+    pub(crate) fn new(handle: *mut mpv_handle) -> Self {
+        Self(handle, Mutex::new(None))
+    }
+
+    // GTK must keep dispatching frame callbacks while mpv changes VO options.
+    // Likewise the Windows control thread must be able to forward resizes.
+    pub(crate) fn queue_shaders(&self, shaders: Vec<String>) {
+        *self.1.lock().unwrap() = Some(shaders);
+        unsafe { mpv_wakeup(self.0) };
+    }
+
+    pub(crate) fn apply_pending_shaders(&self) -> Option<Result<String, String>> {
+        // Take only the latest preset and release the lock before I/O or mpv.
+        let shaders = self.1.lock().unwrap().take()?;
+        Some(
+            resolve_builtin_shaders_dir()
+                .ok_or_else(|| "builtin shaders directory unavailable".to_string())
+                .and_then(|dir| unsafe { apply_builtin_shaders(self.0, &dir, &shaders) }),
+        )
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct PostLoadSelection {
@@ -440,6 +463,15 @@ pub(crate) fn run_mpv_event_loop(
     let mut playing = false;
     let mut buffering_since = None;
     while alive.load(Ordering::Relaxed) {
+        if let Some(result) = handle.apply_pending_shaders() {
+            ctx.emit(
+                "debug",
+                match result {
+                    Ok(list) => json!({"kind":"setShaders","ok":true,"glslShaders":list}),
+                    Err(err) => json!({"kind":"setShaders","ok":false,"error":err}),
+                },
+            );
+        }
         let ev_ptr = unsafe { mpv::mpv_wait_event(handle.0, 0.2) };
         if ev_ptr.is_null() {
             continue;

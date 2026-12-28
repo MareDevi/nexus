@@ -195,37 +195,9 @@ impl NativeComponent for MpvGlSurface {
                     return;
                 }
                 if let Some(live) = guard.live.as_ref() {
-                    match mpv::resolve_builtin_shaders_dir() {
-                        Some(dir) => {
-                            let res = unsafe {
-                                mpv::apply_builtin_shaders(live.handle.0, &dir, &shaders)
-                            };
-                            match res {
-                                Ok(glsl) => {
-                                    guard.initial_shaders = shaders;
-                                    guard.ctx.emit(
-                                        "debug",
-                                        json!({ "kind": "setShaders", "ok": true, "glslShaders": glsl }),
-                                    );
-                                }
-                                Err(err) => {
-                                    guard.ctx.emit(
-                                        "debug",
-                                        json!({ "kind": "setShaders", "ok": false, "error": err }),
-                                    );
-                                }
-                            }
-                        }
-                        None => {
-                            guard.ctx.emit(
-                                "debug",
-                                json!({ "kind": "setShaders", "ok": false, "error": "builtin shaders directory unavailable" }),
-                            );
-                        }
-                    }
-                } else {
-                    guard.initial_shaders = shaders;
+                    live.handle.queue_shaders(shaders.clone());
                 }
+                guard.initial_shaders = shaders;
             }
             _ => with_live_handle(&self.inner, |h| crate::playback::playback_command(h, name, args)),
         }
@@ -359,7 +331,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
 
     crate::playback::observe_playback(handle);
 
-    let handle_arc = Arc::new(HandlePtr(handle));
+    let handle_arc = Arc::new(HandlePtr::new(handle));
     let pending_after_load = Arc::new(Mutex::new(None));
 
     let event_handle = Arc::clone(&handle_arc);

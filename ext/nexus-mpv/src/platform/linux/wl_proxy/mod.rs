@@ -602,8 +602,19 @@ mod tests {
             mpv::run_command(handle, &["loadfile", "av://lavfi:testsrc2=size=640x400"])
                 .expect("load synthetic SDR video");
         }
+        let player = std::sync::Arc::new(crate::playback::HandlePtr::new(handle));
         let sizes = [(960, 540), (1280, 720), (700, 800), (960, 540)];
         for (index, (width, height)) in sizes.into_iter().enumerate() {
+            // Keep servicing frame callbacks while the event worker switches presets.
+            let preset = match index {
+                1 => vec!["ArtCNN_C4F32.glsl".to_owned()],
+                2 => vec!["ArtCNN_C4F16.glsl".to_owned()],
+                _ => vec![],
+            };
+            player.queue_shaders(preset.clone());
+            let worker = player.clone();
+            let switch =
+                std::thread::spawn(move || worker.apply_pending_shaders().unwrap().unwrap());
             if index != 0 {
                 proxy.viewport_tx.send((width, height, 1.0)).unwrap();
             }
@@ -618,11 +629,16 @@ mod tests {
                 }
                 if let SurfaceContentUpdate::Frame(frame) = update.content {
                     assert!(!frame.rec2100_pq, "SDR was promoted to PQ");
-                    if (frame.width as i32, frame.height as i32) == (width, height) {
+                    if switch.is_finished()
+                        && (frame.width as i32, frame.height as i32) == (width, height)
+                    {
                         break;
                     }
                 }
             }
+            let applied = switch.join().unwrap();
+            assert_eq!(applied.is_empty(), preset.is_empty());
+            assert!(preset.iter().all(|name| applied.contains(name)));
             let osd = unsafe { mpv::get_property_str(handle, "osd-dimensions") }.unwrap();
             let dims: serde_json::Value = serde_json::from_str(&osd).unwrap();
             let margin = |key: &str| dims[key].as_i64().unwrap() as i32;

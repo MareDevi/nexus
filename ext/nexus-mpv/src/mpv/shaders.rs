@@ -351,8 +351,17 @@ mod tests {
             assert!(applied.contains("CfL_Prediction.glsl"), "got: {applied}");
             assert!(applied.contains("SSimDownscaler.glsl"), "got: {applied}");
 
-            let cleared =
-                apply_builtin_shaders(handle, &dir, &[]).expect("clearing shaders should succeed");
+            let player = crate::playback::HandlePtr::new(handle);
+            player.queue_shaders(vec!["SSimDownscaler.glsl".into()]);
+            player.queue_shaders(vec!["CfL_Prediction.glsl".into()]);
+            let latest = player.apply_pending_shaders().unwrap().unwrap();
+            assert!(latest.contains("CfL_Prediction.glsl"));
+            assert!(!latest.contains("SSimDownscaler.glsl"));
+            assert!(player.apply_pending_shaders().is_none());
+
+            player.queue_shaders(vec!["SSimDownscaler.glsl".into()]);
+            player.queue_shaders(vec![]);
+            let cleared = player.apply_pending_shaders().unwrap().unwrap();
             assert!(
                 cleared.is_empty(),
                 "expected empty glsl-shaders after clr, got: {cleared}"
