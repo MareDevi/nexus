@@ -38,7 +38,7 @@ mise install
 mise run dev
 ```
 
-The `dev`, `check:types` and `build` tasks download and verify the [official libmpv 0.42.0 x64 LGPL build](https://github.com/mpv-player/mpv/releases/tag/v0.42.0) on first use and cache it under `.nsh/libmpv-0.42.0`. The player uses D3D11 and DirectComposition to composite SDR video with the playback controls. Check playback statistics for the active decoder. Windows HDR output and installers are still pending.
+The `dev`, `check:types` and `build` tasks download and verify the [official libmpv 0.42.0 x64 LGPL build](https://github.com/mpv-player/mpv/releases/tag/v0.42.0) on first use and cache it under `.nsh/libmpv-0.42.0`. The player uses D3D11 and DirectComposition to composite SDR and HDR10 video (plus Dolby Vision mapping via `libplacebo`) with the playback controls. Check playback statistics for the active decoder and HDR output status. Windows installers are still pending.
 
 New credentials go to Windows Credential Manager. Saving fails if Windows rejects the write or a single credential exceeds 2560 bytes.
 

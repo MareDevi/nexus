@@ -38,7 +38,7 @@ mise install
 mise run dev
 ```
 
-首次运行 `dev`、`check:types` 或 `build` 任务时，mise 会下载并校验 [libmpv 0.42.0 官方 x64 LGPL 包](https://github.com/mpv-player/mpv/releases/tag/v0.42.0)，缓存到 `.nsh/libmpv-0.42.0`。播放器使用 D3D11 和 DirectComposition 合成 SDR 画面与控制栏。可在播放统计中查看实际硬解方式。Windows HDR 和安装包尚未提供。
+首次运行 `dev`、`check:types` 或 `build` 任务时，mise 会下载并校验 [libmpv 0.42.0 官方 x64 LGPL 包](https://github.com/mpv-player/mpv/releases/tag/v0.42.0)，缓存到 `.nsh/libmpv-0.42.0`。播放器使用 D3D11 和 DirectComposition 合成 SDR 与 HDR10 画面（并通过 `libplacebo` 映射杜比视界）及控制栏，可在播放统计中查看实际硬解与 HDR 输出状态。Windows 安装包尚未提供。
 
 新凭据存入 Windows 凭据管理器。系统拒绝写入或单条凭据超过 2560 字节时，保存会失败。
 
