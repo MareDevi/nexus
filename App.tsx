@@ -2,6 +2,8 @@ import { registerSourceTeardown } from "./src/lib/emby/store";
 import { featuredItem } from "./src/features/media/catalog";
 import { Diagnostics } from "nexus-native";
 import { record } from "./src/lib/diagnostics";
+import { installGlobalErrorCapture } from "./src/lib/logger";
+import { installGlobalFetchLogging } from "./src/lib/http";
 import { batch, effect, keymap, mount, signal, View } from "nsh";
 import { Application, Window } from "nsh/desktop";
 import { Toaster } from "nsh-shadcn";
@@ -33,6 +35,8 @@ import type { EmbyServerConfig, MediaServerKind } from "./src/lib/emby/types";
 import type { PlaybackSelection } from "./src/lib/emby/playback";
 import { activeServer, bootstrapAppState } from "./src/lib/config";
 
+installGlobalErrorCapture();
+installGlobalFetchLogging();
 record("app.start", 0);
 Application.on("quit", async () => {
   await Diagnostics.query('{"quit":true}').catch(() => undefined);

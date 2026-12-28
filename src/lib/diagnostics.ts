@@ -1,6 +1,6 @@
 import { Diagnostics } from "nexus-native";
+import { extractErrorInfo } from "./logger";
 
-// No free text or network objects cross this boundary. Rust checks the schema again.
 export type EventCode =
   | "app.start"
   | "auth.connect" | "auth.ready" | "auth.failed"
@@ -26,6 +26,11 @@ export interface Measurements {
   position?: number;
   confirmed?: number;
   sinceAckMs?: number;
+  message?: string;
+  error?: string;
+  location?: string;
+  stack?: string;
+  context?: Record<string, unknown>;
 }
 
 let session = 0;
@@ -50,7 +55,14 @@ export async function traceConnection<T>(connect: () => Promise<T>): Promise<T> 
     record(result ? "auth.ready" : "auth.failed", sid, { ms: Date.now() - start });
     return result;
   } catch (err) {
-    record("auth.failed", sid, { ms: Date.now() - start });
+    const info = extractErrorInfo(err);
+    record("auth.failed", sid, {
+      ms: Date.now() - start,
+      message: "服务器连接认证失败",
+      error: info.error,
+      location: info.location,
+      stack: info.stack,
+    });
     throw err;
   }
 }

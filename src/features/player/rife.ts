@@ -1,5 +1,6 @@
 import { signal } from "nsh";
 import { MpvInfo } from "nexus-mpv";
+import { logger } from "../../lib/logger";
 
 export type RifeMode = "2x" | "60fps";
 
@@ -66,7 +67,11 @@ export function refreshRifeCapabilities(): RifeCapabilities {
     const caps = parseRifeCapabilities(MpvInfo.probeRifeCapabilities());
     rifeCapabilities.set(caps);
     return caps;
-  } catch {
+  } catch (err) {
+    logger.warn("rife", "探测 RIFE 补帧环境能力失败", {
+      code: "rife.probe_failed",
+      err,
+    });
     const fallback: RifeCapabilities = {
       mpvVapourSynthSupported: false,
       vsrifeAvailable: false,
@@ -94,12 +99,25 @@ export async function prewarmRifeEngine(): Promise<RifePrewarmResult> {
     const raw = await MpvInfo.prewarmRifeEngine(JSON.stringify(rifePrefs()));
     const parsed = JSON.parse(raw) as Partial<RifePrewarmResult>;
     refreshRifeCapabilities();
-    return {
+    const result = {
       ok: Boolean(parsed.ok),
       cachedEngines: typeof parsed.cachedEngines === "number" ? parsed.cachedEngines : 0,
       detail: typeof parsed.detail === "string" ? parsed.detail : "",
     };
+    if (!result.ok) {
+      logger.error("rife", "RIFE TensorRT 引擎预热失败", {
+        code: "rife.prewarm_failed",
+        error: result.detail || "prewarm returned ok=false",
+        context: { model: rifePrefs().model, mode: rifePrefs().mode },
+      });
+    }
+    return result;
   } catch (err) {
+    logger.error("rife", "RIFE 引擎预热异常", {
+      code: "rife.prewarm_error",
+      err,
+      context: { model: rifePrefs().model, mode: rifePrefs().mode },
+    });
     return {
       ok: false,
       cachedEngines: rifeCapabilities()?.trtCachedEngines ?? 0,

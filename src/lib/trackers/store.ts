@@ -3,6 +3,7 @@ import { t } from "nsh/i18n";
 import { OAuthCallback, SecretStore, StateStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
 import type { FetchLike } from "../http";
+import { logger } from "../logger";
 import type { SourceAccount, WorkMetadata } from "../../sources/catalog";
 import {
   getTrackerAdapter,
@@ -591,6 +592,11 @@ export async function authorizeTrackerWithBrowser(
 
     const parsed = JSON.parse(rawResult) as { ok?: boolean; code?: string; error?: string; detail?: string };
     if (!parsed.ok || !parsed.code) {
+      logger.warn("trackers", `${adapter.displayName} OAuth 授权未完成`, {
+        code: "trackers.oauth_failed",
+        error: parsed.detail || parsed.error || "oauth failed",
+        context: { tracker: id, reason: parsed.error },
+      });
       toast(trackerOAuthError(parsed, adapter.displayName));
       return false;
     }
@@ -607,6 +613,11 @@ export async function authorizeTrackerWithBrowser(
     toast(t("tracker.authSuccess", { name: adapter.displayName }));
     return true;
   } catch (err) {
+    logger.error("trackers", `${adapter.displayName} 授权失败`, {
+      code: "trackers.auth_error",
+      err,
+      context: { tracker: id },
+    });
     if (gen === authGeneration) {
       toast(err instanceof Error ? err.message : t("tracker.authFailed", { name: adapter.displayName }));
     }
@@ -826,6 +837,11 @@ export async function syncPlaybackProgressToTrackers(
           if (latestIntent.get(target) === intent && current()) succeeded.push(id);
         } catch (err) {
           if (latestIntent.get(target) !== intent || !current()) return;
+          logger.warn("trackers", `${getTrackerAdapter(id).displayName} 同步进度失败，已加入重试队列`, {
+            code: "trackers.sync_failed",
+            err,
+            context: { tracker: id, remoteId, title: item.SeriesName ?? item.Name },
+          });
           enqueueRetryJob({
             trackerId: id, embyItemId: key, remoteId,
             title: item.SeriesName ?? item.Name,
@@ -879,6 +895,11 @@ export async function flushTrackerRetryQueue(
         succeeded++;
       } catch (err) {
         if (!trackerRetryQueue().includes(job)) return;
+        logger.warn("trackers", `${getTrackerAdapter(id).displayName} 重试同步失败`, {
+          code: "trackers.retry_failed",
+          err,
+          context: { tracker: id, remoteId: job.remoteId, attempts: job.attempts + 1 },
+        });
         trackerRetryQueue.set(trackerRetryQueue().map(j => j.id !== job.id ? j : {
           ...job, attempts: job.attempts + 1,
           lastError: err instanceof Error ? err.message : t("tracker.retryFailed"),

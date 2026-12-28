@@ -1,4 +1,5 @@
 import { nextSession, record } from "../../lib/diagnostics";
+import { extractErrorInfo } from "../../lib/logger";
 import { t } from "nsh/i18n";
 import { signal } from "nsh";
 import {
@@ -637,7 +638,14 @@ export async function startPlaybackSession(
     pokePlayerOsd();
     return plan;
   } catch (err) {
-    record("playback.failed", sid);
+    const info = extractErrorInfo(err);
+    record("playback.failed", sid, {
+      message: "准备播放会话失败",
+      error: info.error,
+      location: info.location,
+      stack: info.stack,
+      context: { itemId: item.Id, name: item.Name },
+    });
     playerError.set(err instanceof Error ? err.message : t("player.prepareFailed"));
     return null;
   } finally {
