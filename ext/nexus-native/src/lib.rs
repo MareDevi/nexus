@@ -12,6 +12,7 @@ mod media_session;
 mod oauth;
 mod secret;
 mod storage;
+mod stream_transport;
 
 use nsh_core::prelude::*;
 
@@ -25,6 +26,7 @@ pub use inhibit::PowerInhibit;
 pub use media_session::SystemMedia;
 pub use oauth::OAuthCallback;
 pub use secret::SecretStore;
+pub use stream_transport::StreamTransport;
 
 #[native_module("nexus-native")]
 fn native(registry: &mut Registry) {
@@ -38,5 +40,6 @@ fn native(registry: &mut Registry) {
         .module::<LanDiscovery>()
         .module::<OAuthCallback>()
         .module::<SystemMedia>()
-        .module::<PowerInhibit>();
+        .module::<PowerInhibit>()
+        .module::<StreamTransport>();
 }
