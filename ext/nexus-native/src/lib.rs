@@ -7,6 +7,8 @@ mod db;
 mod device;
 mod diagnostics;
 mod discovery;
+mod inhibit;
+mod media_session;
 mod oauth;
 mod secret;
 mod storage;
@@ -19,6 +21,8 @@ pub use db::StateStore;
 pub use device::DeviceInfo;
 pub use diagnostics::Diagnostics;
 pub use discovery::LanDiscovery;
+pub use inhibit::PowerInhibit;
+pub use media_session::SystemMedia;
 pub use oauth::OAuthCallback;
 pub use secret::SecretStore;
 
@@ -32,5 +36,7 @@ fn native(registry: &mut Registry) {
         .module::<CacheStore>()
         .module::<SecretStore>()
         .module::<LanDiscovery>()
-        .module::<OAuthCallback>();
+        .module::<OAuthCallback>()
+        .module::<SystemMedia>()
+        .module::<PowerInhibit>();
 }
