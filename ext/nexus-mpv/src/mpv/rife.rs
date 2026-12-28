@@ -509,7 +509,7 @@ fn vsmlrt_backend_expr(backend: ResolvedBackend, cache_dir: &Path) -> String {
     let escaped_cache = escape_py_path(cache_dir);
     match backend {
         ResolvedBackend::Vstrt => format!(
-            "Backend.TRT(fp16=False, tf32=True, num_streams=2, engine_folder=\"{escaped_cache}\")"
+            "Backend.TRT(fp16=True, output_format=1, num_streams=2, force_fp16=True, engine_folder=\"{escaped_cache}\")"
         ),
         ResolvedBackend::Vsncnn => "Backend.NCNN_VK(fp16=True, num_streams=2)".to_owned(),
         ResolvedBackend::Vsov => format!(
@@ -519,13 +519,8 @@ fn vsmlrt_backend_expr(backend: ResolvedBackend, cache_dir: &Path) -> String {
     }
 }
 
-fn vsmlrt_input_format(backend: ResolvedBackend) -> &'static str {
-    match backend {
-        // TensorRT 11 is strongly typed; RGBS (FP32 IO) + TF32 runs directly on standard ONNX
-        // without requiring onnxconverter_common/modelopt on the user's machine.
-        ResolvedBackend::Vstrt => "vs.RGBS",
-        ResolvedBackend::Vsncnn | ResolvedBackend::Vsov | ResolvedBackend::VsortDml => "vs.RGBH",
-    }
+fn vsmlrt_input_format(_backend: ResolvedBackend) -> &'static str {
+    "vs.RGBH"
 }
 
 pub fn generate_vsmlrt_script(
@@ -1228,7 +1223,7 @@ mod tests {
         };
 
         let cases = [
-            (ResolvedBackend::Vstrt, "Backend.TRT(fp16=False, tf32=True"),
+            (ResolvedBackend::Vstrt, "Backend.TRT(fp16=True, output_format=1"),
             (ResolvedBackend::Vsncnn, "Backend.NCNN_VK(fp16=True"),
             (ResolvedBackend::Vsov, "Backend.OV_GPU(fp16=True"),
             (ResolvedBackend::VsortDml, "Backend.ORT_DML(fp16=True"),
