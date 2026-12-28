@@ -165,14 +165,26 @@ export async function connectAndSaveServer(
       kind,
     );
 
+    let savedServer = false;
     try {
       if (!saveCredential(credentialId, { type: "token", token: auth.AccessToken })) {
         throw new Error(t("emby.saveCredentialFailed"));
       }
-      if (!saveMediaServer(server) || !commitSelection(server, views)) {
+      if (!saveMediaServer(server)) {
+        throw new Error(t("emby.saveConnectionFailed"));
+      }
+      savedServer = true;
+      if (!commitSelection(server, views)) {
         throw new Error(t("emby.saveConnectionFailed"));
       }
     } catch (error) {
+      if (savedServer) {
+        if (previous) {
+          saveMediaServer(previous);
+        } else {
+          removeSourceRecord(server.id);
+        }
+      }
       clearCredential(server);
       throw error;
     }
@@ -246,6 +258,7 @@ export async function updateSavedServer(
       serverKind,
     );
     const shouldActivate = wasActive || !activeServerRef();
+    let savedServer = false;
     try {
       if (!saveCredential(credentialId, { type: "token", token: auth.AccessToken })) {
         throw new Error(t("emby.saveCredentialFailed"));
@@ -253,10 +266,14 @@ export async function updateSavedServer(
       if (!saveMediaServer(updated)) {
         throw new Error(t("emby.saveConnectionFailed"));
       }
+      savedServer = true;
       if (shouldActivate && !commitSelection(updated, views)) {
         throw new Error(t("emby.saveConnectionFailed"));
       }
     } catch (error) {
+      if (savedServer) {
+        saveMediaServer(existing);
+      }
       clearCredential(updated);
       throw error;
     }

@@ -42,7 +42,6 @@ export function hwdecOptionsForPlatform(platform: string = DeviceInfo.platform()
       { value: "auto-safe", labelKey: "player.hwdecAuto" },
       { value: "d3d11va", labelKey: "player.hwdecD3d11va" },
       { value: "nvdec", labelKey: "player.hwdecNvdec" },
-      { value: "vulkan", labelKey: "player.hwdecVulkan" },
       { value: "no", labelKey: "player.hwdecNo" },
     ];
   }

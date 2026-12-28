@@ -59,7 +59,7 @@ export const savedServers = signal<EmbyServerConfig[]>([]);
 export const activeServerRef = signal<ActiveServerRef | null>(null);
 export const activeServerId = signal<string | null>(null);
 export const hiddenHomeLibraries = signal<Record<string, string[]>>({});
-export const deviceIdSignal = signal<string>(DeviceInfo.generateDeviceId());
+export const deviceIdSignal = signal<string>("");
 export const deviceNameSignal = signal<string>(DeviceInfo.deviceName());
 export const hostPlatformSignal = signal<string>(DeviceInfo.platform());
 
@@ -236,13 +236,15 @@ export function reloadSourcesFromStore(): SourceRecord[] {
 }
 
 export function persistAppConfig(): boolean {
+  const deviceId = deviceIdSignal() || DeviceInfo.generateDeviceId();
+  if (!deviceIdSignal()) deviceIdSignal.set(deviceId);
   const ok =
     writeJsonSetting("global", SETTINGS_NS.locale, language()) &&
     writeJsonSetting("global", SETTINGS_NS.theme, snapshotThemePreferences()) &&
     writeJsonSetting("global", SETTINGS_NS.playbackCommon, snapshotCommonPlaybackPreferences()) &&
     writeJsonSetting("device", SETTINGS_NS.playbackLocal, snapshotLocalPlaybackPreferences()) &&
     writeJsonSetting("global", SETTINGS_NS.trackersConfig, snapshotTrackerSettings()) &&
-    writeJsonSetting("device", SETTINGS_NS.deviceIdentity, { deviceId: deviceIdSignal() });
+    writeJsonSetting("device", SETTINGS_NS.deviceIdentity, { deviceId });
   if (!ok) {
     toast(t("config.saveFailed"));
   }

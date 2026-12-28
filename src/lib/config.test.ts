@@ -221,6 +221,7 @@ test("hwdec options and sanitization adapt cleanly across platforms", () => {
   expect(sanitizeHwdecForPlatform("vaapi", "macos")).toBe("auto-safe");
   expect(sanitizeHwdecForPlatform("videotoolbox", "linux")).toBe("auto-safe");
   expect(sanitizeHwdecForPlatform("d3d11va", "windows")).toBe("d3d11va");
+  expect(sanitizeHwdecForPlatform("vulkan", "windows")).toBe("auto-safe");
 });
 
 test("sources.jellyfin builds image URLs without /emby prefix", () => {
