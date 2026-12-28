@@ -161,7 +161,9 @@ impl NativeComponent for WindowsSurface {
     }
     fn placed(&mut self, at: Option<Placement>) {
         let size = at.as_ref().map_or((0, 0), |p| p.size);
-        if let (Some(v), Some(p)) = (&self.visual, at) {
+        if let Some(p) = at
+            && self.visual.is_some()
+        {
             // GetActiveWindow is local to NSH's UI thread. Keep the last
             // host when the user switches focus to a different application.
             let hwnd = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() };
@@ -170,7 +172,9 @@ impl NativeComponent for WindowsSurface {
                 self.window = window;
                 self.send(Message::Window(window));
             }
-            if let Err(err) = unsafe { v.SetTransform2(&p.matrix) } {
+            if let Some(v) = &self.visual
+                && let Err(err) = unsafe { v.SetTransform2(&p.matrix) }
+            {
                 report(&self.ctx, "renderContextFailed", err);
             }
         }
