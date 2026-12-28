@@ -366,7 +366,7 @@ fn service() -> &'static Service {
 }
 
 pub fn record_json(input: &str) -> bool {
-    if input.len() > 16384 {
+    if input.len() > 65536 {
         return false;
     }
     let Ok(event) = serde_json::from_str::<Event>(input) else {

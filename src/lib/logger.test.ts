@@ -92,6 +92,21 @@ describe("logger", () => {
       const netParsed = JSON.parse(captured[1]);
       expect(netParsed.code).toBe("http.network_error");
       expect(netParsed.error).toBe("ECONNREFUSED");
+
+      // URL object input works without throwing TypeError, and AbortError is not logged as error
+      const abortFetch = createLoggedFetch(async () => {
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        throw err;
+      }) as unknown as (i: URL) => Promise<Response>;
+      let aborted = false;
+      try {
+        await abortFetch(new URL("https://nas.local/Items?api_key=secret"));
+      } catch {
+        aborted = true;
+      }
+      expect(aborted).toBe(true);
+      expect(captured.length).toBe(2);
     } finally {
       setLogSinkForTest(null);
     }

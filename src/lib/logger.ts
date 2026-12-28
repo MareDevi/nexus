@@ -119,13 +119,13 @@ export function emitLog(
   const payload: Record<string, unknown> = {
     module,
     level,
-    message,
+    message: message.length > 1024 ? `${message.slice(0, 1021)}…` : message,
     sid: opts.sid ?? 0,
   };
   if (opts.code) payload.code = opts.code;
-  if (error) payload.error = error;
-  if (location) payload.location = location;
-  if (stack) payload.stack = stack;
+  if (error) payload.error = error.length > 2048 ? `${error.slice(0, 2045)}…` : error;
+  if (location) payload.location = location.length > 256 ? `${location.slice(0, 253)}…` : location;
+  if (stack) payload.stack = stack.length > 4096 ? `${stack.slice(0, 4093)}…` : stack;
   if (opts.context && Object.keys(opts.context).length > 0) payload.context = opts.context;
   if (typeof opts.http === "number" && opts.http >= 100 && opts.http <= 599) payload.http = opts.http;
   if (typeof opts.ms === "number" && Number.isFinite(opts.ms)) payload.ms = Math.max(0, Math.round(opts.ms));
