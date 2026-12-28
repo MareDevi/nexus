@@ -11,11 +11,16 @@ import { notifyPageScroll } from "../../theme/layout";
 import type { MediaCard } from "../../sources/catalog";
 import {
   cancelGlobalSearch,
+  openMergedSourceInDetail,
   runGlobalSearch,
   searchResults,
+  searchScope,
   searchState,
+  setDetailMergedSources,
+  setSearchScope,
   showSearchSkeleton,
 } from "../media/store";
+import { activeServer, savedServers } from "../../lib/emby/store";
 
 type KindFilter = "all" | MediaCard["kind"];
 
@@ -112,6 +117,25 @@ export function SearchScreen(props: SearchScreenProps) {
             ) : null}
           </View>
 
+          {savedServers().length > 1 ? (
+            <View class="flex-row items-center gap-2">
+              <Button
+                style={transition()}
+                label={t("library.searchScopeAll")}
+                variant={searchScope() === "all" ? "secondary" : "outline"}
+                size="sm"
+                onPress={() => setSearchScope("all")}
+              />
+              <Button
+                style={transition()}
+                label={t("library.searchScopeCurrent")}
+                variant={searchScope() === "current" ? "secondary" : "outline"}
+                size="sm"
+                onPress={() => setSearchScope("current")}
+              />
+            </View>
+          ) : null}
+
           {allItems().length > 0 ? (
             <View class="flex-row flex-wrap items-center gap-2">
               {filterTabs
@@ -190,11 +214,23 @@ export function SearchScreen(props: SearchScreenProps) {
             {(() => {
               const list = filteredItems();
               const duplicates = duplicateItemIds(list);
+              const handleOpenSearchCard = (item: MediaCard) => {
+                setDetailMergedSources(item.mergedSources ?? []);
+                const currentSrvId = activeServer()?.id;
+                const primarySource = item.mergedSources?.[0];
+                if (primarySource && currentSrvId && primarySource.sourceId !== currentSrvId) {
+                  void openMergedSourceInDetail(primarySource).then((ok) => {
+                    if (ok) props.onOpenDetail(primarySource.itemId);
+                  });
+                  return;
+                }
+                props.onOpenDetail(item.id);
+              };
               return list.map((item) => (
                 <PosterContextMenu
                   item={item}
                   section="search"
-                  onOpenDetail={props.onOpenDetail}
+                  onOpenDetail={() => handleOpenSearchCard(item)}
                   onPlayItem={props.onPlayItem}
                 >
                   <PosterTile
@@ -204,7 +240,7 @@ export function SearchScreen(props: SearchScreenProps) {
                     section="search"
                     pairPoster={!duplicates.has(item.id)}
                     restorePoster={props.restorePoster}
-                    onOpen={props.onOpenDetail}
+                    onOpen={() => handleOpenSearchCard(item)}
                   />
                 </PosterContextMenu>
               ));

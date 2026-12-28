@@ -54,6 +54,8 @@ import {
   detailActions,
   detailEpisodes,
   detailItem,
+  detailMergedSources,
+  openMergedSourceInDetail,
   showDetailSkeleton,
   toggleDetailFavorite,
   toggleDetailPlayed,
@@ -402,6 +404,34 @@ export function DetailScreen(props: DetailScreenProps) {
                         </View>
                       </View>
                     </View>
+
+                    {detailMergedSources().length > 1 ? (
+                      <View class="gap-2 max-w-4xl">
+                        <Text class="text-xs text-foreground/65">
+                          {t("detail.crossServerSources")}
+                        </Text>
+                        <View class="flex-row flex-wrap items-center gap-2">
+                          {detailMergedSources().map((src) => {
+                            const isCurrent =
+                              activeServer()?.id === src.sourceId &&
+                              detailItem()?.Id === src.itemId;
+                            return (
+                              <Button
+                                style={transition()}
+                                label={src.sourceName}
+                                size="sm"
+                                variant={isCurrent ? "default" : "outline"}
+                                onPress={() => {
+                                  if (!isCurrent) {
+                                    void openMergedSourceInDetail(src);
+                                  }
+                                }}
+                              />
+                            );
+                          })}
+                        </View>
+                      </View>
+                    ) : null}
 
                     {sources.length > 0 ? (
                       <View style={{ gap: 8, maxWidth: 960 }}>

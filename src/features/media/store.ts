@@ -1,14 +1,28 @@
 import { currentCatalog } from "../../app/catalog";
-import type { CatalogPage, MediaCard } from "../../sources/catalog";
+import type { CatalogPage, MediaCard, MergedWorkSource } from "../../sources/catalog";
+import { sources as sourceAdapters } from "../../sources";
 import { nextSession, record } from "../../lib/diagnostics";
 import { signal } from "nsh";
 import { t } from "nsh/i18n";
 import { CacheStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
 import { snapshotKey, invalidateSnapshots } from "../../lib/emby/snapshots";
-import { activeLibraryViews, activeServer } from "../../lib/emby/store";
+import {
+  activateSavedServer,
+  activeLibraryViews,
+  activeServer,
+  deviceIdSignal,
+  deviceNameSignal,
+  savedServers,
+  serverToken,
+} from "../../lib/emby/store";
 import type { EmbyMediaItem, LibrarySortKey } from "../../lib/emby/media";
-import type { EmbyLibraryView, EmbyServerConfig } from "../../lib/emby/types";
+import { resolveServerKind, type EmbyLibraryView, type EmbyServerConfig } from "../../lib/emby/types";
+import { resolveActiveRouteUrl } from "../../lib/mediabrowser/routes";
+import {
+  runAggregatedSearch,
+  type ServerSearchTarget,
+} from "../search/aggregate";
 import {
   loadDetailTrackerStatuses,
   syncPlaybackProgressToTrackers,
@@ -64,11 +78,13 @@ export const detailActions = signal({ favorite: false, played: false });
 export const detailItem = signal<EmbyMediaItem | null>(null);
 export const detailEpisodes = signal<EmbyMediaItem[]>([]);
 export const detailSimilar = signal<EmbyMediaItem[]>([]);
+export const detailMergedSources = signal<MergedWorkSource[]>([]);
 
 export const showHomeSkeleton = signal<boolean>(false);
 export const showLibrarySkeleton = signal<boolean>(false);
 export const showDetailSkeleton = signal<boolean>(false);
 export const showSearchSkeleton = signal<boolean>(false);
+export const searchScope = signal<"all" | "current">("all");
 export const searchResults = signal<{ query: string; items: MediaCard[] } | null>(null);
 
 // L1 in-memory SWR caches (stale thresholds: 30s home/detail/favorites, 60s library grids)
@@ -461,6 +477,34 @@ function clearSearch(): void {
   searchState.set("idle");
 }
 
+export function setSearchScope(scope: "all" | "current"): void {
+  if (searchScope() === scope) return;
+  searchScope.set(scope);
+  const q = searchResults()?.query?.trim();
+  if (q) runGlobalSearch(q);
+}
+
+export function setDetailMergedSources(list: MergedWorkSource[]): void {
+  detailMergedSources.set(list);
+}
+
+export async function openMergedSourceInDetail(source: MergedWorkSource): Promise<boolean> {
+  const preserved = detailMergedSources();
+  const active = activeServer();
+  if (!active || active.id !== source.sourceId || resolveServerKind(active) !== source.serverKind) {
+    try {
+      const ok = await activateSavedServer(source.sourceId, source.serverKind);
+      if (!ok) return false;
+    } catch (err) {
+      toast(err instanceof Error ? err.message : t("source.switchFailed"));
+      return false;
+    }
+  }
+  detailMergedSources.set(preserved);
+  await loadMediaDetail(source.itemId);
+  return true;
+}
+
 export function runGlobalSearch(query: string): void {
   const srv = activeServer();
   if (!query.trim() || !srv) {
@@ -472,7 +516,8 @@ export function runGlobalSearch(query: string): void {
   clearTimeout(searchSkeletonTimer);
   showSearchSkeleton.set(false);
   const request = searchRequest;
-  const current = () => request === searchRequest && activeServer() === srv;
+  const activeId = srv.id;
+  const current = () => request === searchRequest && activeServer()?.id === activeId;
   searchState.set("loading");
   searchSkeletonTimer = setTimeout(() => {
     if (current() && searchState() === "loading") {
@@ -486,16 +531,65 @@ export function runGlobalSearch(query: string): void {
     record("library.search_start", sid);
     let count: number | undefined;
     try {
-      const catalog = currentCatalog();
-      if (!catalog) {
-        searchState.set("failed");
-        return;
+      const trimmed = query.trim();
+      const allServers = savedServers().filter((s) => Boolean(serverToken(s)));
+      if (searchScope() === "all" && allServers.length > 1) {
+        const targets: ServerSearchTarget[] = allServers.map((s) => ({
+          sourceId: s.id,
+          sourceName: s.name,
+          serverKind: resolveServerKind(s),
+        }));
+        const res = await runAggregatedSearch(
+          targets,
+          trimmed,
+          async (target, q) => {
+            const targetSrv = allServers.find((s) => s.id === target.sourceId);
+            if (!targetSrv) return [];
+            const token = serverToken(targetSrv);
+            if (!token) return [];
+            const adapter = sourceAdapters[target.serverKind];
+            const catalog = adapter.openCatalog({
+              url: resolveActiveRouteUrl(targetSrv),
+              userId: targetSrv.userId,
+              token,
+              deviceId: deviceIdSignal(),
+              deviceName: deviceNameSignal(),
+            });
+            return catalog.search(q);
+          },
+          {
+            activeServerId: activeId,
+            onIncremental: (merged) => {
+              if (!current()) return;
+              if (merged.length > 0) {
+                searchResults.set({ query, items: merged });
+                searchState.set("ready");
+                clearTimeout(searchSkeletonTimer);
+                showSearchSkeleton.set(false);
+              }
+            },
+          },
+        );
+        if (!current()) return;
+        count = res.items.length;
+        if (res.succeededCount === 0 && res.failedCount > 0) {
+          searchState.set("failed");
+          return;
+        }
+        searchResults.set({ query, items: res.items });
+        searchState.set(res.items.length ? "ready" : "empty");
+      } else {
+        const catalog = currentCatalog();
+        if (!catalog) {
+          searchState.set("failed");
+          return;
+        }
+        const items = await catalog.search(trimmed);
+        if (!current()) return;
+        count = items.length;
+        searchResults.set({ query, items });
+        searchState.set(items.length ? "ready" : "empty");
       }
-      const items = await catalog.search(query.trim());
-      if (!current()) return;
-      count = items.length;
-      searchResults.set({ query, items });
-      searchState.set(items.length ? "ready" : "empty");
     } catch {
       if (current()) searchState.set("failed");
     } finally {
