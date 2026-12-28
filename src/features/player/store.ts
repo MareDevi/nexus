@@ -21,8 +21,19 @@ import {
   type ResolvedPlaybackPlan,
   type SkipSegment,
 } from "../../lib/emby/playback";
-import { activeServer, serverToken, deviceIdSignal, deviceNameSignal } from "../../lib/emby/store";
+import { activeServer, savedServers, serverToken, deviceIdSignal, deviceNameSignal } from "../../lib/emby/store";
 import { resolveServerKind } from "../../lib/emby/types";
+import {
+  getRouteMetrics,
+  normalizeServerRoutes,
+  probeRoute,
+  probeServerRoutes,
+  recordRoutePlaybackFailure,
+  resolveActiveRoute,
+  rewriteUrlBase,
+  selectBestRoute,
+  setActiveRouteForServer,
+} from "../../lib/mediabrowser/routes";
 import {
   syncPlaybackProgressToTrackers,
   trackerAutoSyncThreshold,
@@ -70,7 +81,8 @@ export const playerSelectedSubId = signal<string>("no");
 
 export const playerOsdVisible = signal<boolean>(true);
 export const playerPointerInOsd = signal<boolean>(false);
-export const playerActivePopover = signal<"tracks" | "speed" | "shaders" | null>(null);
+export const playerActivePopover = signal<"tracks" | "speed" | "shaders" | "routes" | null>(null);
+export const playerRouteSwitching = signal<boolean>(false);
 
 let activeReporter: PlaybackReporter | null = null;
 let osdHideTimer: ReturnType<typeof setTimeout> | null = null;
@@ -268,7 +280,7 @@ export function setPointerInOsd(inside: boolean, region = "default"): void {
   }
 }
 
-export function setActivePlayerPopover(popover: "tracks" | "speed" | "shaders" | null): void {
+export function setActivePlayerPopover(popover: "tracks" | "speed" | "shaders" | "routes" | null): void {
   playerActivePopover.set(popover);
   if (popover !== null) {
     playerOsdVisible.set(true);
@@ -357,6 +369,97 @@ export function applyMpvTracks(tracks: MpvTrackItem[]): void {
   }
   const selectedSub = tracks.find((t) => t.type === "sub" && t.selected);
   playerSelectedSubId.set(selectedSub ? String(selectedSub.id) : "no");
+}
+
+export function rewritePlanForRoute(
+  plan: ResolvedPlaybackPlan,
+  fromBaseUrl: string,
+  toBaseUrl: string,
+  resumeSeconds: number,
+): ResolvedPlaybackPlan {
+  return {
+    ...plan,
+    streamUrl: rewriteUrlBase(plan.streamUrl, fromBaseUrl, toBaseUrl),
+    startSeconds: Math.max(0, resumeSeconds),
+    externalSubtitles: plan.externalSubtitles.map((sub) => ({
+      ...sub,
+      url: rewriteUrlBase(sub.url, fromBaseUrl, toBaseUrl),
+    })),
+  };
+}
+
+/**
+ * Switches the active playback route while strictly preserving the logical
+ * viewing session (activeReporter & trackerSyncedForSession stay intact).
+ */
+export async function switchPlaybackRoute(
+  targetRouteId?: string,
+  options?: { reason?: "auto" | "manual"; failureDetail?: string },
+): Promise<{ ok: boolean; routeName?: string; error?: string }> {
+  const plan = playerPlan();
+  const active = activeServer();
+  if (!plan || !active || endingSession || playerRouteSwitching()) {
+    return { ok: false };
+  }
+  const baseServer = savedServers().find((s) => s.id === active.id) ?? active;
+  const routes = normalizeServerRoutes(baseServer);
+  if (routes.length < 2) {
+    return { ok: false };
+  }
+
+  const currentRoute = resolveActiveRoute(baseServer);
+  const isAuto = options?.reason !== "manual" && !targetRouteId;
+
+  playerRouteSwitching.set(true);
+  try {
+    if (isAuto) {
+      recordRoutePlaybackFailure(
+        baseServer.id,
+        currentRoute.id,
+        options?.failureDetail ?? "playbackFailure",
+      );
+    }
+
+    let nextRoute = targetRouteId
+      ? routes.find((r) => r.id === targetRouteId) ?? null
+      : null;
+
+    if (nextRoute) {
+      const existingMetrics = getRouteMetrics(baseServer.id, nextRoute.id);
+      if (!existingMetrics?.verified) {
+        const probed = await probeRoute(baseServer, nextRoute);
+        if (!probed.ok) {
+          return {
+            ok: false,
+            error: probed.identityMismatch ? "identityMismatch" : (probed.metrics.lastError ?? "unreachable"),
+          };
+        }
+      }
+    } else {
+      await probeServerRoutes(baseServer, { forceSwitch: false });
+      nextRoute = selectBestRoute(baseServer, {
+        excludeRouteId: currentRoute.id,
+        requireVerified: true,
+      });
+    }
+
+    if (!nextRoute || nextRoute.id === currentRoute.id) {
+      return { ok: false };
+    }
+
+    const resumeAt = Math.max(0, playerPosition());
+    setActiveRouteForServer(baseServer.id, nextRoute.id, { auto: isAuto });
+    const nextPlan = rewritePlanForRoute(plan, currentRoute.url, nextRoute.url, resumeAt);
+    playerError.set(null);
+    playerBuffering.set(true);
+    playerPlan.set(nextPlan);
+    record("playback.fallback", playbackDiagnosticId(), {
+      position: Math.round(resumeAt),
+    });
+    return { ok: true, routeName: nextRoute.name };
+  } finally {
+    playerRouteSwitching.set(false);
+  }
 }
 
 export function reportDiscretePlayerEvent(eventName: string): void {

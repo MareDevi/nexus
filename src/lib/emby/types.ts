@@ -6,5 +6,8 @@ export type {
   MediaPublicSystemInfo as EmbyPublicSystemInfo,
   MediaServerConfig as EmbyServerConfig,
   MediaServerKind,
+  RouteMode,
+  RouteRuntimeMetrics,
+  ServerRoute,
 } from "../mediabrowser/types";
 export { resolveServerKind } from "../mediabrowser/types";

@@ -45,7 +45,15 @@ import {
   type EmbyLibraryView,
   type EmbyServerConfig,
   type MediaServerKind,
+  type RouteMode,
+  type ServerRoute,
 } from "./types";
+import {
+  normalizeServerRoutes,
+  probeServerRoutes,
+  resolveActiveRouteUrl,
+  setActiveRouteForServer,
+} from "../mediabrowser/routes";
 import { shouldReauthenticateOnEdit } from "../../features/servers/serverEdit";
 
 export const activeLibraryViews = signal<EmbyLibraryView[]>([]);
@@ -297,8 +305,13 @@ export async function activateSavedServer(
       throw new Error(t("emby.credentialExpired"));
     }
     const serverKind = resolveServerKind(target);
+    let effectiveUrl = resolveActiveRouteUrl(target);
+    if (normalizeServerRoutes(target).length > 1) {
+      const probed = await probeServerRoutes(target);
+      effectiveUrl = probed.activeRoute.url;
+    }
     const views = await fetchUserViews(
-      target.url,
+      effectiveUrl,
       target.userId,
       token,
       deviceIdSignal(),
@@ -312,6 +325,41 @@ export async function activateSavedServer(
     }
     return true;
   });
+}
+
+export function updateServerRoutes(
+  serverId: string,
+  routes: ServerRoute[],
+  routeMode: RouteMode = "auto",
+  pinnedRouteId?: string,
+  kind?: MediaServerKind,
+): EmbyServerConfig | null {
+  const existing = savedServers().find((s) => sameServer(s, serverId, kind));
+  if (!existing) return null;
+  const cleaned = normalizeServerRoutes({ url: existing.url, routes });
+  const primaryUrl = cleaned[0]?.url ?? existing.url;
+  const resolvedPinned =
+    routeMode === "pinned" && pinnedRouteId && cleaned.some((r) => r.id === pinnedRouteId)
+      ? pinnedRouteId
+      : undefined;
+  const updated: EmbyServerConfig = {
+    ...existing,
+    url: primaryUrl,
+    routes: cleaned,
+    routeMode: resolvedPinned ? "pinned" : "auto",
+    pinnedRouteId: resolvedPinned,
+  };
+  if (!saveMediaServer(updated)) {
+    toast(t("emby.saveConfigFailed"));
+    return null;
+  }
+  if (resolvedPinned) {
+    setActiveRouteForServer(updated.id, resolvedPinned, { auto: false });
+  }
+  if (cleaned.length > 1) {
+    void probeServerRoutes(updated);
+  }
+  return updated;
 }
 
 export function removeSavedServer(serverId: string, kind?: MediaServerKind): void {

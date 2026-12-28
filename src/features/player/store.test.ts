@@ -20,6 +20,7 @@ import {
   pokePlayerOsd,
   resetOsdInteractionState,
   resolvePlayerShortcut,
+  rewritePlanForRoute,
   setActivePlayerPopover,
   setOsdFocus,
   setPointerInOsd,
@@ -157,4 +158,47 @@ test("OSD interaction state tracks multiple hover regions, resets cleanly, and i
   expect(hasMeaningfulPointerMove({ x: 100, y: 100 }, { x: 101, y: 100.5 })).toBe(false);
   expect(hasMeaningfulPointerMove({ x: 100, y: 100 }, { x: 103, y: 100 })).toBe(true);
   clearOsdHideTimer();
+});
+
+test("rewritePlanForRoute rewrites stream and external subtitle URLs while preserving resume position", () => {
+  const plan = {
+    itemId: "ep-1",
+    title: "Test",
+    subtitle: "",
+    playSessionId: "sess-1",
+    mediaSourceId: "ms-1",
+    streamUrl: "https://hk.example.com/emby/Videos/ep-1/stream?Static=true",
+    headers: {},
+    startSeconds: 0,
+    durationSeconds: 1400,
+    audioTracks: [],
+    subtitleTracks: [],
+    externalSubtitles: [
+      {
+        embyIndex: 2,
+        url: "https://hk.example.com/emby/Videos/ep-1/ms-1/Subtitles/2/Stream.ass",
+        title: "CHS",
+        lang: "zh",
+        select: true,
+      },
+    ],
+    chapters: [],
+    initialAudioMpvId: 1,
+    initialSubtitleMpvId: "no",
+    initialAudioEmbyIndex: 1,
+    initialSubtitleEmbyIndex: -1,
+  };
+
+  const rewritten = rewritePlanForRoute(
+    plan,
+    "https://hk.example.com",
+    "https://us.example.com:8920",
+    345.5,
+  );
+  expect(rewritten.streamUrl).toBe("https://us.example.com:8920/emby/Videos/ep-1/stream?Static=true");
+  expect(rewritten.externalSubtitles[0]?.url).toBe(
+    "https://us.example.com:8920/emby/Videos/ep-1/ms-1/Subtitles/2/Stream.ass",
+  );
+  expect(rewritten.startSeconds).toBe(345.5);
+  expect(rewritten.playSessionId).toBe("sess-1");
 });

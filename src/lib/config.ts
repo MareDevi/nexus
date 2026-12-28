@@ -4,6 +4,7 @@ import { signal } from "nsh";
 import { ConfigStore, DeviceInfo, StateStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
 import { resolveServerKind, type EmbyServerConfig } from "./emby/types";
+import { resolveActiveRouteUrl } from "./mediabrowser/routes";
 import {
   hydratePlaybackPreferences,
   snapshotCommonPlaybackPreferences,
@@ -178,9 +179,11 @@ export function showAllHomeLibraries(): void {
 export function activeServer(): EmbyServerConfig | null {
   const ref = activeServerRef();
   if (!ref) return null;
-  return (
-    savedServers().find((s) => s.id === ref.id && resolveServerKind(s) === ref.kind) ?? null
-  );
+  const base =
+    savedServers().find((s) => s.id === ref.id && resolveServerKind(s) === ref.kind) ?? null;
+  if (!base) return null;
+  const effectiveUrl = resolveActiveRouteUrl(base);
+  return effectiveUrl === base.url ? base : { ...base, url: effectiveUrl };
 }
 
 export function changeLanguage(next: Language): void {
