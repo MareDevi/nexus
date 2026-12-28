@@ -712,5 +712,26 @@
       "anime4kBHq": "Anime4K Mode B (HQ)",
       "anime4kBHqDesc": "适合较清晰 720p/1080p 动画的柔和恢复"
     }
+  },
+  "routes": {
+    "sectionTitle": "多线路与自动择优",
+    "sectionHint": "添加备用反代或局域网地址；所有线路均先校验服务器身份后再发送凭据。",
+    "addRoute": "添加线路",
+    "routeName": "线路名称（如：局域网 / 反代 A）",
+    "routeUrl": "线路地址（https://...）",
+    "lanBadge": "局域网",
+    "primaryBadge": "主线路",
+    "activeBadge": "当前",
+    "probeAll": "并发测速",
+    "probing": "测速中…",
+    "modeAuto": "自动择优",
+    "modePinned": "已锁定",
+    "switched": "已切换至线路：%{name}",
+    "autoSwitched": "线路异常，已自动切换至 %{name} 续播",
+    "switchFailed": "切换线路失败：%{reason}",
+    "identityMismatch": "服务器身份校验不匹配，已拒绝发送凭据",
+    "unreachable": "线路不可达",
+    "popoverTitle": "播放线路",
+    "noLatency": "未测速"
   }
 }

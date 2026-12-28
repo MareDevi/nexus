@@ -39,7 +39,13 @@ import {
   type ResolvedShaderPreset,
 } from "./shaders";
 import { persistAppConfig } from "../../lib/config";
-import { activeServer } from "../../lib/emby/store";
+import { activeServer, savedServers } from "../../lib/emby/store";
+import {
+  getRouteMetrics,
+  normalizeServerRoutes,
+  probeServerRoutes,
+  resolveActiveRoute,
+} from "../../lib/mediabrowser/routes";
 import { buildSystemMediaSnapshot, createSystemMediaBridge } from "./systemMedia";
 import {
   activeVisibleSkipSegment,
@@ -70,6 +76,7 @@ import {
   playbackDiagnosticId,
   playerPlan,
   playerPosition,
+  playerRouteSwitching,
   playerScrubPreview,
   notePlayerSeek,
   playerSelectedAudioId,
@@ -89,6 +96,7 @@ import {
   setOsdFocus,
   skipSegmentKey,
   SPEED_PRESETS,
+  switchPlaybackRoute,
 } from "./store";
 
 export interface PlayerScreenProps {
@@ -517,6 +525,66 @@ export function PlayerScreen(props: PlayerScreenProps) {
       }));
   });
 
+  const activeBaseServer = computed(() => {
+    const active = activeServer();
+    if (!active) return null;
+    return savedServers().find((s) => s.id === active.id) ?? active;
+  });
+  const availableRoutes = computed(() => {
+    const srv = activeBaseServer();
+    return srv ? normalizeServerRoutes(srv) : [];
+  });
+  const currentActiveRoute = computed(() => {
+    const srv = activeBaseServer();
+    return srv ? resolveActiveRoute(srv) : null;
+  });
+  const probingPlayerRoutes = signal(false);
+
+  async function handleSwitchRoute(routeId: string) {
+    setActivePlayerPopover(null);
+    focusPlayerRoot();
+    const res = await switchPlaybackRoute(routeId, { reason: "manual" });
+    if (res.ok && res.routeName) {
+      toast(t("routes.switched", { name: res.routeName }));
+    } else if (res.error) {
+      const reason =
+        res.error === "identityMismatch" ? t("routes.identityMismatch") : res.error;
+      toast(t("routes.switchFailed", { reason }));
+    }
+  }
+
+  async function handleProbePlayerRoutes() {
+    const srv = activeBaseServer();
+    if (!srv || probingPlayerRoutes()) return;
+    probingPlayerRoutes.set(true);
+    try {
+      await probeServerRoutes(srv);
+    } finally {
+      probingPlayerRoutes.set(false);
+    }
+  }
+
+  function handleMpvError(ev: MpvErrorEvent) {
+    if (
+      (ev.code === "loadFailed" || ev.code === "playbackInterrupted") &&
+      availableRoutes().length > 1 &&
+      !playerRouteSwitching()
+    ) {
+      void switchPlaybackRoute(undefined, {
+        reason: "auto",
+        failureDetail: ev.code,
+      }).then((res) => {
+        if (res.ok && res.routeName) {
+          toast(t("routes.autoSwitched", { name: res.routeName }));
+        } else {
+          playerError.set(playerErrorMessage(ev));
+        }
+      });
+      return;
+    }
+    playerError.set(playerErrorMessage(ev));
+  }
+
   const bufferSegment = computed(() =>
     computeBufferSegment(playerPosition(), playerCacheDuration(), playerDuration()),
   );
@@ -571,7 +639,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
         onTracks={(ev) => applyMpvTracks(ev.tracks)}
         onStats={(ev) => playerStats.set(ev)}
         onOutput={(ev) => output.set(ev)}
-        onError={(ev) => playerError.set(playerErrorMessage(ev))}
+        onError={(ev) => handleMpvError(ev)}
         onDebug={(ev) => {
           if ((ev.kind === "setShaders" || ev.kind === "initShaders") && ev.ok === false) {
             toast(t("shaders.applyFailed"));
@@ -1045,8 +1113,59 @@ export function PlayerScreen(props: PlayerScreenProps) {
               </View>
             </View>
 
-            {/* Right group: speed, tracks, stats HUD, fullscreen */}
+            {/* Right group: routes, speed, tracks, stats HUD, fullscreen */}
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              {availableRoutes().length > 1 ? (
+                <MotionPopover
+                  open={playerActivePopover() === "routes"}
+                  onOpenChange={(e) => setActivePlayerPopover(e.open ? "routes" : null)}
+                  placement="top"
+                  align="end"
+                  offset={10}
+                  trigger={
+                    <Button
+                      label={currentActiveRoute()?.name ?? t("routes.popoverTitle")}
+                      onPress={() => setActivePlayerPopover("routes")}
+                      variant={playerActivePopover() === "routes" ? "secondary" : "ghost"}
+                      size="sm"
+                      disabled={playerRouteSwitching()}
+                    />
+                  }
+                >
+                  <PopoverContent class="w-64 p-2 gap-1.5">
+                    <View class="flex-row items-center justify-between px-1 pb-1">
+                      <Text class="text-xs font-medium text-muted-foreground">
+                        {t("routes.popoverTitle")}
+                      </Text>
+                      <Button
+                        label={probingPlayerRoutes() ? t("routes.probing") : t("routes.probeAll")}
+                        size="xs"
+                        variant="ghost"
+                        disabled={probingPlayerRoutes()}
+                        onPress={() => void handleProbePlayerRoutes()}
+                      />
+                    </View>
+                    {availableRoutes().map((route) => {
+                      const srv = activeBaseServer();
+                      const isCurrent = currentActiveRoute()?.id === route.id;
+                      const metrics = srv ? getRouteMetrics(srv.id, route.id) : null;
+                      const detail = metrics?.lastError
+                        ? t("routes.unreachable")
+                        : typeof metrics?.apiLatencyMs === "number"
+                          ? `${metrics.apiLatencyMs}ms`
+                          : t("routes.noLatency");
+                      return (
+                        <Button
+                          label={`${route.name} · ${detail}`}
+                          variant={isCurrent ? "secondary" : "ghost"}
+                          size="sm"
+                          onPress={() => void handleSwitchRoute(route.id)}
+                        />
+                      );
+                    })}
+                  </PopoverContent>
+                </MotionPopover>
+              ) : null}
               <MotionPopover
                 open={playerActivePopover() === "speed"}
                 onOpenChange={(e) => setActivePlayerPopover(e.open ? "speed" : null)}

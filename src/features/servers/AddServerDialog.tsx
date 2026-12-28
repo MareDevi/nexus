@@ -15,6 +15,7 @@ import {
 } from "nsh-shadcn";
 import {
   composeServerUrl,
+  normalizeServerUrl,
   parseServerAddressInput,
   type ServerProtocol,
 } from "../../lib/emby/client";
@@ -23,12 +24,19 @@ import {
   discoveredServers,
   scanLanEmbyServers,
   updateSavedServer,
+  updateServerRoutes,
 } from "../../lib/emby/store";
 import {
   resolveServerKind,
   type EmbyServerConfig,
   type MediaServerKind,
+  type ServerRoute,
 } from "../../lib/emby/types";
+import {
+  getRouteMetrics,
+  normalizeServerRoutes,
+  probeServerRoutes,
+} from "../../lib/mediabrowser/routes";
 
 const PROTOCOL_ITEMS = [
   { value: "http://", title: "http://" },
@@ -63,6 +71,64 @@ export function AddServerDialog(props: AddServerDialogProps) {
   const errorText = signal<string | null>(null);
   const confirmDiscard = signal(false);
   const dirty = signal(false);
+  const editedRoutes = signal<ServerRoute[]>(
+    initialTarget ? normalizeServerRoutes(initialTarget) : [],
+  );
+  const newRouteName = signal("");
+  const newRouteUrl = signal("");
+  const newRouteLocal = signal(false);
+  const probingRoutes = signal(false);
+
+  function handleAddRoute() {
+    const raw = newRouteUrl().trim();
+    if (!raw) return;
+    try {
+      const normalized = normalizeServerUrl(raw);
+      const list = editedRoutes();
+      if (list.some((r) => r.url === normalized)) {
+        newRouteUrl.set("");
+        return;
+      }
+      const id = `route-${Date.now().toString(36)}-${list.length}`;
+      const name = newRouteName().trim() || normalized;
+      editedRoutes.set([
+        ...list,
+        {
+          id,
+          name,
+          url: normalized,
+          isLocal: newRouteLocal(),
+          priority: list.length,
+        },
+      ]);
+      newRouteName.set("");
+      newRouteUrl.set("");
+      newRouteLocal.set(false);
+      dirty.set(true);
+    } catch (err) {
+      errorText.set(err instanceof Error ? err.message : t("emby.invalidAddress"));
+    }
+  }
+
+  function handleRemoveRoute(routeId: string) {
+    const next = editedRoutes().filter((r) => r.id !== routeId);
+    if (next.length === 0) return;
+    editedRoutes.set(next);
+    dirty.set(true);
+  }
+
+  async function handleProbeRoutes() {
+    if (!props.editingServer || probingRoutes()) return;
+    probingRoutes.set(true);
+    try {
+      await probeServerRoutes({
+        ...props.editingServer,
+        routes: editedRoutes(),
+      });
+    } finally {
+      probingRoutes.set(false);
+    }
+  }
 
   function applyAddressPaste(raw: string, markDirty = true) {
     const parsed = parseServerAddressInput(raw);
@@ -113,6 +179,18 @@ export function AddServerDialog(props: AddServerDialogProps) {
           customName(),
           resolveServerKind(props.editingServer),
         );
+        if (editedRoutes().length > 0) {
+          const syncedRoutes = editedRoutes().map((r, idx) =>
+            idx === 0 ? { ...r, url: res.server.url } : r,
+          );
+          updateServerRoutes(
+            res.server.id,
+            syncedRoutes,
+            res.server.routeMode ?? "auto",
+            res.server.pinnedRouteId,
+            resolveServerKind(res.server),
+          );
+        }
         dirty.set(false);
         props.onOpenChange(false);
         toast(t("source.connected", { name: res.server.name }));
@@ -391,6 +469,103 @@ export function AddServerDialog(props: AddServerDialogProps) {
                 />
               </View>
             </Field>
+
+            {isEditing() ? (
+              <Field>
+                <View class="flex-row items-center justify-between gap-2">
+                  <FieldLabel label={t("routes.sectionTitle")} />
+                  <Button
+                    style={transition()}
+                    label={probingRoutes() ? t("routes.probing") : t("routes.probeAll")}
+                    size="xs"
+                    variant="outline"
+                    disabled={probingRoutes() || editedRoutes().length === 0}
+                    onPress={() => void handleProbeRoutes()}
+                  />
+                </View>
+                <Text class="text-xs text-muted-foreground">{t("routes.sectionHint")}</Text>
+                <View class="gap-1.5">
+                  {editedRoutes().map((route, idx) => {
+                    const metrics = props.editingServer
+                      ? getRouteMetrics(props.editingServer.id, route.id)
+                      : null;
+                    const statusLabel = metrics?.lastError
+                      ? t("routes.unreachable")
+                      : typeof metrics?.apiLatencyMs === "number"
+                        ? `${metrics.apiLatencyMs}ms`
+                        : t("routes.noLatency");
+                    return (
+                      <View
+                        class="flex-row items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2"
+                      >
+                        <View class="flex-1 min-w-0 gap-0.5">
+                          <View class="flex-row items-center gap-1.5">
+                            <Text class="text-xs font-medium text-foreground truncate">
+                              {route.name}
+                            </Text>
+                            {idx === 0 ? (
+                              <Badge variant="secondary" label={t("routes.primaryBadge")} />
+                            ) : null}
+                            {route.isLocal ? (
+                              <Badge variant="outline" label={t("routes.lanBadge")} />
+                            ) : null}
+                          </View>
+                          <Text class="text-xs text-muted-foreground truncate">
+                            {route.url}
+                          </Text>
+                        </View>
+                        <View class="flex-row items-center gap-1.5 shrink-0">
+                          <Text class="text-xs text-muted-foreground tabular-nums">
+                            {statusLabel}
+                          </Text>
+                          {idx > 0 ? (
+                            <Button
+                              icon="x"
+                              size="icon-xs"
+                              variant="ghost"
+                              accessibilityLabel={t("common.close")}
+                              onPress={() => handleRemoveRoute(route.id)}
+                            />
+                          ) : null}
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+                <View class="flex-row items-center gap-2 pt-1">
+                  <View class="w-32 shrink-0">
+                    <Input
+                      value={newRouteName()}
+                      placeholder={t("routes.routeName")}
+                      onChange={(e) => newRouteName.set(e.value)}
+                    />
+                  </View>
+                  <View class="flex-1 min-w-0">
+                    <Input
+                      value={newRouteUrl()}
+                      placeholder={t("routes.routeUrl")}
+                      type="url"
+                      onChange={(e) => newRouteUrl.set(e.value)}
+                      onSubmit={handleAddRoute}
+                    />
+                  </View>
+                  <Button
+                    style={transition()}
+                    label={t("routes.lanBadge")}
+                    size="sm"
+                    variant={newRouteLocal() ? "secondary" : "outline"}
+                    onPress={() => newRouteLocal.set(!newRouteLocal())}
+                  />
+                  <Button
+                    style={transition()}
+                    label={t("routes.addRoute")}
+                    size="sm"
+                    variant="outline"
+                    onPress={handleAddRoute}
+                  />
+                </View>
+              </Field>
+            ) : null}
           </View>
         </Scroll>
 

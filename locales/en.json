@@ -712,5 +712,26 @@
       "anime4kBHq": "Anime4K Mode B (HQ)",
       "anime4kBHqDesc": "Softer restoration for cleaner 720p/1080p anime"
     }
+  },
+  "routes": {
+    "sectionTitle": "Routes & Auto Selection",
+    "sectionHint": "Add backup reverse proxies or LAN URLs; each route verifies server identity before credentials are sent.",
+    "addRoute": "Add Route",
+    "routeName": "Route name (e.g. LAN / Proxy A)",
+    "routeUrl": "Route URL (https://...)",
+    "lanBadge": "LAN",
+    "primaryBadge": "Primary",
+    "activeBadge": "Active",
+    "probeAll": "Test All",
+    "probing": "Testing…",
+    "modeAuto": "Auto",
+    "modePinned": "Pinned",
+    "switched": "Switched route to %{name}",
+    "autoSwitched": "Route error detected; resumed via %{name}",
+    "switchFailed": "Failed to switch route: %{reason}",
+    "identityMismatch": "Server identity mismatch; credentials were not sent",
+    "unreachable": "Unreachable",
+    "popoverTitle": "Playback Route",
+    "noLatency": "Untested"
   }
 }
