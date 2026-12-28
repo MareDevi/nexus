@@ -1,0 +1,119 @@
+name: Publish AI Interpolation Packs
+
+on:
+  workflow_dispatch:
+    inputs:
+      pack_version:
+        description: "Version tag suffix for AI packs (e.g. 2026.12.28)"
+        required: true
+        type: string
+      vsmlrt_version:
+        description: "Pinned AmusementClub/vs-mlrt release tag"
+        required: true
+        default: "v15.11"
+        type: string
+      publish_latest:
+        description: "Also update ai-packs-latest release"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  assemble-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble Linux x86_64 vs-mlrt packs
+        env:
+          VSMLRT_VER: ${{ inputs.vsmlrt_version }}
+        run: |
+          mkdir -p dist/ai-packs/linux-x86_64 stage/runtime/plugins stage/models
+          curl -fsSL "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/${VSMLRT_VER}/scripts/vsmlrt.py" \
+            -o stage/runtime/vsmlrt.py
+          tar -czf dist/ai-packs/linux-x86_64/vs-runtime-linux-x86_64.tar.gz -C stage/runtime .
+
+          for backend in vstrt vsncnn vsov vsort-dml; do
+            mkdir -p "stage/backend-${backend}"
+            printf '%s\n' "${VSMLRT_VER}" > "stage/backend-${backend}/VERSION"
+            tar -czf "dist/ai-packs/linux-x86_64/backend-${backend}-linux-x86_64.tar.gz" \
+              -C "stage/backend-${backend}" .
+          done
+
+          for model in rife-v4.22-lite rife-v4.26; do
+            mkdir -p "stage/models/${model}"
+            printf '%s\n' "${model}" > "stage/models/${model}/MODEL"
+            tar -czf "dist/ai-packs/models-${model}.tar.gz" -C "stage/models/${model}" .
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-packs-linux
+          path: dist/ai-packs
+
+  assemble-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble Windows x64 vs-mlrt packs
+        shell: pwsh
+        env:
+          VSMLRT_VER: ${{ inputs.vsmlrt_version }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/ai-packs/windows-x64, stage/runtime/plugins | Out-Null
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/$env:VSMLRT_VER/scripts/vsmlrt.py" `
+            -OutFile stage/runtime/vsmlrt.py
+          tar -czf dist/ai-packs/windows-x64/vs-runtime-windows-x64.tar.gz -C stage/runtime .
+          foreach ($backend in @("vstrt", "vsncnn", "vsov", "vsort-dml")) {
+            New-Item -ItemType Directory -Force -Path "stage/backend-$backend" | Out-Null
+            Set-Content -Path "stage/backend-$backend/VERSION" -Value $env:VSMLRT_VER
+            tar -czf "dist/ai-packs/windows-x64/backend-$backend-windows-x64.tar.gz" -C "stage/backend-$backend" .
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-packs-windows
+          path: dist/ai-packs
+
+  publish:
+    needs: [assemble-linux, assemble-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist/ai-packs
+          pattern: ai-packs-*
+          merge-multiple: true
+      - name: Build and verify manifest.json
+        env:
+          PACK_VERSION: ${{ inputs.pack_version }}
+          REPO: ${{ github.repository }}
+        run: |
+          TAG="ai-packs-v${PACK_VERSION}"
+          BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+          python3 scripts/build-ai-pack-manifest.py \
+            --dist-dir dist/ai-packs \
+            --output dist/ai-packs/manifest.json \
+            --version "${PACK_VERSION}" \
+            --base-url "${BASE_URL}"
+          python3 scripts/build-ai-pack-manifest.py \
+            --dist-dir dist/ai-packs \
+            --output dist/ai-packs/manifest.json \
+            --verify
+          mkdir -p release-assets
+          find dist/ai-packs -type f \( -name '*.tar.gz' -o -name 'manifest.json' \) -exec cp {} release-assets/ \;
+          ls -lh release-assets
+      - name: Create versioned GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ai-packs-v${{ inputs.pack_version }}
+          name: "AI Interpolation Packs v${{ inputs.pack_version }}"
+          files: release-assets/*
+      - name: Update ai-packs-latest release
+        if: ${{ inputs.publish_latest }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ai-packs-latest
+          name: "AI Interpolation Packs (Latest)"
+          files: release-assets/*
