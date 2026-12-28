@@ -1,7 +1,25 @@
 import type { FetchLike } from "../http";
 import type { WorkMetadata } from "../../sources/catalog";
 
-export type TrackerId = "anilist" | "bangumi" | "mal";
+export type TrackerId = "anilist" | "bangumi" | "mal" | "trakt" | "simkl";
+
+export type TrackerScrobbleEvent = "start" | "pause" | "stop";
+
+export interface TrackerScrobblePayload {
+  item: WorkMetadata;
+  progressPercent: number;
+  remoteId?: string;
+}
+
+export interface TrackerWatchedRecord {
+  mediaType: "movie" | "show" | "anime";
+  remoteId: string;
+  imdbId?: string;
+  tmdbId?: string;
+  tvdbId?: string;
+  watchedEpisodes?: Array<{ season: number; episode: number }>;
+  completed?: boolean;
+}
 
 export const TRACKER_STATUSES = ["planning", "watching", "completed", "paused", "dropped"] as const;
 export type TrackerWatchStatus = typeof TRACKER_STATUSES[number];
@@ -92,6 +110,7 @@ export interface MediaTracker {
   readonly id: TrackerId;
   readonly displayName: string;
   readonly defaultRedirectPort: number;
+  readonly supportsScrobble?: boolean;
   buildAuthorizeUrl(
     config: TrackerAccountConfig,
     state: string,
@@ -108,23 +127,39 @@ export interface MediaTracker {
     item: WorkMetadata,
     token: string,
     fetcher?: FetchLike,
+    clientId?: string,
   ): Promise<TrackerMatchResult | null>;
   searchCandidates(
     query: string,
     token: string,
     fetcher?: FetchLike,
+    clientId?: string,
   ): Promise<TrackerSearchCandidate[]>;
   pullStatus(
     remoteId: string,
     token: string,
     fetcher?: FetchLike,
+    clientId?: string,
   ): Promise<TrackerEntryStatus | null>;
   pushProgress(
     remoteId: string,
     update: TrackerProgressUpdate,
     token: string,
     fetcher?: FetchLike,
+    clientId?: string,
   ): Promise<TrackerEntryStatus>;
+  scrobble?(
+    event: TrackerScrobbleEvent,
+    payload: TrackerScrobblePayload,
+    config: TrackerAccountConfig,
+    token: string,
+    fetcher?: FetchLike,
+  ): Promise<boolean>;
+  pullWatchedHistory?(
+    config: TrackerAccountConfig,
+    token: string,
+    fetcher?: FetchLike,
+  ): Promise<TrackerWatchedRecord[]>;
 }
 
 /** Extracts a case-insensitive ProviderId from a work. */
