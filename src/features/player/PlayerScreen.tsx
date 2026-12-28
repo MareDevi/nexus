@@ -24,7 +24,7 @@ import {
 } from "nsh-shadcn";
 import { MpvSurface, type MpvErrorEvent, type MpvOutputEvent } from "./MpvSurface";
 import { DanmakuOverlay } from "./DanmakuOverlay";
-import { rifePrefs } from "./rife";
+import { FrameDropWatchdog, rifePrefs, updateRifePrefs } from "./rife";
 import {
   clearDanmakuSession,
   danmakuComments,
@@ -305,8 +305,11 @@ export function PlayerScreen(props: PlayerScreenProps) {
     danmakuRef?.command("setConfig", danmakuPrefs() as unknown as Record<string, unknown>);
   });
 
+  const dropWatchdog = new FrameDropWatchdog();
+
   effect(() => {
     const rife = rifePrefs();
+    dropWatchdog.reset();
     surfaceRef?.command("setRife", rife as unknown as Record<string, unknown>);
   });
 
@@ -732,7 +735,20 @@ export function PlayerScreen(props: PlayerScreenProps) {
         }}
         onState={(ev) => applyMpvState(ev)}
         onTracks={(ev) => applyMpvTracks(ev.tracks)}
-        onStats={(ev) => playerStats.set(ev)}
+        onStats={(ev) => {
+          playerStats.set(ev);
+          const downgraded = dropWatchdog.observe({
+            nowMs: Date.now(),
+            droppedFrames: ev.droppedFrames,
+            fps: ev.fps,
+            paused: playerPaused(),
+            aiActive: rifePrefs().tier === "ai",
+          });
+          if (downgraded) {
+            updateRifePrefs({ tier: "native-smooth" });
+            toast(t("rife.autoDowngradeNotice"));
+          }
+        }}
         onOutput={(ev) => output.set(ev)}
         onError={(ev) => handleMpvError(ev)}
         onDebug={(ev) => {
