@@ -159,6 +159,7 @@ pub(crate) fn initialize_player(
             let _ = mpv::set_option_str(handle, "sub-fonts-dir", sub_fonts_dir.trim());
         }
         let _ = mpv::set_option_str(handle, "keep-open", "yes");
+        let _ = mpv::set_option_str(handle, "prefetch-playlist", "yes");
         let _ = mpv::set_option_str(handle, "audio-client-name", "Nexus");
         let _ = mpv::set_option_str(handle, "demuxer-max-bytes", "150MiB");
         let _ = mpv::set_option_str(handle, "demuxer-max-back-bytes", "50MiB");
@@ -315,10 +316,37 @@ pub(crate) fn playback_command(h: *mut mpv_handle, name: &str, args: &JsonValue)
                 let _ = unsafe { mpv::run_command(h, &["keypress", key.trim()]) };
             }
         }
+        "preloadNext" => {
+            if let Some(url) = args.get("url").and_then(|v| v.as_str())
+                && !url.trim().is_empty()
+            {
+                clear_trailing_playlist(h);
+                let _ = unsafe { mpv::run_command(h, &["loadfile", url.trim(), "append"]) };
+            }
+        }
+        "clearPreload" => {
+            clear_trailing_playlist(h);
+        }
         "stop" => {
             let _ = unsafe { mpv::run_command(h, &["stop"]) };
         }
         _ => {}
+    }
+}
+
+fn clear_trailing_playlist(h: *mut mpv_handle) {
+    let count: i64 = unsafe { mpv::get_property_str(h, "playlist-count") }
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let pos: i64 = unsafe { mpv::get_property_str(h, "playlist-pos") }
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    if count <= pos + 1 {
+        return;
+    }
+    for idx in (pos + 1..count).rev() {
+        let idx_str = idx.to_string();
+        let _ = unsafe { mpv::run_command(h, &["playlist-remove", &idx_str]) };
     }
 }
 pub(crate) fn apply_load_request_raw(
