@@ -1,6 +1,7 @@
 //! Windows libmpv surface. NSH composites this DXGI swap chain in the
 //! normal view order, so the TSX transport controls stay above the video.
 use crate::{mpv_ffi::*, playback::*};
+mod hdr;
 use nsh_platform_windows::{ComponentContext, NativeComponent, Placement};
 use serde_json::{Value, json};
 use std::{
@@ -13,6 +14,7 @@ use std::{
         mpsc,
     },
     thread,
+    time::{Duration, Instant},
 };
 use windows::{
     Win32::Graphics::{
@@ -39,6 +41,7 @@ enum Message {
     Command(String, Value),
     Property(&'static str, String),
     Size(u32, u32),
+    Window(usize),
 }
 
 pub struct WindowsSurface {
@@ -49,6 +52,7 @@ pub struct WindowsSurface {
     visual: Option<IDCompositionVisual2>,
     swap: Option<IDXGISwapChain1>,
     size: (i32, i32),
+    window: usize,
 }
 
 fn report(ctx: &ComponentContext, code: &str, error: impl std::fmt::Display) {
@@ -65,6 +69,7 @@ impl WindowsSurface {
             visual: None,
             swap: None,
             size: (0, 0),
+            window: 0,
         }
     }
 
@@ -118,6 +123,14 @@ impl NativeComponent for WindowsSurface {
     fn placed(&mut self, at: Option<Placement>) {
         let size = at.as_ref().map_or((0, 0), |p| p.size);
         if let (Some(v), Some(p)) = (&self.visual, at) {
+            // GetActiveWindow is local to NSH's UI thread. Keep the last
+            // host when the user switches focus to a different application.
+            let hwnd = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() };
+            let window = hwnd.0 as usize;
+            if window != 0 && window != self.window {
+                self.window = window;
+                self.send(Message::Window(window));
+            }
             if let Err(err) = unsafe { v.SetTransform2(&p.matrix) } {
                 report(&self.ctx, "renderContextFailed", err);
             }
@@ -238,14 +251,17 @@ fn session(
     let pending = Arc::new(Mutex::new(None));
     let sessions = Arc::new(Mutex::new(HashMap::new()));
     let client = Arc::new(HandlePtr(handle));
+    let mut output = hdr::Output::new(handle);
+    let target = Mutex::new(hdr::Target::default());
     // Client must outlive both the event reader and the render context.
     thread::scope(|scope| {
         let (sizes, changes) = mpsc::channel();
         let (ready, started) = mpsc::channel();
         let renderer = client.clone();
         let running = alive.clone();
+        let target = &target;
         let render = scope.spawn(move || {
-            if let Err(err) = render_loop(renderer, device, swap, changes, ready) {
+            if let Err(err) = render_loop(renderer, device, swap, changes, ready, target) {
                 report(ctx, "renderContextFailed", err);
             }
             running.store(false, Ordering::Release);
@@ -265,13 +281,24 @@ fn session(
             "ready",
             json!({"backend":"d3d11","apiVersion":client_api_version_string()}),
         );
+        let mut refresh = Instant::now();
         while alive.load(Ordering::Acquire) {
-            let msg = match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+            if Instant::now() >= refresh {
+                if output.refresh(handle, target, ctx) {
+                    render.thread().unpark();
+                }
+                refresh = Instant::now() + Duration::from_millis(500);
+            }
+            let msg = match rx.recv_timeout(refresh.saturating_duration_since(Instant::now())) {
                 Ok(msg) => msg,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };
             match msg {
+                Message::Window(window) => {
+                    output.set_window(window);
+                    refresh = Instant::now();
+                }
                 Message::Size(w, h) => {
                     if sizes.send((w, h)).is_err() {
                         break;
@@ -279,7 +306,10 @@ fn session(
                     render.thread().unpark();
                 }
                 Message::Load(req) => {
-                    apply_load_request_raw(handle, &pending, &sessions, &req, ctx)
+                    output.begin_load(handle, req.diagnostic_id);
+                    target.lock().unwrap_or_else(|e| e.into_inner()).presented = false;
+                    apply_load_request_raw(handle, &pending, &sessions, &req, ctx);
+                    refresh = Instant::now() + Duration::from_millis(80);
                 }
                 Message::Property(name, value) => {
                     let _ = unsafe { set_property_str(handle, name, &value) };
@@ -354,6 +384,7 @@ fn render_loop(
     swap: IDXGISwapChain1,
     changes: mpsc::Receiver<(u32, u32)>,
     ready: mpsc::Sender<()>,
+    target: &Mutex<hdr::Target>,
 ) -> Result<()> {
     // Only this thread touches the immediate context. All blocking libmpv
     // client operations run on the control and event threads.
@@ -385,21 +416,38 @@ fn render_loop(
             ptr::from_mut(&mut *renderer.wake).cast(),
         );
         ready.send(())?;
-        let mut visible = false;
+        let mut size = (0, 0);
+        let mut applied = None;
         loop {
-            let mut resize = None;
             loop {
                 match changes.try_recv() {
-                    Ok(size) => resize = Some(size),
+                    Ok(new_size) => size = new_size,
                     Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
                     Err(mpsc::TryRecvError::Empty) => break,
                 }
             }
-            if let Some((w, h)) = resize {
-                visible = w > 0 && h > 0;
-                if visible {
-                    swap.ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, Default::default())?;
+            let (w, h) = size;
+            // Never wait for a libmpv client call from the render thread.
+            let mut visible = w > 0 && h > 0;
+            let mut redraw = false;
+            if !visible {
+                applied = None;
+            } else if let Ok(mut next) = target.try_lock() {
+                if next.failure.is_none() && applied != Some((size, next.peak)) {
+                    redraw = true;
+                    match hdr::resize(&swap, w, h, next.peak.is_some()) {
+                        Ok(()) => applied = Some((size, next.peak)),
+                        Err(e) if next.peak.is_some() => {
+                            next.failure = Some(e.to_string());
+                            // Force an SDR resize after the control thread restores mpv.
+                            applied = None;
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
+                visible = next.failure.is_none();
+            } else {
+                visible = false;
             }
             let fresh = mpv_render_context_update(raw) & MPV_RENDER_UPDATE_FRAME != 0;
             if fresh && !visible {
@@ -409,7 +457,7 @@ fn render_loop(
                     end(),
                 ];
                 check(mpv_render_context_render(raw, args.as_mut_ptr()))?;
-            } else if visible && (fresh || resize.is_some()) {
+            } else if visible && (fresh || redraw) {
                 let texture: ID3D11Texture2D = swap.GetBuffer(0)?;
                 let mut fbo = D3DParam {
                     object: texture.as_raw(),
@@ -418,7 +466,16 @@ fn render_loop(
                 check(mpv_render_context_render(raw, args.as_mut_ptr()))?;
                 // mpv already paces frames. Waiting for vblank here stalls
                 // playback when the compositor throttles the window.
-                swap.Present(0, Default::default()).ok()?;
+                if let Ok(mut next) = target.try_lock()
+                    && applied == Some((size, next.peak))
+                {
+                    let status = swap.Present(0, Default::default());
+                    status.ok()?;
+                    // DXGI_STATUS_OCCLUDED is successful but presented no frame.
+                    if status.0 == 0 {
+                        next.presented = true;
+                    }
+                }
             }
             thread::park();
         }
