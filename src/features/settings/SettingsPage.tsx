@@ -88,7 +88,7 @@ export function SettingsPage(props: SettingsPageProps) {
   let closed = false;
   async function pollErrorCount() {
     try {
-      const raw = await Diagnostics.query(JSON.stringify({ level: "error" }));
+      const raw = await Diagnostics.query(JSON.stringify({ countsOnly: true }));
       if (closed) return;
       const data = JSON.parse(raw) as { counts?: { error?: number } };
       if (typeof data.counts?.error === "number") {
