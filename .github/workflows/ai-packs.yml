@@ -86,6 +86,11 @@ jobs:
     name: Build Linux vstrt (TensorRT FP16)
     runs-on: ubuntu-24.04
     steps:
+      - name: Checkout Nexus scripts
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+
       - name: Checkout AmusementClub/vs-mlrt
         uses: actions/checkout@v4
         with:
@@ -110,10 +115,11 @@ jobs:
           echo "PATH=/usr/local/cuda/bin:${PATH}" >> "$GITHUB_ENV"
           echo "CUDA_PATH=/usr/local/cuda" >> "$GITHUB_ENV"
 
-      - name: Build libvstrt.so and bundle TensorRT runtime
+      - name: Build libvstrt.so (API 4) and bundle TensorRT runtime
         run: |
+          python3 scripts/patch-vsmlrt-api4.py vs-mlrt --targets vstrt
           cd vs-mlrt/vstrt
-          wget -q -O vs.zip https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R57.zip
+          wget -q -O vs.zip https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R70.zip
           unzip -q vs.zip && mv vapoursynth*/ vapoursynth
 
           cmake -S . -B build -G Ninja \
@@ -159,6 +165,11 @@ jobs:
     name: Build Linux vsncnn (Vulkan)
     runs-on: ubuntu-24.04
     steps:
+      - name: Checkout Nexus scripts
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+
       - name: Checkout AmusementClub/vs-mlrt
         uses: actions/checkout@v4
         with:
@@ -207,10 +218,11 @@ jobs:
           cmake --build onnx/build
           cmake --install onnx/build --prefix onnx/install
 
-      - name: Build libvsncnn.so
+      - name: Build libvsncnn.so (API 4)
         run: |
+          python3 scripts/patch-vsmlrt-api4.py vs-mlrt --targets vsncnn
           cd vs-mlrt/vsncnn
-          wget -q -O vs.zip https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R57.zip
+          wget -q -O vs.zip https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R70.zip
           unzip -q vs.zip && mv vapoursynth*/ vapoursynth
           curl -fSL -o ncnn.zip https://github.com/Tencent/ncnn/releases/download/20250503/ncnn-20250503-ubuntu-2404.zip
           unzip -q ncnn.zip
@@ -240,6 +252,11 @@ jobs:
     name: Build Linux vsov (OpenVINO)
     runs-on: ubuntu-24.04
     steps:
+      - name: Checkout Nexus scripts
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+
       - name: Checkout AmusementClub/vs-mlrt
         uses: actions/checkout@v4
         with:
@@ -289,10 +306,11 @@ jobs:
           cmake --build onnx/build
           cmake --install onnx/build --prefix onnx/install
 
-      - name: Build libvsov.so and bundle OpenVINO runtime
+      - name: Build libvsov.so (API 4) and bundle OpenVINO runtime
         run: |
+          python3 scripts/patch-vsmlrt-api4.py vs-mlrt --targets vsov
           cd vs-mlrt/vsov
-          wget -q -O vs.zip https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R57.zip
+          wget -q -O vs.zip https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R70.zip
           unzip -q vs.zip && mv vapoursynth*/ vapoursynth
           curl -fSL -o ov.tgz https://storage.openvinotoolkit.org/repositories/openvino/packages/2024.6/linux/l_openvino_toolkit_ubuntu24_2024.6.0.17404.4c0f47d2335_x86_64.tgz
           tar -xf ov.tgz && mv l_openvino_* openvino

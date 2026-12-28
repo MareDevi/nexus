@@ -539,10 +539,11 @@ for _plug_root in (os.path.join(_RUNTIME_DIR, "plugins"), _BACKEND_DIR):
     if os.path.isdir(_plug_root):
         for _entry in sorted(os.listdir(_plug_root)):
             if _entry.startswith(("libvs", "vs", "libmisc")) and _entry.endswith((".so", ".dll", ".dylib")):
+                _plug_path = os.path.join(_plug_root, _entry)
                 try:
-                    core.std.LoadPlugin(os.path.join(_plug_root, _entry))
-                except vs.Error:
-                    pass
+                    core.std.LoadPlugin(_plug_path)
+                except vs.Error as _err:
+                    print(f"[nexus] LoadPlugin failed ({{_entry}}): {{_err}}", file=sys.stderr)
 
 import vsmlrt
 from vsmlrt import Backend, RIFE, RIFEModel
@@ -608,10 +609,11 @@ for _plug_root in (os.path.join(_RUNTIME_DIR, "plugins"), _BACKEND_DIR):
     if os.path.isdir(_plug_root):
         for _entry in sorted(os.listdir(_plug_root)):
             if _entry.startswith(("libvs", "vs", "libmisc")) and _entry.endswith((".so", ".dll", ".dylib")):
+                _plug_path = os.path.join(_plug_root, _entry)
                 try:
-                    core.std.LoadPlugin(os.path.join(_plug_root, _entry))
-                except vs.Error:
-                    pass
+                    core.std.LoadPlugin(_plug_path)
+                except vs.Error as _err:
+                    print(f"[nexus] LoadPlugin failed ({{_entry}}): {{_err}}", file=sys.stderr)
 
 import vsmlrt
 from vsmlrt import Backend, RIFE, RIFEModel
