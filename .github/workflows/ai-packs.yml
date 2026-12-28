@@ -105,19 +105,11 @@ jobs:
           sudo dpkg -i cuda-keyring_1.1-1_all.deb
           sudo apt-get update
           export TRT_VER="10.16.1.11-1+cuda13.2"
+          printf 'Package: libnvinfer* libnvonnxparsers* tensorrt*\nPin: version %s\nPin-Priority: 1001\n' "$TRT_VER" \
+            | sudo tee /etc/apt/preferences.d/tensorrt-10-pin >/dev/null
           sudo apt-get install -y --no-install-recommends \
             cuda-nvcc-13-2 cuda-cudart-dev-13-2 \
-            libnvinfer10=${TRT_VER} \
-            libnvinfer-dev=${TRT_VER} \
-            libnvinfer-headers-dev=${TRT_VER} \
-            libnvinfer-plugin10=${TRT_VER} \
-            libnvinfer-plugin-dev=${TRT_VER} \
-            libnvinfer-lean10=${TRT_VER} \
-            libnvinfer-dispatch10=${TRT_VER} \
-            libnvinfer-vc-plugin10=${TRT_VER} \
-            libnvonnxparsers10=${TRT_VER} \
-            libnvonnxparsers-dev=${TRT_VER} \
-            libnvinfer-bin=${TRT_VER}
+            libnvinfer10 libnvinfer-dev libnvinfer-bin libnvinfer-plugin10 libnvonnxparsers10
           echo "PATH=/usr/local/cuda/bin:${PATH}" >> "$GITHUB_ENV"
           echo "CUDA_PATH=/usr/local/cuda" >> "$GITHUB_ENV"
 
