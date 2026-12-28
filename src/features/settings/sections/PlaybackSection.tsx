@@ -1,0 +1,263 @@
+import { signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
+import { Button, Input, Slider, Switch, toast } from "nsh-shadcn";
+import { ConfigStore } from "nexus-native";
+import { persistAppConfig } from "../../../lib/config";
+import {
+  HWDEC_OPTIONS,
+  playbackAutoPlayNext,
+  playbackAutoSkipIntro,
+  playbackCountdownSeconds,
+  playbackHwdec,
+  playbackMpvConfigDir,
+  playbackNoticeSeconds,
+  playbackSkipIntroEnabled,
+  playbackSubFontsDir,
+  type HwdecMode,
+} from "../../player/preferences";
+
+export function PlaybackSection() {
+  const pickingDir = signal<"mpv" | "fonts" | null>(null);
+
+  function handleHwdec(mode: HwdecMode) {
+    playbackHwdec.set(mode);
+    persistAppConfig();
+  }
+
+  async function handlePickMpvConfigDir() {
+    pickingDir.set("mpv");
+    try {
+      const initial = playbackMpvConfigDir() || ConfigStore.defaultMpvConfigDir();
+      const selected = await ConfigStore.pickDirectory(t("settings.pickMpvDirTitle"), initial);
+      if (selected.trim()) {
+        playbackMpvConfigDir.set(selected.trim());
+        persistAppConfig();
+        toast(t("settings.mpvDirSelected"));
+      }
+    } finally {
+      pickingDir.set(null);
+    }
+  }
+
+  async function handlePickSubFontsDir() {
+    pickingDir.set("fonts");
+    try {
+      const selected = await ConfigStore.pickDirectory(
+        t("settings.pickSubFontsDirTitle"),
+        playbackSubFontsDir(),
+      );
+      if (selected.trim()) {
+        playbackSubFontsDir.set(selected.trim());
+        persistAppConfig();
+        toast(t("settings.subFontsDirSelected"));
+      }
+    } finally {
+      pickingDir.set(null);
+    }
+  }
+
+  return (
+    <View class="gap-6">
+      <View class="gap-1">
+        <Text class="text-foreground font-semibold text-xl">{t("settings.navPlayback")}</Text>
+        <Text class="text-muted-foreground text-xs">{t("settings.playbackDescription")}</Text>
+      </View>
+
+      <View class="border-t border-border/70 pt-5 gap-3">
+        <Text class="text-foreground font-medium text-sm">{t("settings.hwdec")}</Text>
+        <View class="flex-row flex-wrap gap-2">
+          {HWDEC_OPTIONS.map((opt) => (
+            <Button
+              label={t(opt.labelKey)}
+              size="sm"
+              variant={playbackHwdec() === opt.value ? "default" : "outline"}
+              onPress={() => handleHwdec(opt.value)}
+            />
+          ))}
+        </View>
+      </View>
+
+      <View class="border-t border-border/70 pt-5 gap-4">
+        <View class="flex-row items-center justify-between gap-4">
+          <View class="flex-1 min-w-0 gap-0.5">
+            <Text class="text-foreground font-medium text-sm">{t("settings.autoPlayNext")}</Text>
+            <Text class="text-muted-foreground text-xs">{t("settings.autoPlayNextHint")}</Text>
+          </View>
+          <Switch
+            checked={playbackAutoPlayNext()}
+            accessibilityLabel={t("settings.autoPlayNext")}
+            onCheckedChange={(e) => {
+              playbackAutoPlayNext.set(e.checked);
+              persistAppConfig();
+            }}
+          />
+        </View>
+
+        {playbackAutoPlayNext() ? (
+          <View class="gap-3 rounded-md bg-muted/35 p-4">
+            <Text class="text-foreground text-xs tabular-nums">
+              {t("settings.noticeBeforeEnd", { seconds: playbackNoticeSeconds() })}
+            </Text>
+            <Slider
+              min={5}
+              max={180}
+              step={1}
+              accessibilityLabel={t("settings.noticeSecondsLabel")}
+              value={[playbackNoticeSeconds()]}
+              onValueChange={(e) => playbackNoticeSeconds.set(e.value[0])}
+              onValueCommit={() => persistAppConfig()}
+            />
+            <Text class="text-foreground text-xs tabular-nums">
+              {t("settings.playAfterCountdown", { seconds: playbackCountdownSeconds() })}
+            </Text>
+            <Slider
+              min={3}
+              max={30}
+              step={1}
+              accessibilityLabel={t("settings.countdownSecondsLabel")}
+              value={[playbackCountdownSeconds()]}
+              onValueChange={(e) => playbackCountdownSeconds.set(e.value[0])}
+              onValueCommit={() => persistAppConfig()}
+            />
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class="text-muted-foreground text-xs flex-1">
+                {playbackNoticeSeconds() > playbackCountdownSeconds()
+                  ? t("settings.advanceEarlier", {
+                      seconds: playbackNoticeSeconds() - playbackCountdownSeconds(),
+                    })
+                  : t("settings.advanceAtEnd")}
+              </Text>
+              <Button
+                label={t("settings.restoreAutoPlayDefaults")}
+                size="sm"
+                variant="outline"
+                onPress={() => {
+                  playbackNoticeSeconds.set(15);
+                  playbackCountdownSeconds.set(10);
+                  persistAppConfig();
+                }}
+              />
+            </View>
+          </View>
+        ) : null}
+
+        <View class="flex-row items-center justify-between gap-4">
+          <View class="flex-1 min-w-0 gap-0.5">
+            <Text class="text-foreground font-medium text-sm">{t("settings.skipIntroPrompt")}</Text>
+            <Text class="text-muted-foreground text-xs">{t("settings.skipIntroPromptHint")}</Text>
+          </View>
+          <Switch
+            checked={playbackSkipIntroEnabled()}
+            accessibilityLabel={t("settings.skipIntroPromptLabel")}
+            onCheckedChange={(e) => {
+              playbackSkipIntroEnabled.set(e.checked);
+              persistAppConfig();
+            }}
+          />
+        </View>
+
+        <View class="flex-row items-center justify-between gap-4">
+          <View class="flex-1 min-w-0 gap-0.5">
+            <Text class="text-foreground font-medium text-sm">{t("settings.autoSkipIntro")}</Text>
+            <Text class="text-muted-foreground text-xs">{t("settings.autoSkipIntroHint")}</Text>
+          </View>
+          <Switch
+            checked={playbackAutoSkipIntro()}
+            accessibilityLabel={t("settings.autoSkipIntroLabel")}
+            onCheckedChange={(e) => {
+              playbackAutoSkipIntro.set(e.checked);
+              persistAppConfig();
+            }}
+          />
+        </View>
+      </View>
+
+      <View class="border-t border-border/70 pt-5 gap-5">
+        <View class="gap-2">
+          <Text class="text-foreground font-medium text-sm">{t("settings.subFontsDir")}</Text>
+          <Text class="text-muted-foreground text-xs">{t("settings.subFontsDirHint")}</Text>
+          <View class="flex-row items-center gap-2">
+            <View class="flex-1 min-w-0">
+              <Input
+                value={playbackSubFontsDir()}
+                placeholder={t("settings.subFontsDirPlaceholder")}
+                onChange={(e) => {
+                  playbackSubFontsDir.set(e.value);
+                  persistAppConfig();
+                }}
+              />
+            </View>
+            <Button
+              label={pickingDir() === "fonts" ? t("settings.choosing") : t("settings.chooseFolder")}
+              icon="folder"
+              size="sm"
+              variant="outline"
+              disabled={pickingDir() !== null}
+              onPress={() => void handlePickSubFontsDir()}
+            />
+            {playbackSubFontsDir() ? (
+              <Button
+                label={t("settings.clear")}
+                size="sm"
+                variant="ghost"
+                onPress={() => {
+                  playbackSubFontsDir.set("");
+                  persistAppConfig();
+                }}
+              />
+            ) : null}
+          </View>
+        </View>
+
+        <View class="gap-2">
+          <Text class="text-foreground font-medium text-sm">{t("settings.mpvConfigDir")}</Text>
+          <Text class="text-muted-foreground text-xs">
+            {t("settings.mpvConfigDirHint", { path: ConfigStore.defaultMpvConfigDir() })}
+          </Text>
+          <View class="flex-row items-center gap-2">
+            <View class="flex-1 min-w-0">
+              <Input
+                value={playbackMpvConfigDir()}
+                placeholder={t("settings.mpvConfigDirPlaceholder")}
+                onChange={(e) => {
+                  playbackMpvConfigDir.set(e.value);
+                  persistAppConfig();
+                }}
+              />
+            </View>
+            <Button
+              label={pickingDir() === "mpv" ? t("settings.choosing") : t("settings.chooseFolder")}
+              icon="folder"
+              size="sm"
+              variant="default"
+              disabled={pickingDir() !== null}
+              onPress={() => void handlePickMpvConfigDir()}
+            />
+            {!playbackMpvConfigDir() ? (
+              <Button
+                label={t("settings.useDefaultMpvDir")}
+                size="sm"
+                variant="outline"
+                onPress={() => {
+                  playbackMpvConfigDir.set(ConfigStore.defaultMpvConfigDir());
+                  persistAppConfig();
+                  toast(t("settings.defaultMpvDirSelected"));
+                }}
+              />
+            ) : (
+              <Button
+                label={t("settings.remove")}
+                size="sm"
+                variant="ghost"
+                onPress={() => {
+                  playbackMpvConfigDir.set("");
+                  persistAppConfig();
+                }}
+              />
+            )}
+          </View>
+        </View>
+      </View>
+    </View>
+  );
+}

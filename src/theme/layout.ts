@@ -1,4 +1,11 @@
 export const uiLayout = {
+  settingsPage: {
+    sidebarWidth: 230,
+    contentMaxWidth: 720,
+    inspectorWidth: 380,
+    narrowBreakpoint: 900,
+    swatchDotSize: 16,
+  },
   settingsModal: {
     maxWidth: 880,
     maxHeightRatio: 0.85,
