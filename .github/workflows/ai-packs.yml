@@ -29,22 +29,24 @@ jobs:
       - name: Install p7zip
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends p7zip-full
 
-      - name: Download and extract RIFE 4.22-lite and 4.26 ONNX models
-        env:
-          VSMLRT_VER: ${{ inputs.vsmlrt_version }}
+      - name: Download and repack RIFE 4.22-lite and 4.26 ONNX models
         run: |
-          mkdir -p dist/ai-packs raw-models stage-lite stage-hq
-          curl -fSL "https://github.com/AmusementClub/vs-mlrt/releases/download/${VSMLRT_VER}/models.${VSMLRT_VER}.7z" \
-            -o models.7z
-          7z x models.7z -oraw-models -r '*rife_v4.22_lite*' '*rife_v4.26.onnx' -y
+          mkdir -p dist/ai-packs raw-lite raw-hq stage-lite stage-hq
+          BASE="https://github.com/AmusementClub/vs-mlrt/releases/download/external-models"
+          curl -fSL "${BASE}/rife_v4.22_lite.7z" -o rife_v4.22_lite.7z
+          curl -fSL "${BASE}/rife_v4.26.7z" -o rife_v4.26.7z
+          7z x rife_v4.22_lite.7z -oraw-lite -y
+          7z x rife_v4.26.7z -oraw-hq -y
 
-          find raw-models -type f -name '*rife_v4.22_lite*' | while read -r f; do
+          find raw-lite -type f -name '*.onnx' | while read -r f; do
             sub="$(basename "$(dirname "$f")")"
+            if [ "$sub" = "raw-lite" ]; then sub="rife"; fi
             mkdir -p "stage-lite/${sub}"
             cp -v "$f" "stage-lite/${sub}/"
           done
-          find raw-models -type f -name 'rife_v4.26.onnx' | while read -r f; do
+          find raw-hq -type f -name '*.onnx' | while read -r f; do
             sub="$(basename "$(dirname "$f")")"
+            if [ "$sub" = "raw-hq" ]; then sub="rife"; fi
             mkdir -p "stage-hq/${sub}"
             cp -v "$f" "stage-hq/${sub}/"
           done
