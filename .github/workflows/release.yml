@@ -467,11 +467,28 @@ jobs:
             ${{ runner.os }}-x64-release-
 
       - name: Install mise and nsh
-        uses: jdx/mise-action@v2
-        with:
-          install_args: nsh
+        shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $miseVer = (Invoke-RestMethod -Uri "https://mise.jdx.dev/VERSION").Trim()
+          $miseZip = Join-Path $env:RUNNER_TEMP "mise.zip"
+          $miseDir = Join-Path $env:LOCALAPPDATA "mise-bin"
+          New-Item -ItemType Directory -Force -Path $miseDir | Out-Null
+          Invoke-WebRequest -UseBasicParsing `
+            -Uri "https://github.com/jdx/mise/releases/download/v$miseVer/mise-v$miseVer-windows-x64.zip" `
+            -OutFile $miseZip
+          Expand-Archive -LiteralPath $miseZip -DestinationPath $miseDir -Force
+          $miseExe = Get-ChildItem -Path $miseDir -Recurse -Filter "mise.exe" | Select-Object -First 1
+          if (-not $miseExe) { throw "mise.exe not found after extracting $miseZip" }
+          $miseBinDir = $miseExe.Directory.FullName
+          $shimsDir = Join-Path $env:LOCALAPPDATA "mise\shims"
+          echo "$miseBinDir" >> $env:GITHUB_PATH
+          echo "$shimsDir" >> $env:GITHUB_PATH
+          $env:PATH = "$miseBinDir;$shimsDir;$env:PATH"
+          mise trust
+          mise install nsh
+          nsh --version
 
       - name: Prepare pinned libmpv 0.42.0 x64 LGPL runtime
         shell: pwsh
