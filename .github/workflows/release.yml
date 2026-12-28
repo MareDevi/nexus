@@ -437,6 +437,74 @@ jobs:
           path: dist/arch-release/*
           if-no-files-found: error
 
+  package-windows:
+    name: Package Windows (x64 .zip)
+    needs: resolve-version
+    runs-on: windows-latest
+    env:
+      APP_VERSION: ${{ needs.resolve-version.outputs.version }}
+      CARGO_TERM_COLOR: always
+      MISE_DISABLE_TOOLS: rust
+      MISE_YES: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure shared CARGO_TARGET_DIR
+        shell: pwsh
+        run: echo "CARGO_TARGET_DIR=$PWD\target" >> $env:GITHUB_ENV
+
+      - name: Cache Rust and mise toolchains
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/AppData/Local/mise
+            target
+          key: ${{ runner.os }}-x64-release-${{ hashFiles('mise.toml', 'nsh.json', 'nsh.lock', 'ext/*/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-x64-release-
+
+      - name: Install mise and nsh
+        uses: jdx/mise-action@v2
+        with:
+          install_args: nsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare pinned libmpv 0.42.0 x64 LGPL runtime
+        shell: pwsh
+        run: |
+          $mpvDir = ./scripts/windows.ps1 libmpv-path
+          echo "LIBMPV_DIR=$mpvDir" >> $env:GITHUB_ENV
+          echo "$mpvDir" >> $env:GITHUB_PATH
+
+      - name: Package Windows portable directory
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/windows, dist/windows-release | Out-Null
+          nsh package --target windows --app-version "$env:APP_VERSION" --out dist/windows
+
+          $exe = Get-ChildItem -Path dist/windows -Recurse -Filter "Nexus.exe" | Select-Object -First 1
+          if (-not $exe) {
+            throw "Nexus.exe not found under dist/windows"
+          }
+          $appDir = $exe.Directory.FullName
+          Copy-Item -LiteralPath (Join-Path $env:LIBMPV_DIR "libmpv-2.dll") -Destination $appDir -Force
+
+          $zipOut = Join-Path (Resolve-Path dist/windows-release).Path "Nexus-$env:APP_VERSION-windows-x64.zip"
+          if (Test-Path -LiteralPath $zipOut) { Remove-Item -LiteralPath $zipOut -Force }
+          Compress-Archive -Path "$appDir\*" -DestinationPath $zipOut -CompressionLevel Optimal
+          Get-ChildItem -Path dist/windows-release
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: dist/windows-release/*
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release
     needs:
@@ -444,6 +512,7 @@ jobs:
       - package-linux
       - package-flatpak
       - package-arch
+      - package-windows
     runs-on: ubuntu-latest
     steps:
       - name: Download packaged artifacts
@@ -461,7 +530,7 @@ jobs:
       - name: Upload combined release bundle artifact
         uses: actions/upload-artifact@v4
         with:
-          name: nexus-${{ needs.resolve-version.outputs.version }}-linux-release
+          name: nexus-${{ needs.resolve-version.outputs.version }}-release
           path: release-assets/*
 
       - name: Publish GitHub Release
@@ -479,6 +548,7 @@ jobs:
             ```
 
             ### Runtime & License Notes
-            - Requires **Linux (`x86_64`)** with **GTK 4.16+** and **`libmpv`** (including the AppImage, which uses the host GTK 4 and `libmpv`; use Flatpak when a `.flatpak` bundle is available on older-GTK distributions).
+            - **Linux (`x86_64`)**: Requires GTK 4.16+ and `libmpv` (including the AppImage, which uses the host GTK 4 and `libmpv`; use Flatpak when a `.flatpak` bundle is available on older-GTK distributions).
+            - **Windows (`x64`)**: Experimental portable `.zip` with `libmpv 0.42.0` (LGPL) bundled beside `Nexus.exe`. Extract and run `Nexus.exe`.
             - Nexus source code is licensed under MIT; bundled shaders and dynamically linked / bundled system libraries (`libmpv`, `GTK 4`) remain under their respective upstream open-source licenses (see `assets/shaders/THIRD_PARTY_LICENSES.md`).
           files: release-assets/*
