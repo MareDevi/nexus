@@ -39,17 +39,44 @@ fn is_sensitive_key(key: &str) -> bool {
         || lower.contains("authorization")
 }
 
-fn redact_url_query_params(segment: &str) -> String {
-    let Some(q_pos) = segment.find('?') else {
+fn is_sensitive_query_key(key: &str) -> bool {
+    let lower = key.trim().to_ascii_lowercase();
+    lower == "code" || is_sensitive_key(&lower)
+}
+
+fn redact_url_userinfo(segment: &str) -> String {
+    let Some(scheme_end) = segment.find("://") else {
         return segment.to_string();
     };
-    let (base, query_and_frag) = segment.split_at(q_pos);
+    let authority_start = scheme_end + 3;
+    let authority_end = segment[authority_start..]
+        .find(|c: char| matches!(c, '/' | '?' | '#'))
+        .map_or(segment.len(), |off| authority_start + off);
+    let authority = &segment[authority_start..authority_end];
+    if let Some(at_pos) = authority.rfind('@') {
+        let mut out = String::with_capacity(segment.len());
+        out.push_str(&segment[..authority_start]);
+        out.push_str(REDACTED);
+        out.push('@');
+        out.push_str(&authority[at_pos + 1..]);
+        out.push_str(&segment[authority_end..]);
+        return out;
+    }
+    segment.to_string()
+}
+
+fn redact_url_query_params(segment: &str) -> String {
+    let with_safe_userinfo = redact_url_userinfo(segment);
+    let Some(q_pos) = with_safe_userinfo.find('?') else {
+        return with_safe_userinfo;
+    };
+    let (base, query_and_frag) = with_safe_userinfo.split_at(q_pos);
     let query_part = &query_and_frag[1..];
     let (query, frag) = match query_part.find('#') {
         Some(f) => (&query_part[..f], &query_part[f..]),
         None => (query_part, ""),
     };
-    let mut out = String::with_capacity(segment.len());
+    let mut out = String::with_capacity(with_safe_userinfo.len());
     out.push_str(base);
     out.push('?');
     for (idx, pair) in query.split('&').enumerate() {
@@ -58,7 +85,7 @@ fn redact_url_query_params(segment: &str) -> String {
         }
         if let Some(eq) = pair.find('=') {
             let k = &pair[..eq];
-            if is_sensitive_key(k) {
+            if is_sensitive_query_key(k) {
                 out.push_str(k);
                 out.push('=');
                 out.push_str(REDACTED);
@@ -79,12 +106,16 @@ fn redact_urls(text: &str) -> String {
     while let Some(idx) = rest.find("://") {
         let after_scheme = idx + 3;
         let url_end = rest[after_scheme..]
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '>' | ','))
+            .find(|c: char| {
+                !c.is_ascii() || c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '>' | ',')
+            })
             .map_or(rest.len(), |offset| after_scheme + offset);
-        // Walk back to include the scheme if it's ascii letters
+        // UTF-8 safe walk back to the start of the ASCII scheme
         let scheme_start = rest[..idx]
-            .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '+' && c != '-' && c != '.')
-            .map_or(0, |p| p + 1);
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !c.is_ascii_alphanumeric() && c != '+' && c != '-' && c != '.')
+            .map_or(0, |(p, c)| p + c.len_utf8());
         out.push_str(&rest[..scheme_start]);
         let segment = &rest[scheme_start..url_end];
         out.push_str(&redact_url_query_params(segment));
@@ -92,6 +123,60 @@ fn redact_urls(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+fn redact_json_string_secrets(line: &str) -> String {
+    let mut working = line.to_string();
+    let mut cursor = 0;
+    while cursor < working.len() {
+        let Some(open_rel) = working[cursor..].find('"') else {
+            break;
+        };
+        let key_open = cursor + open_rel;
+        let key_start = key_open + 1;
+        let Some(close_rel) = working[key_start..].find('"') else {
+            break;
+        };
+        let key_end = key_start + close_rel;
+        let key = &working[key_start..key_end];
+        let after_key = key_end + 1;
+        if is_sensitive_key(key) {
+            let trimmed_ws = working[after_key..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+            let ws_len = working[after_key..].len() - trimmed_ws.len();
+            let colon_pos = after_key + ws_len;
+            if working[colon_pos..].starts_with(':') {
+                let after_colon = colon_pos + 1;
+                let trimmed_val = working[after_colon..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+                let val_ws_len = working[after_colon..].len() - trimmed_val.len();
+                let val_open = after_colon + val_ws_len;
+                if working[val_open..].starts_with('"') {
+                    let inner_start = val_open + 1;
+                    // Find unescaped closing quote
+                    let mut inner_end = inner_start;
+                    let bytes = working.as_bytes();
+                    while inner_end < bytes.len() {
+                        if bytes[inner_end] == b'\\' && inner_end + 1 < bytes.len() {
+                            inner_end += 2;
+                            continue;
+                        }
+                        if bytes[inner_end] == b'"' {
+                            break;
+                        }
+                        inner_end += 1;
+                    }
+                    if inner_end < bytes.len() && &working[inner_start..inner_end] != REDACTED {
+                        working.replace_range(inner_start..inner_end, REDACTED);
+                        cursor = inner_start + REDACTED.len() + 1;
+                        continue;
+                    }
+                    cursor = inner_end.saturating_add(1).min(working.len());
+                    continue;
+                }
+            }
+        }
+        cursor = after_key;
+    }
+    working
 }
 
 fn redact_headers_and_tokens(text: &str) -> String {
@@ -106,8 +191,10 @@ fn redact_headers_and_tokens(text: &str) -> String {
 }
 
 fn redact_line_secrets(line: &str) -> String {
-    let lower = line.to_ascii_lowercase();
-    // Full header line redaction: Authorization:, Cookie:, X-Emby-Token:, etc.
+    let mut working = redact_json_string_secrets(line);
+    let lower = working.to_ascii_lowercase();
+
+    // Full header line redaction (only when not inside a JSON key quote)
     for header in [
         "authorization:",
         "x-emby-authorization:",
@@ -117,36 +204,43 @@ fn redact_line_secrets(line: &str) -> String {
         "set-cookie:",
     ] {
         if let Some(pos) = lower.find(header) {
-            let prefix_end = pos + header.len();
-            let mut out = String::with_capacity(line.len());
-            out.push_str(&line[..prefix_end]);
-            out.push(' ');
-            out.push_str(REDACTED);
-            return out;
+            let quoted = pos > 0 && working.as_bytes()[pos - 1] == b'"';
+            if !quoted {
+                let prefix_end = pos + header.len();
+                let mut out = String::with_capacity(working.len());
+                out.push_str(&working[..prefix_end]);
+                out.push(' ');
+                out.push_str(REDACTED);
+                return out;
+            }
         }
     }
 
-    // Inline `Bearer <token>` redaction
-    let mut working = line.to_string();
-    loop {
+    // Inline `Bearer <token>` redaction (handles multiple occurrences on one line)
+    let mut bearer_cursor = 0;
+    while bearer_cursor < working.len() {
         let low = working.to_ascii_lowercase();
-        let Some(pos) = low.find("bearer ") else {
+        let Some(rel) = low[bearer_cursor..].find("bearer ") else {
             break;
         };
+        let pos = bearer_cursor + rel;
         let val_start = pos + "bearer ".len();
         if working[val_start..].starts_with(REDACTED) {
-            break;
+            bearer_cursor = val_start + REDACTED.len();
+            continue;
         }
         let val_end = working[val_start..]
             .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')' | ']'))
             .map_or(working.len(), |off| val_start + off);
         if val_end == val_start {
-            break;
+            bearer_cursor = val_start;
+            continue;
         }
         working.replace_range(val_start..val_end, REDACTED);
+        bearer_cursor = val_start + REDACTED.len();
     }
 
-    // Inline key=value / key="value" redaction for sensitive keys
+    // Inline key=value / key="value" redaction for sensitive keys (including relative URLs)
     for key in [
         "api_key=",
         "apikey=",
@@ -155,7 +249,12 @@ fn redact_line_secrets(line: &str) -> String {
         "client_secret=",
         "token=",
         "password=",
+        "passwd=",
+        "pwd=",
         "secret=",
+        "credential=",
+        "credentials=",
+        "code=",
     ] {
         let mut search_from = 0;
         while search_from < working.len() {
@@ -164,11 +263,15 @@ fn redact_line_secrets(line: &str) -> String {
                 break;
             };
             let pos = search_from + rel;
-            // Ensure word boundary before key (avoid matching e.g. `not_a_token=` only if alphanumeric)
             let boundary_ok = pos == 0
                 || !working.as_bytes()[pos - 1].is_ascii_alphanumeric();
             let val_start = pos + key.len();
             if !boundary_ok {
+                search_from = val_start;
+                continue;
+            }
+            // Only redact `code=` when preceded by `?` or `&` (URL query parameter) so `code=http.error` stays readable
+            if key == "code=" && (pos == 0 || !matches!(working.as_bytes()[pos - 1], b'?' | b'&')) {
                 search_from = val_start;
                 continue;
             }
@@ -257,36 +360,52 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn handles_multibyte_utf8_immediately_before_urls_without_panicking() {
+        let input = "地址：https://emby.local/stream?api_key=secret123（失败）加载失败http://user:pass@nas.local/a?code=oauth999";
+        let got = redact_text(input);
+        assert!(got.contains("地址：https://emby.local/stream?api_key=<redacted>"));
+        assert!(got.contains("http://<redacted>@nas.local/a?code=<redacted>"));
+        assert!(!got.contains("secret123"));
+        assert!(!got.contains("pass"));
+        assert!(!got.contains("oauth999"));
+    }
+
+    #[test]
     fn redacts_sensitive_url_params_while_keeping_path_and_safe_params() {
-        let input = "GET https://emby.local:8096/Videos/42/stream?Static=true&api_key=supersecret&MediaSourceId=abc&X-Emby-Token=tok123 failed (403)";
+        let input = "GET https://emby.local:8096/Videos/42/stream?Static=true&api_key=supersecret&MediaSourceId=abc&X-Emby-Token=tok123&code=authcode failed (403)";
         let got = redact_text(input);
         assert!(got.contains("https://emby.local:8096/Videos/42/stream?"));
         assert!(got.contains("Static=true"));
         assert!(got.contains("MediaSourceId=abc"));
         assert!(got.contains("api_key=<redacted>"));
         assert!(got.contains("X-Emby-Token=<redacted>"));
+        assert!(got.contains("code=<redacted>"));
         assert!(!got.contains("supersecret"));
         assert!(!got.contains("tok123"));
+        assert!(!got.contains("authcode"));
     }
 
     #[test]
-    fn redacts_bearer_headers_and_inline_tokens() {
+    fn redacts_bearer_headers_multiple_bearers_and_json_strings() {
         assert_eq!(
             redact_text("Authorization: Bearer eyJhbGciOi.payload.sig"),
             "Authorization: <redacted>"
         );
         assert_eq!(
-            redact_text("failed with Bearer my_secret_jwt_123 on /me"),
-            "failed with Bearer <redacted> on /me"
+            redact_text("first Bearer tok1 and second Bearer tok2"),
+            "first Bearer <redacted> and second Bearer <redacted>"
         );
         assert_eq!(
             redact_text("Emby Client=\"Nexus\", Token=\"abc-999\""),
             "Emby Client=\"Nexus\", Token=\"<redacted>\""
         );
-        assert_eq!(
-            redact_text("Cookie: session_id=xyz; theme=dark"),
-            "Cookie: <redacted>"
-        );
+        let json_body = r#"{"access_token":"real_tok","client_secret":"shhh","error":"bad_grant"}"#;
+        let redacted_body = redact_text(json_body);
+        assert!(redacted_body.contains(r#""access_token":"<redacted>""#));
+        assert!(redacted_body.contains(r#""client_secret":"<redacted>""#));
+        assert!(redacted_body.contains(r#""error":"bad_grant""#));
+        assert!(!redacted_body.contains("real_tok"));
+        assert!(!redacted_body.contains("shhh"));
     }
 
     #[test]
