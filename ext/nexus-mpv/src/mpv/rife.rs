@@ -484,6 +484,27 @@ fn escape_py_path(path: &Path) -> String {
         .replace('"', "\\\"")
 }
 
+/// Ensures `vsmlrt.py` handles both `bytes` (API 3 / dtBinary) and `str` (API 4 / dtUtf8)
+/// returned by `Version()["path"]` and `DeviceProperties()["name"]`.
+fn ensure_vsmlrt_str_compat(packs_dir: &Path) {
+    let vsmlrt_py = packs_dir.join("runtime/vsmlrt.py");
+    let Ok(content) = fs::read_to_string(&vsmlrt_py) else {
+        return;
+    };
+    let updated = content
+        .replace(
+            "return os.path.dirname(path).decode()",
+            "return os.path.dirname(path.decode() if isinstance(path, bytes) else path)",
+        )
+        .replace(
+            "device_name = core.trt.DeviceProperties(device_id)[\"name\"].decode()",
+            "_dn = core.trt.DeviceProperties(device_id)[\"name\"]; device_name = _dn.decode() if isinstance(_dn, bytes) else _dn",
+        );
+    if updated != content {
+        let _ = fs::write(&vsmlrt_py, updated);
+    }
+}
+
 fn vsmlrt_backend_expr(backend: ResolvedBackend, cache_dir: &Path) -> String {
     let escaped_cache = escape_py_path(cache_dir);
     match backend {
@@ -861,6 +882,7 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
             })
             .to_string()
         } else {
+            ensure_vsmlrt_str_compat(&packs_dir);
             let python_bin = resolve_managed_python(&packs_dir);
             let backend_dir = packs_dir.join("backends").join(backend.as_str());
             let script = build_prewarm_vsmlrt_script(&cfg, &packs_dir, backend);
@@ -1080,6 +1102,7 @@ pub unsafe fn apply_rife_command(handle: *mut mpv_handle, args: &JsonValue) -> R
                     .map_err(|e| format!("create ai packs dir failed: {e}"))?;
             }
 
+            ensure_vsmlrt_str_compat(&packs_dir);
             let script_path = packs_dir.join("nexus_ai_interp.vpy");
             fs::write(&script_path, generate_vsmlrt_script(&cfg, &packs_dir, backend))
                 .map_err(|e| format!("write vs-mlrt script failed: {e}"))?;

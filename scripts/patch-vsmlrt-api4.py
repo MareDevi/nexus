@@ -75,10 +75,12 @@ def apply_common_api4_transforms(text: str) -> str:
         text,
     )
 
-    # propSetData(..., paReplace|paAppend) -> mapSetData(..., dtUtf8, maReplace|maAppend)
+    # propSetData(..., paReplace|paAppend) -> mapSetData(..., dtBinary, maReplace|maAppend)
+    # Upstream vsmlrt.py calls .decode() on Version()["path"] and DeviceProperties()["name"],
+    # expecting bytes as returned by VapourSynth API 3.
     text = re.sub(
         r"vsapi->propSetData\(([^;]+?),\s*pa(Replace|Append)\s*\)",
-        r"vsapi->mapSetData(\1, dtUtf8, ma\2)",
+        r"vsapi->mapSetData(\1, dtBinary, ma\2)",
         text,
         flags=re.S,
     )
