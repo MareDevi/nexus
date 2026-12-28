@@ -66,6 +66,7 @@ export function toMediaBrowserCard(
     resumeSeconds: seconds(item.UserData?.PlaybackPositionTicks),
     isFavorite: Boolean(item.UserData?.IsFavorite),
     isPlayed: Boolean(item.UserData?.Played),
+    providerIds: item.ProviderIds,
     image(size) {
       if (!url) return null;
       if (size === "logo") {

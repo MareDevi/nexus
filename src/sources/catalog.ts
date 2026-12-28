@@ -6,6 +6,13 @@ export interface CatalogPage<T> {
 
 export type LibrarySortKey = "DateCreated" | "CommunityRating" | "ProductionYear" | "SortName";
 
+export interface MergedWorkSource {
+  sourceId: string;
+  sourceName: string;
+  serverKind: "emby" | "jellyfin";
+  itemId: string;
+}
+
 export interface MediaCard {
   id: string;
   title: string;
@@ -22,6 +29,10 @@ export interface MediaCard {
   durationSeconds?: number;
   isFavorite?: boolean;
   isPlayed?: boolean;
+  sourceId?: string;
+  sourceName?: string;
+  providerIds?: Record<string, string>;
+  mergedSources?: MergedWorkSource[];
   image: (size: "portrait" | "landscape" | "hero" | "logo") => string | null;
 }
 
