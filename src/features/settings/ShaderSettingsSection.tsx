@@ -15,6 +15,7 @@ import {
   clonePresetToCustom,
   detectPipelineWarnings,
   formatShaderSummary,
+  resolveActiveShaderPreset,
   resolveAllShaderPresets,
   validateShaderShortcut,
   type CustomShaderPreset,
@@ -22,6 +23,14 @@ import {
   type ShaderRole,
   type ShaderTier,
 } from "../player/shaders";
+import {
+  refreshRifeCapabilities,
+  RIFE_BACKENDS,
+  rifeCapabilities,
+  rifePrefs,
+  shouldWarnRifeHeavyShader,
+  updateRifePrefs,
+} from "../player/rife";
 
 type RoleFilter = "all" | ShaderRole;
 
@@ -619,6 +628,84 @@ export function ShaderSettingsSection() {
               </View>
             );
           })}
+        </View>
+
+        <Separator />
+
+        {/* RIFE Frame Interpolation (vs-mlrt) */}
+        <View class="gap-2.5">
+          <View class="flex-row items-center justify-between gap-2 flex-wrap">
+            <View class="flex-1 min-w-0 gap-0.5">
+              <Text class="text-foreground font-semibold text-sm">{t("rife.title")}</Text>
+              <Text class="text-muted-foreground text-xs">{t("rife.desc")}</Text>
+            </View>
+            <Button
+              label={t("rife.probe")}
+              size="sm"
+              variant="outline"
+              onPress={() => refreshRifeCapabilities()}
+            />
+          </View>
+
+          {(() => {
+            const caps = rifeCapabilities() ?? refreshRifeCapabilities();
+            const prefs = rifePrefs();
+            const canEnable = caps.mpvVapourSynthSupported;
+            const activeShaders = resolveActiveShaderPreset(playbackShaders()).shaders;
+            const heavyWarn = shouldWarnRifeHeavyShader(prefs.enabled, activeShaders);
+            return (
+              <View class="rounded-md border border-border p-3 gap-2.5">
+                <View class="flex-row items-center justify-between gap-2 flex-wrap">
+                  <View class="flex-row items-center gap-2 flex-wrap">
+                    <Badge
+                      label={caps.mpvVapourSynthSupported ? t("rife.mpvSupported") : t("rife.mpvUnsupported")}
+                      variant={caps.mpvVapourSynthSupported ? "secondary" : "destructive"}
+                    />
+                    <Text class="text-xs text-muted-foreground">
+                      {caps.availableBackends.length > 0
+                        ? t("rife.backendsDetected", { list: caps.availableBackends.join(", ") })
+                        : t("rife.backendsNone")}
+                    </Text>
+                  </View>
+                  <Button
+                    label={prefs.enabled ? t("rife.enabled") : t("rife.disabled")}
+                    size="sm"
+                    variant={prefs.enabled ? "default" : "outline"}
+                    disabled={!canEnable}
+                    onPress={() => updateRifePrefs({ enabled: !prefs.enabled })}
+                  />
+                </View>
+
+                <View class="flex-row items-center gap-2 flex-wrap">
+                  <Text class="text-xs text-muted-foreground">{t("rife.mode")}</Text>
+                  {(["2x", "60fps"] as const).map((m) => (
+                    <Button
+                      label={m}
+                      size="xs"
+                      variant={prefs.mode === m ? "secondary" : "outline"}
+                      disabled={!canEnable}
+                      onPress={() => updateRifePrefs({ mode: m })}
+                    />
+                  ))}
+                  <Text class="text-xs text-muted-foreground">{t("rife.backend")}</Text>
+                  {RIFE_BACKENDS.map((b) => (
+                    <Button
+                      label={b}
+                      size="xs"
+                      variant={prefs.backend === b ? "secondary" : "outline"}
+                      disabled={!canEnable}
+                      onPress={() => updateRifePrefs({ backend: b })}
+                    />
+                  ))}
+                </View>
+
+                <Text class="text-xs text-muted-foreground">{t("rife.copyBackNotice")}</Text>
+                {heavyWarn ? (
+                  <Text class="text-xs text-destructive">{t("rife.heavyShaderHint")}</Text>
+                ) : null}
+              </View>
+            );
+          })()}
         </View>
       </View>
     </View>

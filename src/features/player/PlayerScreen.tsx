@@ -24,6 +24,7 @@ import {
 } from "nsh-shadcn";
 import { MpvSurface, type MpvErrorEvent, type MpvOutputEvent } from "./MpvSurface";
 import { DanmakuOverlay } from "./DanmakuOverlay";
+import { rifePrefs } from "./rife";
 import {
   clearDanmakuSession,
   danmakuComments,
@@ -302,6 +303,11 @@ export function PlayerScreen(props: PlayerScreenProps) {
 
   effect(() => {
     danmakuRef?.command("setConfig", danmakuPrefs() as unknown as Record<string, unknown>);
+  });
+
+  effect(() => {
+    const rife = rifePrefs();
+    surfaceRef?.command("setRife", rife as unknown as Record<string, unknown>);
   });
 
   function sendCommand(name: string, args: Record<string, unknown> = {}) {

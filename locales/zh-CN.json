@@ -751,5 +751,22 @@
     "loading": "正在匹配弹幕…",
     "searchPlaceholder": "输入番剧名手动搜索匹配…",
     "searchAction": "搜索"
+  },
+  "rife": {
+    "title": "RIFE 实时补帧（vs-mlrt）",
+    "desc": "通过 VapourSynth + vs-mlrt 对低帧率视频进行实时插帧。",
+    "probe": "重新检测环境",
+    "mpvSupported": "libmpv 已支持 VapourSynth",
+    "mpvUnsupported": "当前系统 libmpv 未编译 VapourSynth 支持，无法启用补帧",
+    "backendsDetected": "检测到后端：%{list}",
+    "backendsNone": "未检测到 vs-mlrt 插件（需安装 vsncnn-vk / vstrt / vsov 等）",
+    "enable": "启用 RIFE 补帧",
+    "enabled": "已启用",
+    "disabled": "已关闭",
+    "mode": "目标帧率",
+    "backend": "推理后端",
+    "bypass4k": "超过 1080p 自动旁路",
+    "copyBackNotice": "性能代价：启用 RIFE 时将自动切换至 auto-copy 硬解（退出解码端零拷贝），关闭后自动恢复原硬解模式。",
+    "heavyShaderHint": "提示：当前同时启用了高负载超分着色器与 RIFE 补帧，GPU 负载将显著上升。"
   }
 }
