@@ -364,11 +364,18 @@ pub fn is_valid_builtin_shader_name(name: &str) -> bool {
     true
 }
 
-/// Materializes all embedded built-in shaders into `target_dir` if missing or size-mismatched.
+/// Materializes missing or outdated embedded shaders into `target_dir`.
 pub fn materialize_embedded_shaders_to(target_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    materialize_shaders(target_dir, EMBEDDED_BUILTIN_SHADERS)
+}
+
+fn materialize_shaders(
+    target_dir: &std::path::Path,
+    shaders: &[(&str, &[u8])],
+) -> Result<std::path::PathBuf, String> {
     std::fs::create_dir_all(target_dir)
         .map_err(|e| format!("failed to create shaders dir {}: {e}", target_dir.display()))?;
-    for &(name, bytes) in EMBEDDED_BUILTIN_SHADERS {
+    for &(name, bytes) in shaders {
         let dest = target_dir.join(name);
         let needs_write = match std::fs::metadata(&dest) {
             Ok(meta) if meta.is_file() && meta.len() == bytes.len() as u64 => {
@@ -461,6 +468,39 @@ pub fn resolve_builtin_shader_paths(
     Ok(resolved)
 }
 
+#[cfg(windows)]
+fn d3d11_artcnn_source(source: &str) -> String {
+    // mpv drops the file-level #extension, but shaderc still defines its macro.
+    // Select the existing FP32 fallback in each hook.
+    let mut shader = source.replace(
+        "#ifdef GL_EXT_shader_explicit_arithmetic_types_float16",
+        "#if 0",
+    );
+    // Only Depth-To-Space writes back to single-channel LUMA. Saved layers need RGBA.
+    if let Some(start) = shader.rfind("(Depth-To-Space)") {
+        let output = shader[start..].replacen("//!COMPONENTS 4", "//!COMPONENTS 1", 1);
+        shader.replace_range(start.., &output);
+    }
+    shader
+}
+
+#[cfg(windows)]
+fn prepare_d3d11_shaders(paths: &mut [std::path::PathBuf], cache: &std::path::Path) -> Result<(), String> {
+    for path in paths {
+        let Some(name @ ("ArtCNN_C4F16.glsl" | "ArtCNN_C4F32.glsl")) =
+            path.file_name().and_then(|n| n.to_str())
+        else {
+            continue;
+        };
+        let source = std::fs::read_to_string(&*path)
+            .map_err(|e| format!("failed to read {name}: {e}"))?;
+        let shader = d3d11_artcnn_source(&source);
+        materialize_shaders(cache, &[(name, shader.as_bytes())])?;
+        *path = cache.join(name);
+    }
+    Ok(())
+}
+
 /// Atomically replaces `glsl-shaders` on a live `mpv_handle` using `MPV_FORMAT_NODE_ARRAY`.
 /// Atomic and immune to `:` characters inside filesystem paths.
 #[cfg(any(target_os = "linux", windows))]
@@ -470,6 +510,12 @@ pub unsafe fn apply_builtin_shaders(
     filenames: &[String],
 ) -> Result<String, String> {
     let paths = resolve_builtin_shader_paths(shaders_dir, filenames)?;
+    #[cfg(windows)]
+    let paths = {
+        let mut paths = paths;
+        prepare_d3d11_shaders(&mut paths, &default_materialized_shaders_dir().join("d3d11"))?;
+        paths
+    };
     let c_prop = CString::new("glsl-shaders").unwrap();
     let mut c_strings = Vec::with_capacity(paths.len());
     for path in &paths {
@@ -974,6 +1020,28 @@ mod tests {
 
             mpv_terminate_destroy(handle);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn d3d11_artcnn_uses_fp32_and_only_reduces_final_luma() {
+        let dir = std::env::temp_dir().join(format!("nexus-artcnn-{}", std::process::id()));
+        materialize_embedded_shaders_to(&dir).unwrap();
+        let files = ["ArtCNN_C4F16.glsl", "ArtCNN_C4F32.glsl", "CfL_Prediction.glsl"].map(String::from);
+        let mut paths = resolve_builtin_shader_paths(&dir, &files).unwrap();
+        let original = paths.clone();
+        prepare_d3d11_shaders(&mut paths, &dir.join("d3d11")).unwrap();
+        assert_eq!(paths[2], original[2]);
+        for i in 0..2 {
+            assert_ne!(paths[i], original[i]);
+            let shader = std::fs::read_to_string(&paths[i]).unwrap();
+            assert!(!shader.contains("#ifdef GL_EXT_shader_explicit_arithmetic_types_float16"));
+            let hooks: Vec<_> = shader.split("//!DESC").skip(1).collect();
+            assert_eq!(hooks.len(), 8);
+            assert!(hooks[..7].iter().all(|h| h.contains("//!COMPONENTS 4")));
+            assert!(hooks[7].contains("//!COMPONENTS 1"));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
