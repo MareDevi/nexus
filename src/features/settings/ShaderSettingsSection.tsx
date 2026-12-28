@@ -87,6 +87,12 @@ export function ShaderSettingsSection() {
   const roleFilter = signal<RoleFilter>("all");
   const shaderSearch = signal<string>("");
 
+  if (!rifeCapabilities()) {
+    queueMicrotask(() => {
+      if (!rifeCapabilities()) refreshRifeCapabilities();
+    });
+  }
+
   effect(() => {
     const active = Boolean(recordingPresetId()) && !isExternal();
     shaderShortcutRecording.set(active);
@@ -648,7 +654,14 @@ export function ShaderSettingsSection() {
           </View>
 
           {(() => {
-            const caps = rifeCapabilities() ?? refreshRifeCapabilities();
+            const caps = rifeCapabilities() ?? {
+              mpvVapourSynthSupported: false,
+              vsmlrtAvailable: false,
+              availableBackends: [],
+              rifeDataDir: "",
+              modelsDir: "",
+              detectedModels: [],
+            };
             const prefs = rifePrefs();
             const canEnable = caps.mpvVapourSynthSupported;
             const activeShaders = resolveActiveShaderPreset(playbackShaders()).shaders;

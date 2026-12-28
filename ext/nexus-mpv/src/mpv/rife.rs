@@ -106,6 +106,10 @@ pub fn resolve_rife_data_dir() -> PathBuf {
 /// Probes whether the linked `libmpv` has VapourSynth filter support compiled in.
 pub fn probe_mpv_vapoursynth_support() -> bool {
     unsafe {
+        #[cfg(target_os = "linux")]
+        {
+            libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
+        }
         let handle = mpv::mpv_create();
         if handle.is_null() {
             return false;
@@ -114,7 +118,6 @@ pub fn probe_mpv_vapoursynth_support() -> bool {
         let _ = mpv::set_option_str(handle, "ao", "null");
         let _ = mpv::set_option_str(handle, "config", "no");
         let supported = if mpv::mpv_initialize(handle) >= 0 {
-            // Query mpv's built-in filter list or test option syntax for vapoursynth
             mpv::get_property_str(handle, "vf-help")
                 .map(|help| help.contains("vapoursynth"))
                 .unwrap_or(false)
