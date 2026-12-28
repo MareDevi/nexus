@@ -9,6 +9,7 @@ import {
   fetchSeriesEpisodes,
   fetchSimilarItems,
   hideItemFromResume,
+  resolveLogoImageUrl,
   searchMediaItems,
   setItemFavorite,
   setItemPlayed,
@@ -67,6 +68,9 @@ export function toMediaBrowserCard(
     isPlayed: Boolean(item.UserData?.Played),
     image(size) {
       if (!url) return null;
+      if (size === "logo") {
+        return resolveLogoImageUrl(url, item, 800, kind);
+      }
       if (size !== "portrait" && backdrop) {
         return buildImageUrl(url, item.Id, "Backdrop", backdrop, size === "hero" ? 1920 : 640, kind);
       }

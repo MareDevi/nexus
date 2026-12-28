@@ -22,7 +22,7 @@ export interface MediaCard {
   durationSeconds?: number;
   isFavorite?: boolean;
   isPlayed?: boolean;
-  image: (size: "portrait" | "landscape" | "hero") => string | null;
+  image: (size: "portrait" | "landscape" | "hero" | "logo") => string | null;
 }
 
 export interface Collection {

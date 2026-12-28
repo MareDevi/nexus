@@ -7,6 +7,7 @@ import { Button, PopoverContent, Skeleton, Switch } from "nsh-shadcn";
 import { MotionPopover } from "../../components/MotionPopover";
 import { activeHiddenHomeLibraryIds, setHomeLibraryVisible, showAllHomeLibraries } from "../../lib/config";
 import { HorizontalShelf } from "../../components/media/HorizontalShelf";
+import { MediaTitleLogo } from "../../components/media/MediaTitleLogo";
 import { PosterContextMenu } from "../../components/media/PosterContextMenu";
 import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
 import { duplicateItemIds } from "../../components/media/posterMotion";
@@ -221,12 +222,12 @@ export function HomeScreen(props: HomeScreenProps) {
                             {metaParts.join("  ·  ")}
                           </Text>
                         ) : null}
-                        <Text
-                          class="text-foreground font-semibold"
-                          style={{ fontSize: 46, lineHeight: 50 }}
-                        >
-                          {item.series ? `${item.series} · ${item.title}` : item.title}
-                        </Text>
+                        <MediaTitleLogo
+                          variant="hero"
+                          logoUrl={item.image("logo")}
+                          title={item.series ? `${item.series} · ${item.title}` : item.title}
+                          subtitle={item.series ? item.title : undefined}
+                        />
                         {item.overview ? (
                           <Text
                             class="text-foreground/80 line-clamp-2"

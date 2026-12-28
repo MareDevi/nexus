@@ -36,6 +36,19 @@ export const mediaLayout = {
     scrim: "linear-gradient(180deg, rgba(0,0,0,0.28) 0%, rgba(0,0,0,0.78) 100%)",
     activeScrim: "linear-gradient(180deg, rgba(0,0,0,0.14) 0%, rgba(0,0,0,0.62) 100%)",
   },
+  logo: {
+    heroWidth: 420,
+    heroHeight: 112,
+    detailWidth: 360,
+    detailHeight: 96,
+    heroTitle: 46,
+    heroTitleLineHeight: 50,
+    heroSubtitle: 15,
+    detailTitle: 36,
+    detailOriginalTitle: 17,
+    titleGap: 12,
+    subtitleGap: 6,
+  },
 } as const;
 
 export function visibleCards(width: number, cardWidth: number): number {

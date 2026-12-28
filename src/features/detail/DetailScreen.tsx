@@ -16,6 +16,7 @@ import {
   toast,
 } from "nsh-shadcn";
 import { HorizontalShelf } from "../../components/media/HorizontalShelf";
+import { MediaTitleLogo } from "../../components/media/MediaTitleLogo";
 import { PosterTile, posterTransition, type PosterPair } from "../../components/media/PosterTile";
 import { matchingPosterKey } from "../../components/media/posterMotion";
 import {
@@ -24,6 +25,7 @@ import {
   formatFileSizeBytes,
   formatPositionTicks,
   formatRuntimeTicks,
+  resolveLogoImageUrl,
   type EmbyMediaItem,
 } from "../../lib/emby/media";
 import { activeServer } from "../../lib/emby/store";
@@ -163,6 +165,7 @@ export function DetailScreen(props: DetailScreenProps) {
               serverUrl && backdropTag
                 ? buildImageUrl(serverUrl, item.Id, "Backdrop", backdropTag, 1920, serverKind)
                 : null;
+            const logoUrl = resolveLogoImageUrl(serverUrl, item, 800, serverKind);
 
             const allEps = detailEpisodes();
             const seasonNumbers = Array.from(
@@ -316,23 +319,17 @@ export function DetailScreen(props: DetailScreenProps) {
                       </View>
 
                       <View style={{ flex: 1, gap: 10 }}>
-                        <View
-                          style={{
-                            ...reveal.group(0),
-                            flexDirection: "row",
-                            alignItems: "baseline",
-                            gap: 12,
-                            flexWrap: "wrap",
-                          }}
-                        >
-                          <Text class="text-foreground font-semibold" style={{ fontSize: 36 }}>
-                            {item.Name}
-                          </Text>
-                          {item.OriginalTitle && item.OriginalTitle !== item.Name ? (
-                            <Text class="text-foreground/65" style={{ fontSize: 17 }}>
-                              {item.OriginalTitle}
-                            </Text>
-                          ) : null}
+                        <View style={reveal.group(0)}>
+                          <MediaTitleLogo
+                            variant="detail"
+                            logoUrl={logoUrl}
+                            title={item.Name}
+                            originalTitle={
+                              item.OriginalTitle && item.OriginalTitle !== item.Name
+                                ? item.OriginalTitle
+                                : undefined
+                            }
+                          />
                         </View>
 
                         <View class="gap-2.5" style={reveal.group(1)}>

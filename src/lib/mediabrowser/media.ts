@@ -73,6 +73,8 @@ export interface MediaItem extends WorkMetadata {
   UserData?: MediaUserData;
   ImageTags?: Record<string, string>;
   BackdropImageTags?: string[];
+  ParentLogoItemId?: string;
+  ParentLogoImageTag?: string;
 }
 
 export interface MediaSessionAuth {
@@ -123,7 +125,7 @@ export function formatBitrateMbps(bitrate?: number): string {
 export function buildImageUrl(
   rawUrl: string,
   itemId: string,
-  kind: "Primary" | "Backdrop",
+  kind: "Primary" | "Backdrop" | "Logo",
   tag?: string,
   maxWidth = 600,
   serverKind: MediaServerKind = "emby",
@@ -137,10 +139,34 @@ export function buildImageUrl(
   return `${baseUrl}${flavor.pathPrefix}/Items/${encodeURIComponent(itemId)}/Images/${kind}?${params.toString()}`;
 }
 
+export function resolveLogoImageUrl(
+  rawUrl: string,
+  item: Pick<MediaItem, "Id" | "ImageTags" | "ParentLogoItemId" | "ParentLogoImageTag">,
+  maxWidth = 800,
+  serverKind: MediaServerKind = "emby",
+): string | null {
+  if (!rawUrl) return null;
+  const logoTag = item.ImageTags?.Logo;
+  if (logoTag) {
+    return buildImageUrl(rawUrl, item.Id, "Logo", logoTag, maxWidth, serverKind);
+  }
+  if (item.ParentLogoItemId && item.ParentLogoImageTag) {
+    return buildImageUrl(
+      rawUrl,
+      item.ParentLogoItemId,
+      "Logo",
+      item.ParentLogoImageTag,
+      maxWidth,
+      serverKind,
+    );
+  }
+  return null;
+}
+
 export function buildEmbyImageUrl(
   rawUrl: string,
   itemId: string,
-  kind: "Primary" | "Backdrop",
+  kind: "Primary" | "Backdrop" | "Logo",
   tag?: string,
   maxWidth = 600,
 ): string {

@@ -2,6 +2,7 @@ import { expect, test } from "nsh/test";
 import type { FetchLike } from "./client";
 import {
   buildEmbyImageUrl,
+  buildImageUrl,
   fetchLatestItems,
   fetchLibraryItems,
   fetchNextUpItems,
@@ -9,10 +10,13 @@ import {
   formatFileSizeBytes,
   formatPositionTicks,
   formatRuntimeTicks,
+  resolveLogoImageUrl,
   searchEmbyItems,
   setItemFavorite,
   type EmbySessionAuth,
 } from "./media";
+import { toMediaCard } from "../../sources/emby/catalog";
+import { toJellyfinMediaCard } from "../../sources/jellyfin/catalog";
 
 const SESSION: EmbySessionAuth = {
   url: "http://192.168.1.8:8096/",
@@ -42,6 +46,37 @@ test("buildEmbyImageUrl constructs normalized image URL with tag and width", () 
   expect(buildEmbyImageUrl("192.168.1.8:8096/", "item-42", "Primary", "abc", 480)).toBe(
     "http://192.168.1.8:8096/emby/Items/item-42/Images/Primary?maxWidth=480&quality=90&tag=abc",
   );
+  expect(buildImageUrl("192.168.1.8:8096/", "item-42", "Logo", "logo-1", 800, "jellyfin")).toBe(
+    "http://192.168.1.8:8096/Items/item-42/Images/Logo?maxWidth=800&quality=90&tag=logo-1",
+  );
+});
+
+test("resolveLogoImageUrl and MediaCard.image('logo') prefer item Logo and fall back to ParentLogo", () => {
+  const movie = {
+    Id: "m-1",
+    Name: "重骑士",
+    Type: "Movie",
+    ImageTags: { Primary: "p1", Logo: "l1" },
+  };
+  expect(resolveLogoImageUrl("http://192.168.1.8:8096/", movie, 800, "emby")).toBe(
+    "http://192.168.1.8:8096/emby/Items/m-1/Images/Logo?maxWidth=800&quality=90&tag=l1",
+  );
+  expect(toMediaCard("http://192.168.1.8:8096/", movie).image("logo")).toBe(
+    "http://192.168.1.8:8096/emby/Items/m-1/Images/Logo?maxWidth=800&quality=90&tag=l1",
+  );
+
+  const episode = {
+    Id: "ep-9",
+    Name: "第九集",
+    Type: "Episode",
+    ParentLogoItemId: "series-7",
+    ParentLogoImageTag: "pl7",
+  };
+  expect(toJellyfinMediaCard("http://192.168.1.8:8096/", episode).image("logo")).toBe(
+    "http://192.168.1.8:8096/Items/series-7/Images/Logo?maxWidth=800&quality=90&tag=pl7",
+  );
+
+  expect(resolveLogoImageUrl("http://192.168.1.8:8096/", { Id: "m-2" })).toBeNull();
 });
 
 test("fetchLatestItems, fetchLibraryItems, searchEmbyItems, and setItemFavorite build exact queries", async () => {
