@@ -526,7 +526,7 @@ import vapoursynth as vs
 
 _RUNTIME_DIR = "{runtime}"
 _BACKEND_DIR = "{backend_dir}"
-_MODELS_DIR = "{models_dir}"
+_MODEL_DIR = "{model_dir}"
 for _p in (_RUNTIME_DIR, os.path.join(_RUNTIME_DIR, "site-packages")):
     if os.path.isdir(_p) and _p not in sys.path:
         sys.path.insert(0, _p)
@@ -534,14 +534,24 @@ for _p in (_RUNTIME_DIR, os.path.join(_RUNTIME_DIR, "site-packages")):
 core = vs.core
 for _plug_root in (os.path.join(_RUNTIME_DIR, "plugins"), _BACKEND_DIR):
     if os.path.isdir(_plug_root):
-        for _entry in os.listdir(_plug_root):
-            if _entry.endswith((".so", ".dll", ".dylib")):
+        for _entry in sorted(os.listdir(_plug_root)):
+            if _entry.startswith(("libvs", "vs", "libmisc")) and _entry.endswith((".so", ".dll", ".dylib")):
                 try:
                     core.std.LoadPlugin(os.path.join(_plug_root, _entry))
                 except vs.Error:
                     pass
 
+import vsmlrt
 from vsmlrt import Backend, RIFE, RIFEModel
+
+vsmlrt.models_path = _MODEL_DIR
+for _trt_cand in (
+    os.path.join(_BACKEND_DIR, "trtexec.exe" if os.name == "nt" else "trtexec"),
+    os.path.join(_BACKEND_DIR, "vsmlrt-cuda", "trtexec.exe" if os.name == "nt" else "trtexec"),
+):
+    if os.path.isfile(_trt_cand):
+        vsmlrt.trtexec_path = _trt_cand
+        break
 
 clip = video_in
 
@@ -561,7 +571,7 @@ clip = video_in
 "#,
         runtime = escape_py_path(&runtime_dir),
         backend_dir = escape_py_path(&backend_dir),
-        models_dir = escape_py_path(&models_dir),
+        model_dir = escape_py_path(&models_dir.join(cfg.quality.model_id())),
         sc = cfg.scene_threshold,
         model_enum = cfg.quality.vsmlrt_model_enum(),
     )
@@ -574,6 +584,7 @@ pub fn build_prewarm_vsmlrt_script(
 ) -> String {
     let runtime_dir = packs_dir.join("runtime");
     let backend_dir = packs_dir.join("backends").join(backend.as_str());
+    let model_dir = packs_dir.join("models").join(cfg.quality.model_id());
     let cache_dir = backend_cache_dir(packs_dir, backend);
     let backend_expr = vsmlrt_backend_expr(backend, &cache_dir);
 
@@ -584,6 +595,7 @@ import vapoursynth as vs
 
 _RUNTIME_DIR = "{runtime}"
 _BACKEND_DIR = "{backend_dir}"
+_MODEL_DIR = "{model_dir}"
 for _p in (_RUNTIME_DIR, os.path.join(_RUNTIME_DIR, "site-packages")):
     if os.path.isdir(_p) and _p not in sys.path:
         sys.path.insert(0, _p)
@@ -591,14 +603,24 @@ for _p in (_RUNTIME_DIR, os.path.join(_RUNTIME_DIR, "site-packages")):
 core = vs.core
 for _plug_root in (os.path.join(_RUNTIME_DIR, "plugins"), _BACKEND_DIR):
     if os.path.isdir(_plug_root):
-        for _entry in os.listdir(_plug_root):
-            if _entry.endswith((".so", ".dll", ".dylib")):
+        for _entry in sorted(os.listdir(_plug_root)):
+            if _entry.startswith(("libvs", "vs", "libmisc")) and _entry.endswith((".so", ".dll", ".dylib")):
                 try:
                     core.std.LoadPlugin(os.path.join(_plug_root, _entry))
                 except vs.Error:
                     pass
 
+import vsmlrt
 from vsmlrt import Backend, RIFE, RIFEModel
+
+vsmlrt.models_path = _MODEL_DIR
+for _trt_cand in (
+    os.path.join(_BACKEND_DIR, "trtexec.exe" if os.name == "nt" else "trtexec"),
+    os.path.join(_BACKEND_DIR, "vsmlrt-cuda", "trtexec.exe" if os.name == "nt" else "trtexec"),
+):
+    if os.path.isfile(_trt_cand):
+        vsmlrt.trtexec_path = _trt_cand
+        break
 
 clip = core.std.BlankClip(width=1920, height=1080, format=vs.RGBH, length=4, fpsnum=24000, fpsden=1001)
 out = RIFE(
@@ -615,11 +637,12 @@ print("PREWARM_OK")
 "#,
         runtime = escape_py_path(&runtime_dir),
         backend_dir = escape_py_path(&backend_dir),
+        model_dir = escape_py_path(&model_dir),
         model_enum = cfg.quality.vsmlrt_model_enum(),
     )
 }
 
-fn resolve_managed_python(packs_dir: &Path) -> Option<PathBuf> {
+fn resolve_managed_python(packs_dir: &Path) -> PathBuf {
     let candidates = if cfg!(windows) {
         vec![
             packs_dir.join("runtime/python.exe"),
@@ -631,7 +654,10 @@ fn resolve_managed_python(packs_dir: &Path) -> Option<PathBuf> {
             packs_dir.join("runtime/python3"),
         ]
     };
-    candidates.into_iter().find(|p| p.is_file())
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }))
 }
 
 struct PrewarmState {
@@ -698,23 +724,27 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
             })
             .to_string()
         } else {
-            let Some(python_bin) = resolve_managed_python(&packs_dir) else {
-                let msg = json!({
-                    "ok": false,
-                    "backend": backend.as_str(),
-                    "cachedEngines": 0,
-                    "detail": "托管运行时缺少内嵌解释器，请重新下载 AI 扩展包",
-                })
-                .to_string();
-                let mut guard = worker_state.lock().unwrap_or_else(|e| e.into_inner());
-                guard.result = Some(msg);
-                if let Some(waker) = guard.waker.take() {
-                    waker.wake();
-                }
-                return;
-            };
+            let python_bin = resolve_managed_python(&packs_dir);
+            let backend_dir = packs_dir.join("backends").join(backend.as_str());
             let script = build_prewarm_vsmlrt_script(&cfg, &packs_dir, backend);
-            match Command::new(&python_bin).args(["-c", &script]).output() {
+            let mut cmd = Command::new(&python_bin);
+            cmd.args(["-c", &script]);
+            #[cfg(target_os = "linux")]
+            {
+                let prev = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
+                let next = if prev.is_empty() {
+                    backend_dir.to_string_lossy().into_owned()
+                } else {
+                    format!("{}:{prev}", backend_dir.to_string_lossy())
+                };
+                cmd.env("LD_LIBRARY_PATH", next);
+            }
+            #[cfg(windows)]
+            {
+                let prev = std::env::var("PATH").unwrap_or_default();
+                cmd.env("PATH", format!("{};{prev}", backend_dir.to_string_lossy()));
+            }
+            match cmd.output() {
                 Ok(out) if out.status.success() => json!({
                     "ok": true,
                     "backend": backend.as_str(),
@@ -945,6 +975,8 @@ mod tests {
         for (backend, expected_expr) in cases {
             let script = generate_vsmlrt_script(&cfg, packs_dir, backend);
             assert!(script.contains("from vsmlrt import Backend, RIFE, RIFEModel"));
+            assert!(script.contains("vsmlrt.models_path = _MODEL_DIR"));
+            assert!(script.contains("vsmlrt.trtexec_path = _trt_cand"));
             assert!(script.contains("RIFEModel.v4_22_lite"));
             assert!(script.contains(expected_expr), "missing {expected_expr} for {backend:?}");
             assert!(script.contains("clip.height > 1088"));
