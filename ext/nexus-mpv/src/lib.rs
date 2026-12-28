@@ -45,6 +45,11 @@ impl MpvInfo {
     pub async fn prewarm_rife_engine(args_json: String) -> String {
         mpv::prewarm_rife_engine_async(args_json).await
     }
+
+    /// Returns live pre-cache state, elapsed seconds, and recent output log lines (JSON).
+    pub fn get_prewarm_status() -> String {
+        mpv::get_prewarm_status_json()
+    }
 }
 
 #[native_components(linux)]

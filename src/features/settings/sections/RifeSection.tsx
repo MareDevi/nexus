@@ -14,7 +14,9 @@ import {
   effectiveBackend,
   packInstallStatus,
   prewarmRifeEngine,
+  prewarmStatus,
   refreshPackInstallStatus,
+  refreshPrewarmStatus,
   refreshRifeCapabilities,
   rifeCapabilities,
   rifePrefs,
@@ -65,6 +67,7 @@ export function RifeSection() {
     queueMicrotask(() => {
       if (!rifeCapabilities()) refreshRifeCapabilities();
       refreshPackInstallStatus();
+      refreshPrewarmStatus();
     });
   }
 
@@ -73,7 +76,10 @@ export function RifeSection() {
     if (st.state === "ready") {
       refreshRifeCapabilities();
     }
-  }, 800);
+    if (rifePrewarming() || prewarmStatus().state === "running") {
+      refreshPrewarmStatus();
+    }
+  }, 500);
   cleanup(() => clearInterval(pollTimer));
 
   const caps = () =>
@@ -261,25 +267,52 @@ export function RifeSection() {
           </View>
         ) : null}
 
-        {/* Prominent pre-cache notice and button for cache-requiring backends (vstrt / vsov) */}
-        {missingCache() ? (
-          <View class="rounded-md border border-border bg-muted/30 px-3.5 py-3 flex-row items-center justify-between gap-3 flex-wrap">
-            <View class="flex-1 min-w-0 gap-0.5">
-              <Text class="text-sm font-medium text-foreground">{t("rife.precachePromptTitle")}</Text>
-              <Text class="text-xs text-muted-foreground">
-                {t("rife.precachePromptDesc", {
-                  backend: backendDisplayName(activeBackend()),
-                })}
-              </Text>
+        {/* Prominent pre-cache notice, live progress, and streaming log box for cache-requiring backends (vstrt / vsov) */}
+        {missingCache() || rifePrewarming() || prewarmStatus().state === "error" || prewarmStatus().logs.length > 0 ? (
+          <View class="rounded-md border border-border bg-muted/30 px-3.5 py-3 gap-3">
+            <View class="flex-row items-center justify-between gap-3 flex-wrap">
+              <View class="flex-1 min-w-0 gap-0.5">
+                <Text class="text-sm font-medium text-foreground">
+                  {rifePrewarming() || prewarmStatus().state === "running"
+                    ? t("rife.precacheRunningTitle", {
+                        secs: prewarmStatus().elapsedSecs,
+                      })
+                    : prewarmStatus().state === "error"
+                      ? t("rife.precacheErrorTitle")
+                      : t("rife.precachePromptTitle")}
+                </Text>
+                <Text class="text-xs text-muted-foreground">
+                  {rifePrewarming() || prewarmStatus().state === "running"
+                    ? prewarmStatus().stage || t("rife.precaching")
+                    : t("rife.precachePromptDesc", {
+                        backend: backendDisplayName(activeBackend()),
+                      })}
+                </Text>
+              </View>
+              <Button
+                label={rifePrewarming() ? t("rife.precaching") : t("rife.precacheAction")}
+                icon="refresh-cw"
+                size="sm"
+                variant="default"
+                disabled={rifePrewarming()}
+                onPress={handlePrecache}
+              />
             </View>
-            <Button
-              label={rifePrewarming() ? t("rife.precaching") : t("rife.precacheAction")}
-              icon="refresh-cw"
-              size="sm"
-              variant="default"
-              disabled={rifePrewarming()}
-              onPress={handlePrecache}
-            />
+            {prewarmStatus().state === "error" && prewarmStatus().error ? (
+              <View class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2">
+                <Text class="text-xs text-destructive">
+                  {t("rife.precacheFailed", { detail: prewarmStatus().error })}
+                </Text>
+              </View>
+            ) : null}
+            {prewarmStatus().logs.length > 0 ? (
+              <View class="rounded-md border border-border/70 bg-background/80 px-3 py-2 gap-1">
+                <Text class="text-xs font-medium text-muted-foreground">{t("rife.precacheLogTitle")}</Text>
+                <Text class="text-xs font-mono text-muted-foreground">
+                  {prewarmStatus().logs.slice(-8).join("\n")}
+                </Text>
+              </View>
+            ) : null}
           </View>
         ) : null}
 

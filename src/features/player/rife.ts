@@ -76,9 +76,30 @@ const DEFAULT_PACK_STATUS: PackInstallStatus = {
   cacheUsageBytes: 0,
 };
 
+export type PrewarmPhase = "idle" | "running" | "done" | "error";
+
+export interface PrewarmStatus {
+  state: PrewarmPhase;
+  backend: string;
+  stage: string;
+  elapsedSecs: number;
+  logs: string[];
+  error: string;
+}
+
+const DEFAULT_PREWARM_STATUS: PrewarmStatus = {
+  state: "idle",
+  backend: "",
+  stage: "",
+  elapsedSecs: 0,
+  logs: [],
+  error: "",
+};
+
 export const rifePrefs = signal<RifePreferences>({ ...DEFAULT_RIFE_PREFS });
 export const rifeCapabilities = signal<RifeCapabilities | null>(null);
 export const packInstallStatus = signal<PackInstallStatus>({ ...DEFAULT_PACK_STATUS });
+export const prewarmStatus = signal<PrewarmStatus>({ ...DEFAULT_PREWARM_STATUS });
 export const rifePrewarming = signal<boolean>(false);
 
 export function updateRifePrefs(patch: Partial<RifePreferences>): void {
@@ -298,14 +319,54 @@ export interface RifePrewarmResult {
   detail: string;
 }
 
+export function parsePrewarmStatus(rawJson: string): PrewarmStatus {
+  try {
+    const obj = JSON.parse(rawJson) as Record<string, unknown>;
+    const state =
+      obj.state === "running" || obj.state === "done" || obj.state === "error"
+        ? obj.state
+        : "idle";
+    return {
+      state,
+      backend: typeof obj.backend === "string" ? obj.backend : "",
+      stage: typeof obj.stage === "string" ? obj.stage : "",
+      elapsedSecs:
+        typeof obj.elapsedSecs === "number" && Number.isFinite(obj.elapsedSecs)
+          ? Math.max(0, Math.floor(obj.elapsedSecs))
+          : 0,
+      logs: Array.isArray(obj.logs)
+        ? obj.logs.filter((l): l is string => typeof l === "string")
+        : [],
+      error: typeof obj.error === "string" ? obj.error : "",
+    };
+  } catch {
+    return { ...DEFAULT_PREWARM_STATUS };
+  }
+}
+
+export function refreshPrewarmStatus(): PrewarmStatus {
+  try {
+    const st = parsePrewarmStatus(MpvInfo.getPrewarmStatus());
+    prewarmStatus.set(st);
+    return st;
+  } catch {
+    return prewarmStatus();
+  }
+}
+
 export async function prewarmRifeEngine(): Promise<RifePrewarmResult> {
   if (rifePrewarming()) {
     return { ok: false, cachedEngines: rifeCapabilities()?.cachedEngines ?? 0, detail: "busy" };
   }
   rifePrewarming.set(true);
+  logger.info("rife", "开始构建 1080p AI 补帧加速缓存", {
+    code: "rife.prewarm_start",
+    context: { quality: rifePrefs().quality, backend: rifePrefs().backend },
+  });
   try {
     const raw = await MpvInfo.prewarmRifeEngine(JSON.stringify(rifePrefs()));
     const parsed = JSON.parse(raw) as Partial<RifePrewarmResult>;
+    refreshPrewarmStatus();
     refreshRifeCapabilities();
     refreshPackInstallStatus();
     const result = {
@@ -313,7 +374,12 @@ export async function prewarmRifeEngine(): Promise<RifePrewarmResult> {
       cachedEngines: typeof parsed.cachedEngines === "number" ? parsed.cachedEngines : 0,
       detail: typeof parsed.detail === "string" ? parsed.detail : "",
     };
-    if (!result.ok) {
+    if (result.ok) {
+      logger.info("rife", "AI 补帧加速缓存构建完成", {
+        code: "rife.prewarm_done",
+        context: { cachedEngines: result.cachedEngines },
+      });
+    } else {
       logger.error("rife", "AI 补帧加速缓存构建失败", {
         code: "rife.prewarm_failed",
         error: result.detail || "prewarm returned ok=false",
@@ -322,6 +388,7 @@ export async function prewarmRifeEngine(): Promise<RifePrewarmResult> {
     }
     return result;
   } catch (err) {
+    refreshPrewarmStatus();
     logger.error("rife", "AI 补帧预缓存异常", {
       code: "rife.prewarm_error",
       err,

@@ -11,12 +11,14 @@
 
 use std::fs;
 use std::future::Future;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::thread;
+use std::time::Instant;
 
 use serde_json::{Value as JsonValue, json};
 
@@ -665,6 +667,76 @@ struct PrewarmState {
     waker: Option<Waker>,
 }
 
+#[derive(Debug, Clone)]
+struct PrewarmProgress {
+    state: String,
+    backend: String,
+    stage: String,
+    started_at: Option<Instant>,
+    elapsed_secs: u64,
+    logs: Vec<String>,
+    error: String,
+}
+
+impl Default for PrewarmProgress {
+    fn default() -> Self {
+        Self {
+            state: "idle".to_owned(),
+            backend: String::new(),
+            stage: String::new(),
+            started_at: None,
+            elapsed_secs: 0,
+            logs: Vec::new(),
+            error: String::new(),
+        }
+    }
+}
+
+static PREWARM_PROGRESS: LazyLock<Mutex<PrewarmProgress>> =
+    LazyLock::new(|| Mutex::new(PrewarmProgress::default()));
+
+fn push_prewarm_log(line: &str) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = PREWARM_PROGRESS.lock() {
+        if guard.logs.len() >= 30 {
+            guard.logs.remove(0);
+        }
+        guard.logs.push(trimmed.to_owned());
+        if trimmed.contains("trtexec") || trimmed.contains("Building") || trimmed.contains("TensorRT") {
+            guard.stage = "正在编译 1080p TensorRT 引擎…".to_owned();
+        } else if trimmed.contains("OpenVINO") || trimmed.contains("OV_GPU") {
+            guard.stage = "正在编译 1080p OpenVINO 计算图…".to_owned();
+        }
+    }
+}
+
+/// Returns live pre-cache state, elapsed seconds, and recent output log lines (JSON).
+pub fn get_prewarm_status_json() -> String {
+    let guard = PREWARM_PROGRESS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let elapsed_secs = if guard.state == "running" {
+        guard
+            .started_at
+            .map(|t| t.elapsed().as_secs())
+            .unwrap_or(guard.elapsed_secs)
+    } else {
+        guard.elapsed_secs
+    };
+    json!({
+        "state": guard.state,
+        "backend": guard.backend,
+        "stage": guard.stage,
+        "elapsedSecs": elapsed_secs,
+        "logs": guard.logs,
+        "error": guard.error,
+    })
+    .to_string()
+}
+
 struct PrewarmFuture {
     state: Arc<Mutex<PrewarmState>>,
 }
@@ -684,7 +756,7 @@ impl Future for PrewarmFuture {
 }
 
 /// Pre-compiles and caches the 1080p inference engine/graph for backends that require caching
-/// (`vstrt` TensorRT or `vsov` OpenVINO) using the isolated managed runtime.
+/// (`vstrt` TensorRT or `vsov` OpenVINO) using the isolated managed runtime, streaming logs live.
 pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = String> {
     let state = Arc::new(Mutex::new(PrewarmState {
         result: None,
@@ -698,8 +770,42 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
         let backend = resolve_backend(TargetOs::current(), gpu, cfg.backend);
         let packs_dir = resolve_ai_packs_dir();
         let cache_dir = backend_cache_dir(&packs_dir, backend);
+        let started = Instant::now();
+
+        if let Ok(mut p) = PREWARM_PROGRESS.lock() {
+            p.state = "running".to_owned();
+            p.backend = backend.as_str().to_owned();
+            p.stage = "正在启动推理环境与加载模型…".to_owned();
+            p.started_at = Some(started);
+            p.elapsed_secs = 0;
+            p.logs.clear();
+            p.error.clear();
+        }
+        push_prewarm_log(&format!(
+            "[nexus] 开始预缓存 1080p 引擎 (backend={}, model={})",
+            backend.as_str(),
+            cfg.quality.model_id()
+        ));
+
+        let finish_progress = |ok: bool, detail: &str| {
+            if let Ok(mut p) = PREWARM_PROGRESS.lock() {
+                p.elapsed_secs = started.elapsed().as_secs();
+                p.started_at = None;
+                if ok {
+                    p.state = "done".to_owned();
+                    p.stage = "1080p 加速缓存构建完成".to_owned();
+                    p.error.clear();
+                } else {
+                    p.state = "error".to_owned();
+                    p.stage = "预缓存失败".to_owned();
+                    p.error = detail.to_owned();
+                }
+            }
+        };
 
         let outcome = if !backend.requires_cache() {
+            push_prewarm_log("[nexus] 当前后端无需预缓存");
+            finish_progress(true, "");
             json!({
                 "ok": true,
                 "backend": backend.as_str(),
@@ -708,27 +814,38 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
             })
             .to_string()
         } else if !is_runtime_installed(&packs_dir) || !is_backend_installed(&packs_dir, backend) {
+            let msg = "AI 扩展包未安装，请先下载扩展包后再执行预缓存";
+            push_prewarm_log(msg);
+            finish_progress(false, msg);
             json!({
                 "ok": false,
                 "backend": backend.as_str(),
                 "cachedEngines": 0,
-                "detail": "AI 扩展包未安装，请先下载扩展包后再执行预缓存",
+                "detail": msg,
             })
             .to_string()
         } else if let Err(err) = fs::create_dir_all(&cache_dir) {
+            let msg = format!("failed to create cache dir: {err}");
+            push_prewarm_log(&msg);
+            finish_progress(false, &msg);
             json!({
                 "ok": false,
                 "backend": backend.as_str(),
                 "cachedEngines": 0,
-                "detail": format!("failed to create cache dir: {err}"),
+                "detail": msg,
             })
             .to_string()
         } else {
             let python_bin = resolve_managed_python(&packs_dir);
             let backend_dir = packs_dir.join("backends").join(backend.as_str());
             let script = build_prewarm_vsmlrt_script(&cfg, &packs_dir, backend);
+            push_prewarm_log(&format!("[nexus] python: {}", python_bin.display()));
+            push_prewarm_log(&format!("[nexus] cache_dir: {}", cache_dir.display()));
+
             let mut cmd = Command::new(&python_bin);
-            cmd.args(["-c", &script]);
+            cmd.args(["-u", "-c", &script])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
             #[cfg(target_os = "linux")]
             {
                 let prev = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
@@ -744,38 +861,99 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
                 let prev = std::env::var("PATH").unwrap_or_default();
                 cmd.env("PATH", format!("{};{prev}", backend_dir.to_string_lossy()));
             }
-            match cmd.output() {
-                Ok(out) if out.status.success() => json!({
-                    "ok": true,
-                    "backend": backend.as_str(),
-                    "cachedEngines": count_cached_engines(&cache_dir),
-                    "detail": "",
-                })
-                .to_string(),
-                Ok(out) => {
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    let last_line = stderr
-                        .lines()
-                        .rev()
-                        .find(|l| !l.trim().is_empty())
-                        .unwrap_or("prewarm script failed")
-                        .trim()
-                        .to_owned();
+            match cmd.spawn() {
+                Ok(mut child) => {
+                    let stdout_thread = child.stdout.take().map(|out| {
+                        thread::spawn(move || {
+                            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                                push_prewarm_log(&line);
+                            }
+                        })
+                    });
+                    let stderr_last = Arc::new(Mutex::new(String::new()));
+                    let stderr_last_bg = Arc::clone(&stderr_last);
+                    let stderr_thread = child.stderr.take().map(|err| {
+                        thread::spawn(move || {
+                            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                                let trimmed = line.trim();
+                                if !trimmed.is_empty()
+                                    && let Ok(mut last) = stderr_last_bg.lock()
+                                {
+                                    *last = trimmed.to_owned();
+                                }
+                                push_prewarm_log(&line);
+                            }
+                        })
+                    });
+
+                    let status = child.wait();
+                    if let Some(t) = stdout_thread {
+                        let _ = t.join();
+                    }
+                    if let Some(t) = stderr_thread {
+                        let _ = t.join();
+                    }
+
+                    match status {
+                        Ok(st) if st.success() => {
+                            let cached = count_cached_engines(&cache_dir);
+                            push_prewarm_log(&format!(
+                                "[nexus] 预缓存完成，已缓存 {cached} 个引擎文件"
+                            ));
+                            finish_progress(true, "");
+                            json!({
+                                "ok": true,
+                                "backend": backend.as_str(),
+                                "cachedEngines": cached,
+                                "detail": "",
+                            })
+                            .to_string()
+                        }
+                        Ok(st) => {
+                            let last_err = stderr_last
+                                .lock()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
+                            let detail = if last_err.is_empty() {
+                                format!("prewarm exited with status {st}")
+                            } else {
+                                last_err
+                            };
+                            finish_progress(false, &detail);
+                            json!({
+                                "ok": false,
+                                "backend": backend.as_str(),
+                                "cachedEngines": count_cached_engines(&cache_dir),
+                                "detail": detail,
+                            })
+                            .to_string()
+                        }
+                        Err(err) => {
+                            let detail = format!("wait failed: {err}");
+                            push_prewarm_log(&detail);
+                            finish_progress(false, &detail);
+                            json!({
+                                "ok": false,
+                                "backend": backend.as_str(),
+                                "cachedEngines": 0,
+                                "detail": detail,
+                            })
+                            .to_string()
+                        }
+                    }
+                }
+                Err(err) => {
+                    let detail = format!("启动解释器失败 ({}): {err}", python_bin.display());
+                    push_prewarm_log(&detail);
+                    finish_progress(false, &detail);
                     json!({
                         "ok": false,
                         "backend": backend.as_str(),
-                        "cachedEngines": count_cached_engines(&cache_dir),
-                        "detail": last_line,
+                        "cachedEngines": 0,
+                        "detail": detail,
                     })
                     .to_string()
                 }
-                Err(err) => json!({
-                    "ok": false,
-                    "backend": backend.as_str(),
-                    "cachedEngines": 0,
-                    "detail": format!("managed runtime launch failed: {err}"),
-                })
-                .to_string(),
             }
         };
 
