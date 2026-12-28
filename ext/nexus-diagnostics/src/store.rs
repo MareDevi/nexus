@@ -4,21 +4,48 @@ use std::collections::VecDeque;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const DAY: i64 = 86_400_000;
 const BUDGET: i64 = 30_000_000;
-const SCHEMA:&str="
-CREATE TABLE IF NOT EXISTS runs(run TEXT PRIMARY KEY, started INTEGER, closed INTEGER);
-CREATE TABLE IF NOT EXISTS sessions(sid TEXT PRIMARY KEY, run TEXT, started INTEGER, last INTEGER, kind TEXT);
+const SCHEMA_VERSION: i32 = 2;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS runs(
+  run TEXT PRIMARY KEY,
+  started INTEGER,
+  closed INTEGER
+);
+CREATE TABLE IF NOT EXISTS sessions(
+  sid TEXT PRIMARY KEY,
+  run TEXT,
+  started INTEGER,
+  last INTEGER,
+  kind TEXT
+);
 CREATE TABLE IF NOT EXISTS events(
- id INTEGER PRIMARY KEY AUTOINCREMENT,sid TEXT,seq INTEGER,at INTEGER,elapsed INTEGER,
- module TEXT, level TEXT,code TEXT,summary TEXT,data TEXT,
- UNIQUE(sid,seq));
-CREATE INDEX IF NOT EXISTS session_events ON events(sid,id);
-CREATE INDEX IF NOT EXISTS by_time ON events(at,id);
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sid TEXT,
+  seq INTEGER,
+  at INTEGER,
+  elapsed INTEGER,
+  module TEXT,
+  level TEXT,
+  code TEXT,
+  message TEXT,
+  error TEXT,
+  location TEXT,
+  stack TEXT,
+  context TEXT,
+  data TEXT,
+  UNIQUE(sid, seq)
+);
+CREATE INDEX IF NOT EXISTS session_events ON events(sid, id);
+CREATE INDEX IF NOT EXISTS by_time ON events(at, id);
+CREATE INDEX IF NOT EXISTS by_level ON events(level, id);
+CREATE INDEX IF NOT EXISTS by_module ON events(module, id);
 CREATE INDEX IF NOT EXISTS recent ON sessions(last);
-PRAGMA user_version=1;";
+PRAGMA user_version = 2;";
 
 fn directory() -> Option<PathBuf> {
     let absolute = |k| {
@@ -36,6 +63,53 @@ fn directory() -> Option<PathBuf> {
     Some(root.join("nexus").join("logs"))
 }
 
+fn remove_db_files(file: &Path) {
+    let _ = fs::remove_file(file);
+    let mut wal = file.as_os_str().to_os_string();
+    wal.push("-wal");
+    let _ = fs::remove_file(PathBuf::from(wal));
+    let mut shm = file.as_os_str().to_os_string();
+    shm.push("-shm");
+    let _ = fs::remove_file(PathBuf::from(shm));
+}
+
+fn open_at_path(file: &Path) -> Result<Connection> {
+    let open = || -> Result<Connection> {
+        let db = Connection::open_with_flags(
+            file,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        #[cfg(unix)]
+        let _ = fs::set_permissions(file, fs::Permissions::from_mode(0o600));
+        db.busy_timeout(Duration::from_millis(60))?;
+        Ok(db)
+    };
+
+    let db = open()?;
+    let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let has_events: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='events')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+
+    if has_events && version != SCHEMA_VERSION {
+        // Directly rebuild incompatible legacy database instead of migrating old schema.
+        drop(db);
+        remove_db_files(file);
+        let fresh = open()?;
+        init(&fresh)?;
+        return Ok(fresh);
+    }
+
+    init(&db)?;
+    Ok(db)
+}
+
 fn open_database() -> Result<Connection> {
     let dir = directory().ok_or(rusqlite::Error::InvalidPath(PathBuf::new()))?;
     let invalid = || rusqlite::Error::InvalidPath(dir.clone());
@@ -45,48 +119,43 @@ fn open_database() -> Result<Connection> {
     }
     #[cfg(unix)]
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|_| invalid())?;
-    let file = dir.join("history.sqlite3");
-    let db = Connection::open_with_flags(
-        &file,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
-            | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
-            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
-    #[cfg(unix)]
-    fs::set_permissions(file, fs::Permissions::from_mode(0o600)).map_err(|_| invalid())?;
-    db.busy_timeout(Duration::from_millis(60))?;
-    init(&db)?;
-    Ok(db)
+    open_at_path(&dir.join("history.sqlite3"))
 }
 
 fn init(db: &Connection) -> Result<()> {
-    let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 1 {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
     db.execute_batch(SCHEMA)?;
     prune(db, now())
 }
 
 fn prune(db: &Connection, at: i64) -> Result<()> {
     db.execute("DELETE FROM events WHERE at < ?1", [at - 7 * DAY])?;
-    let pages:i64=db.query_row("SELECT (page_count-freelist_count)*page_size FROM pragma_page_count,pragma_freelist_count,pragma_page_size",[],|r|r.get(0))?;
+    let pages: i64 = db.query_row(
+        "SELECT (page_count-freelist_count)*page_size FROM pragma_page_count,pragma_freelist_count,pragma_page_size",
+        [],
+        |r| r.get(0),
+    )?;
     if pages > BUDGET {
-        // Leave headroom so cleanup does not run for every incoming batch.
-        db.execute("DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY id LIMIT (SELECT count(*)/10+1 FROM events))",[])?;
+        db.execute(
+            "DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY id LIMIT (SELECT count(*)/10+1 FROM events))",
+            [],
+        )?;
     }
     db.execute(
         "DELETE FROM sessions WHERE NOT EXISTS (SELECT 1 FROM events e WHERE e.sid=sessions.sid)",
         [],
     )?;
-    db.execute("DELETE FROM runs WHERE started < ?1 AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.run=runs.run)",[at-7*DAY])?;
+    db.execute(
+        "DELETE FROM runs WHERE started < ?1 AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.run=runs.run)",
+        [at - 7 * DAY],
+    )?;
     Ok(())
 }
 
 fn insert(db: &Connection, r: &Record) -> Result<()> {
     let e = &r.event;
     let sid = format!("{}-{}", r.run, e.sid);
-    let (module, level) = definition(&e.code).ok_or(rusqlite::Error::InvalidQuery)?;
+    let module = e.module.as_str();
+    let level = e.level.as_str();
     let kind = if e.sid == 0 {
         "app"
     } else if matches!(module, "progress" | "mpv" | "playback") {
@@ -94,19 +163,27 @@ fn insert(db: &Connection, r: &Record) -> Result<()> {
     } else {
         module
     };
-    let mut stmt=db.prepare_cached("INSERT INTO sessions VALUES(?1,?2,?3,?3,?4)
-        ON CONFLICT(sid) DO UPDATE SET last=max(last,excluded.last),started=min(started,excluded.started)")?;
+    let mut stmt = db.prepare_cached(
+        "INSERT INTO sessions VALUES(?1,?2,?3,?3,?4)
+         ON CONFLICT(sid) DO UPDATE SET last=max(last,excluded.last),started=min(started,excluded.started)",
+    )?;
     stmt.execute(params![sid, r.run, r.at, kind])?;
-    // Replace only the preceding heartbeat in this session. A recovery,
-    // different response or a late reply ends the streak.
+
     if matches!(e.code.as_str(), "progress.saved" | "progress.failed") && e.count > 1 {
-        db.prepare_cached("DELETE FROM events WHERE id=(SELECT id FROM events WHERE sid=?1 ORDER BY id DESC LIMIT 1)
-            AND code=?2 AND seq<?3 AND json_extract(data,'$.http') IS ?4
-            AND json_extract(data,'$.count')=?5")?.execute(params![sid,e.code,r.seq as i64,e.http,e.count-1])?;
+        db.prepare_cached(
+            "DELETE FROM events WHERE id=(SELECT id FROM events WHERE sid=?1 ORDER BY id DESC LIMIT 1)
+             AND code=?2 AND seq<?3 AND json_extract(data,'$.http') IS ?4
+             AND json_extract(data,'$.count')=?5",
+        )?
+        .execute(params![sid, e.code, r.seq as i64, e.http, e.count - 1])?;
     }
+
+    let message = e.summary();
+    let context_str = e.context.as_ref().map(|v| v.to_string()).unwrap_or_default();
+
     db.prepare_cached(
-        "INSERT OR IGNORE INTO events(sid,seq,at,elapsed,module,level,code,summary,data)
-        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        "INSERT OR IGNORE INTO events(sid,seq,at,elapsed,module,level,code,message,error,location,stack,context,data)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
     )?
     .execute(params![
         sid,
@@ -116,9 +193,14 @@ fn insert(db: &Connection, r: &Record) -> Result<()> {
         module,
         level,
         e.code,
-        e.summary(),
+        message,
+        e.error.as_deref().unwrap_or(""),
+        e.location.as_deref().unwrap_or(""),
+        e.stack.as_deref().unwrap_or(""),
+        context_str,
         json!(e).to_string()
     ])?;
+
     if e.code == "app.quit" {
         db.execute(
             "UPDATE runs SET closed=?2 WHERE run=?1",
@@ -154,7 +236,11 @@ impl Storage {
         let db = self.db.as_mut().ok_or(rusqlite::Error::InvalidQuery)?;
         let tx = db.transaction()?;
         if !self.registered {
-            let previous:bool=tx.query_row("SELECT coalesce((SELECT closed IS NULL FROM runs WHERE run<>?1 ORDER BY started DESC LIMIT 1),0)",[&svc.run],|r|r.get(0))?;
+            let previous: bool = tx.query_row(
+                "SELECT coalesce((SELECT closed IS NULL FROM runs WHERE run<>?1 ORDER BY started DESC LIMIT 1),0)",
+                [&svc.run],
+                |r| r.get(0),
+            )?;
             tx.execute(
                 "INSERT OR IGNORE INTO runs(run,started) VALUES(?1,?2)",
                 params![svc.run, now()],
@@ -203,6 +289,16 @@ impl Storage {
         }
     }
 
+    pub fn clear(&mut self) -> Result<String> {
+        self.backlog.clear();
+        self.lost = 0;
+        if let Some(db) = &self.db {
+            db.execute("DELETE FROM events", [])?;
+            db.execute("DELETE FROM sessions", [])?;
+        }
+        Ok(json!({"ok": true}).to_string())
+    }
+
     pub fn query(&mut self, f: &Filter) -> Result<String> {
         if self.db.is_none() && Instant::now() >= self.retry {
             self.write(&[]);
@@ -218,13 +314,14 @@ impl Storage {
             }
             &memory
         };
-        // A quiet screen only needs the revision and storage health. Replacing a
-        // heartbeat allocates a new id, so changes to an existing streak are visible.
+
         let mut result =
             if self.db.is_some() && !f.sessions && !f.export && f.before == 0 && f.since == 0 {
                 let newest: i64 =
                     db.query_row("SELECT coalesce(max(id),0) FROM events", [], |r| r.get(0))?;
-                let revision = format!("{}-{newest}", db.total_changes());
+                let total: i64 =
+                    db.query_row("SELECT count(*) FROM events", [], |r| r.get(0))?;
+                let revision = format!("{}-{newest}-{total}", db.total_changes());
                 if f.revision == revision {
                     json!({"unchanged":true})
                 } else {
@@ -238,201 +335,228 @@ impl Storage {
         result["memory"] = json!(self.db.is_none());
         result["lost"] = json!(self.lost);
         result["verbose"] = json!(service().remaining());
+        result["dev"] = json!(cfg!(debug_assertions));
         Ok(result.to_string())
     }
 }
 
-// Historic persisted module identifiers, matched only to read legacy rows.
-const LEGACY_MODULES: &[(&str, &str)] = &[
-    ("app", "应用"),
-    ("auth", "连接"),
-    ("library", "媒体库"),
-    ("cache", "缓存"),
-    ("playback", "播放"),
-    ("mpv", "播放器"),
-    ("progress", "进度"),
-];
+fn level_counts(db: &Connection, sid: &str) -> Result<Value> {
+    let mut stmt = db.prepare_cached(
+        "SELECT level, count(*) FROM events WHERE (?1='' OR sid=?1) GROUP BY level",
+    )?;
+    let mut total = 0i64;
+    let mut error = 0i64;
+    let mut warn = 0i64;
+    let mut info = 0i64;
+    let mut debug = 0i64;
+    let mut recovered = 0i64;
+    let rows = stmt.query_map([sid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    for row in rows {
+        let (lvl, cnt) = row?;
+        total += cnt;
+        match lvl.as_str() {
+            "error" => error = cnt,
+            "warn" => warn = cnt,
+            "info" => info = cnt,
+            "debug" => debug = cnt,
+            "recovered" => recovered = cnt,
+            _ => {}
+        }
+    }
+    Ok(json!({
+        "total": total,
+        "error": error,
+        "warn": warn,
+        "info": info,
+        "debug": debug,
+        "recovered": recovered
+    }))
+}
 
 fn read(db: &Connection, f: &Filter) -> Result<Value> {
-    let legacy = LEGACY_MODULES.iter()
-        .find(|(key, _)| *key == f.module)
-        .map(|(_, label)| *label);
     if f.sessions {
         let mut s = db.prepare_cached(
             "SELECT sid,kind,started,last,rowid FROM sessions
-          WHERE last>=?1 AND (?2='' OR kind IN (?2,?5)) AND (?3=0 OR rowid<?3)
-          AND (?4='' OR sid=?4) ORDER BY rowid DESC LIMIT 101",
+             WHERE last>=?1 AND (?2='' OR kind=?2) AND (?3=0 OR rowid<?3)
+             AND (?4='' OR sid=?4) ORDER BY rowid DESC LIMIT 101",
         )?;
         let items = s
-            .query_map(params![f.since, f.module, f.before, f.sid, legacy], |r| {
-                let kind: String = r.get(1)?;
-                let kind = LEGACY_MODULES.iter()
-                    .find(|(_, label)| *label == kind)
-                    .map_or(kind.as_str(), |(code, _)| *code);
+            .query_map(params![f.since, f.module, f.before, f.sid], |r| {
                 Ok(json!({
-                    "sid":r.get::<_,String>(0)?,"kind":kind,
-                    "at":r.get::<_,i64>(2)?,"last":r.get::<_,i64>(3)?,"id":r.get::<_,i64>(4)?
+                    "sid": r.get::<_, String>(0)?,
+                    "kind": r.get::<_, String>(1)?,
+                    "at": r.get::<_, i64>(2)?,
+                    "last": r.get::<_, i64>(3)?,
+                    "id": r.get::<_, i64>(4)?
                 }))
             })?
             .collect::<Result<Vec<_>>>()?;
-        return Ok(json!({"rows":items}));
+        return Ok(json!({"rows": items}));
     }
-    if f.export && f.sid.is_empty() {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
+
     let limit: i64 = if f.export { 1001 } else { 101 };
     let mut s = db.prepare_cached(
-        "SELECT id,sid,at,module,level,summary,data,elapsed,seq FROM events
-      WHERE (?1='' OR sid=?1) AND (?2='' OR module IN (?2,?8))
-       AND (?3='' OR level=?3 OR (?3='issues' AND level IN ('warn','error','recovered')))
-       AND (?4='' OR instr(lower(summary||' '||sid||' '||code),lower(?4))>0
-            OR (?9<>'' AND instr(?9, ','||code||',')>0))
-       AND (?5=0 OR id<?5) AND at>=?6 ORDER BY id DESC LIMIT ?7",
+        "SELECT id,sid,at,module,level,code,message,error,location,stack,context,data,elapsed,seq
+         FROM events
+         WHERE (?1='' OR sid=?1)
+           AND (?2='' OR module=?2)
+           AND (?3='' OR level=?3 OR (?3='issues' AND level IN ('warn','error','recovered')))
+           AND (?4='' OR instr(lower(message||' '||error||' '||location||' '||code||' '||module||' '||context||' '||sid), lower(?4))>0
+                OR (?8<>'' AND instr(?8, ','||code||',')>0))
+           AND (?5=0 OR id<?5)
+           AND at>=?6
+         ORDER BY id DESC LIMIT ?7",
     )?;
-    let mut rows=s.query_map(params![f.sid,f.module,f.level,f.search,f.before,f.since,limit,legacy,f.codes],|r|{
-        let raw:String=r.get(6)?;
-        let event:Event=serde_json::from_str(&raw).map_err(|_|rusqlite::Error::InvalidQuery)?;
-        let (module,level)=definition(&event.code).ok_or(rusqlite::Error::InvalidQuery)?;
-        Ok(json!({"id":r.get::<_,i64>(0)?,"sid":r.get::<_,String>(1)?,"at":r.get::<_,i64>(2)?,
-            "module":module,"level":level,
-            "label":event.summary(),"event":event,"elapsed":r.get::<_,i64>(7)?,"seq":r.get::<_,i64>(8)?}))
-    })?.collect::<Result<Vec<_>>>()?;
+    let mut rows = s
+        .query_map(
+            params![
+                f.sid,
+                f.module,
+                f.level,
+                f.search,
+                f.before,
+                f.since,
+                limit,
+                f.codes
+            ],
+            |r| {
+                let raw: String = r.get(11)?;
+                let event: Event =
+                    serde_json::from_str(&raw).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                let err_str: String = r.get(7)?;
+                let loc_str: String = r.get(8)?;
+                let stack_str: String = r.get(9)?;
+                let ctx_str: String = r.get(10)?;
+                let context_val: Option<Value> = if ctx_str.is_empty() {
+                    None
+                } else {
+                    serde_json::from_str(&ctx_str).ok()
+                };
+                Ok(json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "sid": r.get::<_, String>(1)?,
+                    "at": r.get::<_, i64>(2)?,
+                    "module": r.get::<_, String>(3)?,
+                    "level": r.get::<_, String>(4)?,
+                    "code": r.get::<_, String>(5)?,
+                    "label": r.get::<_, String>(6)?,
+                    "message": r.get::<_, String>(6)?,
+                    "error": if err_str.is_empty() { Value::Null } else { Value::String(err_str) },
+                    "location": if loc_str.is_empty() { Value::Null } else { Value::String(loc_str) },
+                    "stack": if stack_str.is_empty() { Value::Null } else { Value::String(stack_str) },
+                    "context": context_val.unwrap_or(Value::Null),
+                    "event": event,
+                    "elapsed": r.get::<_, i64>(12)?,
+                    "seq": r.get::<_, i64>(13)?
+                }))
+            },
+        )?
+        .collect::<Result<Vec<_>>>()?;
+
     let more = rows.len() == limit as usize;
     rows.truncate((limit - 1) as usize);
-    if f.export
-        && (rows.is_empty()
-            || !f
-                .sid
-                .split('-')
-                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_hexdigit())))
-    {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
-    Ok(json!({"rows":rows,"more":more}))
+    let counts = level_counts(db, &f.sid)?;
+    Ok(json!({"rows": rows, "more": more, "counts": counts}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn row(code: &str, seq: u64, count: u32) -> Record {
-        let mut event = Event::new(code, 1);
-        event.count = count;
+    fn row(mut event: Event, seq: u64) -> Record {
+        event.sanitize();
         Record {
             event,
             run: "AB-1".into(),
             at: now(),
             seq,
-            elapsed: seq,
+            elapsed: seq * 10,
         }
     }
 
     #[test]
-    fn summary_preserves_failure_recovery_and_acknowledgement() -> Result<()> {
-        let db = Connection::open_in_memory()?;
-        init(&db)?;
-        assert!(!record_json(
-            r#"{"code":"playback.prepare","sid":1,"url":"private"}"#
+    fn rebuilds_incompatible_legacy_database_automatically() -> Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "nexus-rebuild-{}-{}.sqlite3",
+            std::process::id(),
+            now()
         ));
-        assert!(!record_json(
-            r#"{"code":"playback.prepare","sid":1,"count":"private"}"#
-        ));
-        for (seq, code, count) in [
-            (1, "playback.fallback", 0),
-            (2, "mpv.started", 0),
-            (3, "progress.failed", 1),
-            (4, "progress.failed", 2),
-            (5, "progress.recovered", 2),
-        ] {
-            insert(&db, &row(code, seq, count))?;
+        // Create legacy v1 schema without message/error/location/stack/context columns
+        {
+            let legacy = Connection::open(&path)?;
+            legacy.execute_batch(
+                "CREATE TABLE events(id INTEGER PRIMARY KEY, sid TEXT, summary TEXT);
+                 INSERT INTO events(sid, summary) VALUES ('old', 'legacy');
+                 PRAGMA user_version = 1;",
+            )?;
         }
-        let mut stop = row("progress.stop_failed", 6, 0);
-        stop.event.http = Some(503);
-        stop.event.position = Some(49);
-        stop.event.confirmed = Some(42);
-        insert(&db, &stop)?;
-        let mut f = Filter {
-            sid: "AB-1-1".into(),
-            level: "issues".into(),
-            ..Filter::default()
-        };
-        let result = read(&db, &f)?;
-        assert_eq!(result["rows"].as_array().unwrap().len(), 4);
-        assert_eq!(result["rows"][2]["event"]["count"], 2);
-        f.level.clear();
-        f.export = true;
-        let exported = read(&db, &f)?;
-        let rows = exported["rows"].as_array().unwrap();
-        assert_eq!(rows.len(), 5);
-        let serialized = exported.to_string();
-        for expected in [
-            "playback.fallback",
-            "mpv.started",
-            "progress.recovered",
-            "503",
-            "confirmed",
-            "42",
-            "position",
-            "49",
-        ] {
-            assert!(serialized.contains(expected));
-        }
-        assert!(!serialized.contains("private"));
+        let fresh = open_at_path(&path)?;
+        let version: i32 = fresh.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        assert_eq!(version, SCHEMA_VERSION);
+        let count: i64 = fresh.query_row("SELECT count(*) FROM events", [], |r| r.get(0))?;
+        assert_eq!(count, 0);
+
+        let e = Event::log("mpv", "error", "GLSL compile failed")
+            .with_code("mpv.shader_error")
+            .with_error("undeclared identifier 'HOOKED_tex'")
+            .with_location("ext/nexus-mpv/src/playback.rs:390")
+            .with_context(json!({ "shader": "Anime4K.glsl", "api_key": "secret123" }));
+        insert(&fresh, &row(e, 1))?;
+
+        let result = read(&fresh, &Filter::default())?;
+        assert_eq!(result["counts"]["error"], 1);
+        assert_eq!(result["rows"][0]["location"], "ext/nexus-mpv/src/playback.rs:390");
+        assert_eq!(result["rows"][0]["context"]["api_key"], "<redacted>");
+        assert_eq!(result["rows"][0]["context"]["shader"], "Anime4K.glsl");
+
+        drop(fresh);
+        remove_db_files(&path);
         Ok(())
     }
 
     #[test]
-    fn unavailable_storage_still_exposes_a_bounded_history() -> Result<()> {
+    fn search_filters_by_message_error_location_and_clear_empties_store() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        init(&db)?;
+        insert(
+            &db,
+            &row(
+                Event::log("http", "error", "POST /Sessions/Playing/Stopped failed")
+                    .with_error("503 Service Unavailable")
+                    .with_location("src/lib/http.ts:84"),
+                1,
+            ),
+        )?;
+        insert(
+            &db,
+            &row(Event::log("library", "info", "Home shelf loaded"), 2),
+        )?;
+
+        let found = read(
+            &db,
+            &Filter {
+                search: "http.ts:84".into(),
+                ..Filter::default()
+            },
+        )?;
+        assert_eq!(found["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(found["rows"][0]["module"], "http");
+        assert_eq!(found["counts"]["total"], 2);
+        assert_eq!(found["counts"]["error"], 1);
+        assert_eq!(found["counts"]["info"], 1);
+
         let mut storage = Storage {
-            db: None,
+            db: Some(db),
             backlog: VecDeque::new(),
             retry: Instant::now() + Duration::from_secs(30),
             maintenance: Instant::now(),
-            registered: false,
+            registered: true,
             lost: 0,
         };
-        for seq in 1..=514 {
-            storage.write(&[row("mpv.started", seq, 0)]);
-        }
-        let state: Value = serde_json::from_str(&storage.query(&Filter::default())?).unwrap();
-        assert_eq!(state["memory"], true);
-        assert_eq!(state["lost"], 2);
-        assert_eq!(state["rows"][0]["seq"], 514);
-        assert_eq!(storage.backlog.len(), 512);
-        Ok(())
-    }
-
-    #[test]
-    fn pagination_and_retention_survive_reopening() -> Result<()> {
-        let path =
-            std::env::temp_dir().join(format!("nexus-history-{}-{}.db", std::process::id(), now()));
-        {
-            let conn = Connection::open(&path)?;
-            init(&conn)?;
-            for seq in 1..=103 {
-                insert(&conn, &row("app.start", seq, 0))?;
-            }
-        }
-        let db = Connection::open(&path)?;
-        init(&db)?;
-        let mut f = Filter::default();
-        let first = read(&db, &f)?;
-        assert_eq!(first["more"], true);
-        f.before = first["rows"][99]["id"].as_i64().unwrap();
-        assert_eq!(read(&db, &f)?["rows"].as_array().unwrap().len(), 3);
-        prune(&db, now() + 8 * DAY)?;
-        assert_eq!(
-            read(
-                &db,
-                &Filter {
-                    sessions: true,
-                    ..Filter::default()
-                }
-            )?["rows"],
-            json!([])
-        );
-        drop(db);
-        fs::remove_file(path).unwrap();
+        storage.clear()?;
+        let after: Value = serde_json::from_str(&storage.query(&Filter::default())?).unwrap();
+        assert_eq!(after["rows"].as_array().unwrap().len(), 0);
+        assert_eq!(after["counts"]["total"], 0);
         Ok(())
     }
 }

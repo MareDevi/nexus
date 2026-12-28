@@ -6,12 +6,12 @@ pub struct Diagnostics;
 
 #[module]
 impl Diagnostics {
-    /// Enqueue an allowlisted event without waiting for storage.
+    /// Enqueue a structured log or diagnostic event without waiting for storage.
     pub fn record(event: String) -> bool {
         nexus_diagnostics::record_json(&event)
     }
 
-    /// Enable detailed events for up to fifteen minutes.
+    /// Enable detailed debug events for up to fifteen minutes.
     pub fn set_verbose(enabled: bool) -> bool {
         nexus_diagnostics::verbose(enabled);
         true
@@ -22,7 +22,12 @@ impl Diagnostics {
         nexus_diagnostics::query(filter).await
     }
 
-    /// Read a bounded, filtered preview of the host log.
+    /// Clear all stored local diagnostic records.
+    pub async fn clear() -> String {
+        nexus_diagnostics::clear().await
+    }
+
+    /// Read a bounded, redacted preview of the host log.
     pub async fn runtime_tail() -> String {
         nexus_diagnostics::set_path(nsh_core::element::log_file());
         nexus_diagnostics::query(r#"{"runtime":true}"#.into()).await

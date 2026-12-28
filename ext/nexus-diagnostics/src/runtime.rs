@@ -1,130 +1,188 @@
-use crate::{Record, definition};
-use serde_json::json;
-use std::io::{Read, Seek, SeekFrom};
+use crate::{Event, Record, redact};
+use serde_json::{Value, json};
+use std::io::{IsTerminal, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
 static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+
 pub fn set_path(path: Option<PathBuf>) {
     let _ = PATH.set(path);
 }
 
-#[cfg(debug_assertions)]
-fn redact_url_queries(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(idx) = rest.find("://") {
-        let after_scheme = idx + 3;
-        let url_end = rest[after_scheme..]
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']'))
-            .map_or(rest.len(), |offset| after_scheme + offset);
-        let segment = &rest[..url_end];
-        if let Some(q) = segment[after_scheme..].find('?') {
-            out.push_str(&segment[..after_scheme + q]);
-            out.push_str("?<redacted>");
-        } else {
-            out.push_str(segment);
-        }
-        rest = &rest[url_end..];
+/// Forwards real mpv backend error/warning lines into the structured diagnostics pipeline
+/// (sanitized by `redact`) so both the dev terminal and in-app inspector show the real cause.
+pub fn dev_mpv_log(level: &str, prefix: &str, text: &str) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
     }
-    out.push_str(rest);
-    out
+    let normalized = match level {
+        "fatal" | "error" => "error",
+        "warn" => "warn",
+        _ => return,
+    };
+    let safe = redact::redact_text(trimmed);
+    let event = Event::log("mpv", normalized, format!("[{prefix}] {safe}"))
+        .with_code("mpv.backend_error")
+        .with_error(safe)
+        .with_location(format!("mpv/{prefix}"));
+    crate::record(event);
 }
 
-/// Emits raw mpv backend error/warning lines to the dev terminal only.
-/// Uses target `mpv`, which `parse()` reduces to `native` with no raw text
-/// so nothing crosses the diagnostics UI boundary.
-pub fn dev_mpv_log(level: &str, prefix: &str, text: &str) {
-    #[cfg(debug_assertions)]
-    {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return;
+fn use_ansi() -> bool {
+    if std::env::var_os("NO_COLOR").is_some() {
+        return false;
+    }
+    std::io::stderr().is_terminal()
+}
+
+fn format_clock_ms(at_ms: i64) -> String {
+    let secs = (at_ms / 1000).rem_euclid(86_400);
+    let ms = at_ms.rem_euclid(1000);
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    format!("{h:02}:{m:02}:{s:02}.{ms:03}")
+}
+
+fn compact_context(e: &Event) -> String {
+    let mut parts = Vec::new();
+    if let Some(status) = e.http {
+        parts.push(format!("http={status}"));
+    }
+    if let Some(ms) = e.ms {
+        parts.push(format!("ms={ms}"));
+    }
+    if e.count > 1 {
+        parts.push(format!("count={}", e.count));
+    }
+    if let Some(Value::Object(map)) = &e.context {
+        for (k, v) in map {
+            let val = match v {
+                Value::String(s) => format!("\"{}\"", redact::truncate_str(s, 80)),
+                other => redact::truncate_str(&other.to_string(), 80),
+            };
+            parts.push(format!("{k}={val}"));
         }
-        let priority = match level {
-            "fatal" | "error" => log::Level::Error,
-            "warn" => log::Level::Warn,
-            _ => return,
+    }
+    parts.join(" ")
+}
+
+pub(crate) fn format_terminal(row: &Record, ansi: bool) -> String {
+    let e = &row.event;
+    let clock = format_clock_ms(row.at);
+    let level_upper = match e.level.as_str() {
+        "error" => "ERROR",
+        "warn" => "WARN ",
+        "recovered" => "OK   ",
+        "debug" => "DEBUG",
+        _ => "INFO ",
+    };
+    let (color, dim, reset) = if ansi {
+        let c = match e.level.as_str() {
+            "error" => "\x1b[1;31m",
+            "warn" => "\x1b[1;33m",
+            "recovered" => "\x1b[1;32m",
+            "debug" => "\x1b[90m",
+            _ => "\x1b[37m",
         };
-        let safe = redact_url_queries(trimmed);
-        log::log!(target: "mpv", priority, "[{prefix}] {safe}");
+        (c, "\x1b[90m", "\x1b[0m")
+    } else {
+        ("", "", "")
+    };
+
+    let summary = e.summary();
+    let is_issue = matches!(e.level.as_str(), "error" | "warn");
+
+    if !is_issue {
+        let ctx = compact_context(e);
+        if ctx.is_empty() {
+            return format!("{dim}{clock}{reset} {color}{level_upper}{reset} [{}] {summary}", e.module);
+        }
+        return format!(
+            "{dim}{clock}{reset} {color}{level_upper}{reset} [{}] {summary} {dim}({ctx}){reset}",
+            e.module
+        );
     }
-    #[cfg(not(debug_assertions))]
-    {
-        let _ = (level, prefix, text);
+
+    // WARN / ERROR: auto-expand indented structured details for immediate dev clarity
+    let mut lines = vec![format!(
+        "{dim}{clock}{reset} {color}{level_upper} [{}] {summary}{reset}",
+        e.module
+    )];
+
+    let mut details: Vec<(&str, String)> = Vec::new();
+    let mut at_parts = Vec::new();
+    if let Some(loc) = &e.location {
+        at_parts.push(loc.clone());
     }
+    let mut meta = Vec::new();
+    if !e.code.is_empty() {
+        meta.push(e.code.clone());
+    }
+    if e.sid > 0 {
+        meta.push(format!("sid={}-{}", row.run, e.sid));
+    }
+    if !meta.is_empty() {
+        at_parts.push(format!("({})", meta.join(" · ")));
+    }
+    if !at_parts.is_empty() {
+        details.push(("at", at_parts.join(" ")));
+    }
+    if let Some(err) = &e.error {
+        if err != &summary {
+            details.push(("cause", err.clone()));
+        }
+    }
+    let ctx = compact_context(e);
+    if !ctx.is_empty() {
+        details.push(("ctx", ctx));
+    }
+    if let Some(stack) = &e.stack {
+        let compact_stack = stack
+            .lines()
+            .take(4)
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" → ");
+        if !compact_stack.is_empty() {
+            details.push(("stack", compact_stack));
+        }
+    }
+
+    let total = details.len();
+    for (idx, (label, val)) in details.into_iter().enumerate() {
+        let branch = if idx + 1 == total { "└─" } else { "├─" };
+        lines.push(format!("  {dim}{branch} {label:<5}:{reset} {val}"));
+    }
+
+    lines.join("\n")
 }
 
 pub(super) fn emit(row: &Record) {
     let e = &row.event;
-    let Some((_, level)) = definition(&e.code) else {
-        return;
-    };
-    let target = match e.code.split('.').next() {
-        Some("mpv") => "nexus::mpv",
-        Some("progress" | "playback") => "nexus::playback",
-        Some("auth") => "nexus::auth",
-        Some("library" | "cache") => "nexus::library",
+    let target = match e.module.as_str() {
+        "mpv" => "nexus::mpv",
+        "progress" | "playback" => "nexus::playback",
+        "auth" => "nexus::auth",
+        "http" => "nexus::http",
+        "library" | "cache" => "nexus::library",
+        "trackers" => "nexus::trackers",
+        "shaders" | "rife" => "nexus::video",
+        "danmaku" => "nexus::danmaku",
+        "js" => "nexus::js",
         _ => "nexus::app",
     };
-    let priority = match level {
+    let priority = match e.level.as_str() {
         "error" => log::Level::Error,
         "warn" => log::Level::Warn,
         "debug" => log::Level::Debug,
         _ => log::Level::Info,
     };
-    log::log!(target:target,priority,"sid={}-{} {} http={}",row.run,e.sid,e.code,e.http.unwrap_or_default());
-}
-
-fn clock(s: &str) -> bool {
-    s.len() == 24
-        && s.bytes().enumerate().all(|(i, b)| match i {
-            4 | 7 => b == b'-',
-            10 => b == b'T',
-            13 | 16 => b == b':',
-            19 => b == b'.',
-            23 => b == b'Z',
-            _ => b.is_ascii_digit(),
-        })
-}
-
-// Even panic continuations and JS errors may contain credentials. Rebuild only
-// messages emitted by our own formatter. No raw fields cross the UI boundary.
-fn parse(line: &str) -> Option<serde_json::Value> {
-    let mut parts = line.split_ascii_whitespace();
-    let at = parts.next()?;
-    let level = parts.next()?;
-    let source = parts.next()?.strip_suffix(':')?;
-    if !clock(at) || !matches!(level, "ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE") {
-        return None;
-    }
-    let target = match source {
-        "js" | "panic" | "nexus::mpv" | "nexus::auth" | "nexus::library" | "nexus::playback"
-        | "nexus::app" => source,
-        _ => "native",
-    };
-    let mut sid = "";
-    let mut code = "";
-    let mut http = 0u16;
-    if target.starts_with("nexus::")
-        && let Some(id) = parts.next().and_then(|s| s.strip_prefix("sid="))
-        && id.len() <= 48
-        && id.split('-').count() == 3
-        && id
-            .split('-')
-            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_hexdigit()))
-        && let Some(known) = parts.next().filter(|code| definition(code).is_some())
-        && let Some(status) = parts
-            .next()
-            .and_then(|s| s.strip_prefix("http="))
-            .and_then(|s| s.parse::<u16>().ok())
-        && parts.next().is_none()
-    {
-        sid = id;
-        code = known;
-        http = status;
-    }
-    Some(json!({"time":at,"level":level,"source":target,"sid":sid,"code":code,"http":http}))
+    let formatted = format_terminal(row, use_ansi());
+    log::log!(target: target, priority, "{formatted}");
 }
 
 pub(super) fn tail() -> String {
@@ -139,57 +197,60 @@ pub(super) fn tail() -> String {
         let mut bytes = Vec::new();
         f.take(128 * 1024).read_to_end(&mut bytes)?;
         let raw = String::from_utf8_lossy(&bytes);
-        let mut skipped = 0;
         let rows: Vec<_> = raw
             .lines()
             .skip(usize::from(start > 0))
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
-            .filter_map(|s| {
-                let row = parse(s);
-                if row.is_none() {
-                    skipped += 1;
-                }
-                row
-            })
             .take(300)
+            .map(|line| redact::redact_text(line))
             .collect();
-        Ok(json!({"state":"file","rows":rows,"skipped":skipped,"size":size}).to_string())
+        Ok(json!({"state":"file","rows":rows,"size":size}).to_string())
     };
-    read().unwrap_or_else(|err|json!({"state":if err.kind()==std::io::ErrorKind::NotFound{"waiting"}else{"unavailable"}}).to_string())
+    read().unwrap_or_else(|err| {
+        json!({"state": if err.kind() == std::io::ErrorKind::NotFound { "waiting" } else { "unavailable" }})
+            .to_string()
+    })
 }
 
-#[test]
-fn only_safe_templates_reach_preview() {
-    for s in [
-        "js: token=private",
-        "panic: /home/private",
-        "mpv: [vo/libmpv] private",
-        "nexus::mpv: sid=AB-42-1 mpv.load http=0 url=private",
-        "private: stack",
-    ] {
-        let r = parse(&format!("2026-01-02T00:00:00.000Z ERROR {s}")).unwrap();
-        assert!(!r.to_string().contains("private"));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_info_single_line_and_error_expanded() {
+        let info_rec = Record {
+            event: Event::log("playback", "info", "DirectPlay ready").with_context(json!({"ms": 38})),
+            at: 54_609_008,
+            elapsed: 100,
+            seq: 1,
+            run: "A1".into(),
+        };
+        let info_line = format_terminal(&info_rec, false);
+        assert!(!info_line.contains('\n'));
+        assert!(info_line.contains("INFO  [playback] DirectPlay ready"));
+
+        let mut err_event = Event::log("mpv", "error", "Shader compile failed")
+            .with_code("mpv.shader_error")
+            .with_sid(4)
+            .with_error("undeclared identifier 'HOOKED_tex'")
+            .with_location("ext/nexus-mpv/src/playback.rs:390")
+            .with_stack("at apply_shader (shaders.rs:142)\nat load (playback.rs:390)")
+            .with_context(json!({"shader": "Anime4K.glsl"}));
+        err_event.sanitize();
+        let err_rec = Record {
+            event: err_event,
+            at: 54_724_218,
+            elapsed: 200,
+            seq: 2,
+            run: "A1".into(),
+        };
+        let err_block = format_terminal(&err_rec, false);
+        assert!(err_block.contains("ERROR [mpv] Shader compile failed"));
+        assert!(err_block.contains("├─ at   : ext/nexus-mpv/src/playback.rs:390 (mpv.shader_error · sid=A1-4)"));
+        assert!(err_block.contains("├─ cause: undeclared identifier 'HOOKED_tex'"));
+        assert!(err_block.contains("├─ ctx  : shader=\"Anime4K.glsl\""));
+        assert!(err_block.contains("└─ stack: at apply_shader (shaders.rs:142) → at load (playback.rs:390)"));
     }
-    let r = parse(
-        "2026-01-02T00:00:00.000Z WARN  nexus::playback: sid=AB-1-2 progress.stop_failed http=503",
-    )
-    .unwrap();
-    assert_eq!(r["sid"], "AB-1-2");
-    assert_eq!(r["code"], "progress.stop_failed");
-    assert_eq!(r["http"], 503);
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn redacts_query_strings_in_dev_mpv_logs() {
-    assert_eq!(
-        redact_url_queries("failed to open https://emby.local/video?api_key=secret&x=1 (403)"),
-        "failed to open https://emby.local/video?<redacted> (403)"
-    );
-    assert_eq!(
-        redact_url_queries("D3DCompile failed: error X3663"),
-        "D3DCompile failed: error X3663"
-    );
 }
