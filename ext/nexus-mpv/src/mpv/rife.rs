@@ -1,11 +1,13 @@
-//! RIFE frame interpolation via native VapourSynth API 4 (`HolyWu/vs-rife` + TensorRT FP16).
+//! Layered frame interpolation via `libmpv` native temporal resampling and
+//! managed `vs-mlrt` C++ VapourSynth backends (`vstrt`, `vsncnn`, `vsov`, `vsort-dml`).
 //!
 //! Responsibilities:
-//! 1. Probe whether the linked `libmpv` has VapourSynth filter support compiled in.
-//! 2. Probe whether `vsrife` (and optional `torch_tensorrt`) is installed in Python.
-//! 3. Generate a clean `.vpy` VapourSynth script using `from vsrife import rife` with
-//!    `vs.RGBH` (FP16), `model="4.6"`, `trt=True`, persistent `trt_cache_dir`, and 4K bypass.
-//! 4. Coordinate `hwdec` switching to `auto-copy` while RIFE is enabled and restore on disable.
+//! 1. Probe linked `libmpv` VapourSynth support, host GPU vendor, installed AI packs,
+//!    and persistent engine/graph cache state (`vstrt` / `vsov`).
+//! 2. Resolve the optimal inference backend across NVIDIA, AMD, and Intel on Linux/Windows.
+//! 3. Apply `Off`, `NativeSmooth` (`interpolation=yes` + `tscale=oversample`), or `Ai`
+//!    (managed `vs-mlrt` `.vpy` + `hwdec=auto-copy`) while restoring prior mpv properties cleanly.
+//! 4. Pre-cache TensorRT (`vstrt`) or OpenVINO (`vsov`) 1080p engines using the managed runtime.
 
 use std::fs;
 use std::future::Future;
@@ -20,25 +22,174 @@ use serde_json::{Value as JsonValue, json};
 
 use crate::mpv::{self, mpv_handle};
 
-static SAVED_HWDEC: Mutex<Option<String>> = Mutex::new(None);
+#[derive(Debug, Default)]
+struct SavedPlaybackState {
+    hwdec: Option<String>,
+    video_sync: Option<String>,
+    interpolation: Option<String>,
+    tscale: Option<String>,
+}
+
+static SAVED_STATE: Mutex<SavedPlaybackState> = Mutex::new(SavedPlaybackState {
+    hwdec: None,
+    video_sync: None,
+    interpolation: None,
+    tscale: None,
+});
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterpolationTier {
+    Off,
+    NativeSmooth,
+    Ai,
+}
+
+impl InterpolationTier {
+    pub fn from_str(raw: &str) -> Self {
+        match raw.trim() {
+            "native-smooth" | "native" => Self::NativeSmooth,
+            "ai" => Self::Ai,
+            _ => Self::Off,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuVendor {
+    Nvidia,
+    Amd,
+    Intel,
+    Unknown,
+}
+
+impl GpuVendor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Nvidia => "nvidia",
+            Self::Amd => "amd",
+            Self::Intel => "intel",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetOs {
+    Linux,
+    Windows,
+}
+
+impl TargetOs {
+    pub fn current() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InferenceBackend {
+    Auto,
+    Vstrt,
+    Vsncnn,
+    Vsov,
+    VsortDml,
+}
+
+impl InferenceBackend {
+    pub fn from_str(raw: &str) -> Self {
+        match raw.trim() {
+            "vstrt" => Self::Vstrt,
+            "vsncnn" => Self::Vsncnn,
+            "vsov" => Self::Vsov,
+            "vsort-dml" => Self::VsortDml,
+            _ => Self::Auto,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolvedBackend {
+    Vstrt,
+    Vsncnn,
+    Vsov,
+    VsortDml,
+}
+
+impl ResolvedBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Vstrt => "vstrt",
+            Self::Vsncnn => "vsncnn",
+            Self::Vsov => "vsov",
+            Self::VsortDml => "vsort-dml",
+        }
+    }
+
+    /// Returns true when this backend compiles and caches an engine or graph on disk.
+    pub fn requires_cache(self) -> bool {
+        matches!(self, Self::Vstrt | Self::Vsov)
+    }
+
+    /// Returns the fallback backend when this backend's pack is unavailable or fails.
+    pub fn fallback(self) -> Option<Self> {
+        match self {
+            Self::Vstrt | Self::Vsov | Self::VsortDml => Some(Self::Vsncnn),
+            Self::Vsncnn => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QualityTier {
+    Balanced,
+    High,
+}
+
+impl QualityTier {
+    pub fn from_str(raw: &str) -> Self {
+        match raw.trim() {
+            "high" => Self::High,
+            _ => Self::Balanced,
+        }
+    }
+
+    pub fn model_id(self) -> &'static str {
+        match self {
+            Self::Balanced => "rife-v4.22-lite",
+            Self::High => "rife-v4.26",
+        }
+    }
+
+    pub fn vsmlrt_model_enum(self) -> &'static str {
+        match self {
+            Self::Balanced => "RIFEModel.v4_22_lite",
+            Self::High => "RIFEModel.v4_26",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RifeScriptConfig {
+    pub tier: InterpolationTier,
     pub mode: String, // "2x" | "60fps"
-    pub model: String,
+    pub quality: QualityTier,
+    pub backend: InferenceBackend,
     pub scene_threshold: String,
     pub bypass_above_1080p: bool,
-    pub trt: bool,
 }
 
 impl Default for RifeScriptConfig {
     fn default() -> Self {
         Self {
+            tier: InterpolationTier::Off,
             mode: "2x".to_owned(),
-            model: "4.6".to_owned(),
+            quality: QualityTier::Balanced,
+            backend: InferenceBackend::Auto,
             scene_threshold: "0.15".to_owned(),
             bypass_above_1080p: true,
-            trt: true,
         }
     }
 }
@@ -46,20 +197,25 @@ impl Default for RifeScriptConfig {
 impl RifeScriptConfig {
     pub fn from_json(args: &JsonValue) -> Self {
         let mut cfg = Self::default();
+        if let Some(tier_str) = args.get("tier").and_then(JsonValue::as_str) {
+            cfg.tier = InterpolationTier::from_str(tier_str);
+        } else if args
+            .get("enabled")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false)
+        {
+            cfg.tier = InterpolationTier::Ai;
+        }
         if let Some(m) = args.get("mode").and_then(JsonValue::as_str)
             && matches!(m, "2x" | "60fps")
         {
             cfg.mode = m.to_owned();
         }
-        if let Some(model) = args.get("model").and_then(JsonValue::as_str) {
-            let clean: String = model
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_' || *c == '-')
-                .take(24)
-                .collect();
-            if !clean.is_empty() {
-                cfg.model = clean;
-            }
+        if let Some(q) = args.get("quality").and_then(JsonValue::as_str) {
+            cfg.quality = QualityTier::from_str(q);
+        }
+        if let Some(b) = args.get("backend").and_then(JsonValue::as_str) {
+            cfg.backend = InferenceBackend::from_str(b);
         }
         if let Some(sc) = args.get("sceneThreshold").and_then(JsonValue::as_f64)
             && sc.is_finite()
@@ -69,25 +225,43 @@ impl RifeScriptConfig {
         if let Some(bypass) = args.get("bypassAbove1080p").and_then(JsonValue::as_bool) {
             cfg.bypass_above_1080p = bypass;
         }
-        if let Some(trt) = args.get("trt").and_then(JsonValue::as_bool) {
-            cfg.trt = trt;
-        }
         cfg
     }
 }
 
-pub fn resolve_rife_data_dir() -> PathBuf {
+/// Resolves the concrete inference backend for a given OS, GPU vendor, and user override.
+pub fn resolve_backend(
+    os: TargetOs,
+    gpu: GpuVendor,
+    requested: InferenceBackend,
+) -> ResolvedBackend {
+    match requested {
+        InferenceBackend::Vstrt => ResolvedBackend::Vstrt,
+        InferenceBackend::Vsncnn => ResolvedBackend::Vsncnn,
+        InferenceBackend::Vsov => ResolvedBackend::Vsov,
+        InferenceBackend::VsortDml => ResolvedBackend::VsortDml,
+        InferenceBackend::Auto => match (os, gpu) {
+            (_, GpuVendor::Nvidia) => ResolvedBackend::Vstrt,
+            (TargetOs::Windows, GpuVendor::Amd) => ResolvedBackend::VsortDml,
+            (TargetOs::Linux, GpuVendor::Amd) => ResolvedBackend::Vsncnn,
+            (_, GpuVendor::Intel) => ResolvedBackend::Vsov,
+            (_, GpuVendor::Unknown) => ResolvedBackend::Vsncnn,
+        },
+    }
+}
+
+pub fn resolve_ai_packs_dir() -> PathBuf {
     #[cfg(target_os = "linux")]
     {
         if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
             && !xdg.trim().is_empty()
         {
-            return PathBuf::from(xdg).join("nexus").join("rife");
+            return PathBuf::from(xdg).join("nexus").join("ai-packs");
         }
         if let Ok(home) = std::env::var("HOME")
             && !home.trim().is_empty()
         {
-            return PathBuf::from(home).join(".local/share/nexus/rife");
+            return PathBuf::from(home).join(".local/share/nexus/ai-packs");
         }
     }
     #[cfg(windows)]
@@ -95,10 +269,113 @@ pub fn resolve_rife_data_dir() -> PathBuf {
         if let Ok(app_data) = std::env::var("LOCALAPPDATA")
             && !app_data.trim().is_empty()
         {
-            return PathBuf::from(app_data).join("Nexus").join("rife");
+            return PathBuf::from(app_data).join("Nexus").join("ai-packs");
         }
     }
-    std::env::temp_dir().join("nexus-rife")
+    std::env::temp_dir().join("nexus-ai-packs")
+}
+
+pub fn backend_cache_dir(packs_dir: &Path, backend: ResolvedBackend) -> PathBuf {
+    packs_dir.join("cache").join(backend.as_str())
+}
+
+pub fn is_runtime_installed(packs_dir: &Path) -> bool {
+    let runtime_dir = packs_dir.join("runtime");
+    runtime_dir.join("vsmlrt.py").is_file() || runtime_dir.join("site-packages/vsmlrt.py").is_file()
+}
+
+pub fn is_backend_installed(packs_dir: &Path, backend: ResolvedBackend) -> bool {
+    let dir = packs_dir.join("backends").join(backend.as_str());
+    dir.is_dir()
+        && fs::read_dir(&dir)
+            .map(|mut it| it.next().is_some())
+            .unwrap_or(false)
+}
+
+pub fn is_model_installed(packs_dir: &Path, quality: QualityTier) -> bool {
+    let dir = packs_dir.join("models").join(quality.model_id());
+    dir.is_dir()
+        && fs::read_dir(&dir)
+            .map(|mut it| it.next().is_some())
+            .unwrap_or(false)
+}
+
+pub fn probe_gpu_vendor() -> GpuVendor {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(entries) = fs::read_dir("/sys/class/drm") else {
+            return GpuVendor::Unknown;
+        };
+        let mut best = GpuVendor::Unknown;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if !name_str.starts_with("card") || name_str.contains('-') {
+                continue;
+            }
+            let vendor_path = entry.path().join("device/vendor");
+            let Ok(raw) = fs::read_to_string(vendor_path) else {
+                continue;
+            };
+            let found = match raw.trim().to_ascii_lowercase().as_str() {
+                "0x10de" => GpuVendor::Nvidia,
+                "0x1002" => GpuVendor::Amd,
+                "0x8086" => GpuVendor::Intel,
+                _ => GpuVendor::Unknown,
+            };
+            // Prefer discrete GPU when hybrid graphics are present (Nvidia > Amd > Intel).
+            best = match (best, found) {
+                (GpuVendor::Nvidia, _) | (_, GpuVendor::Nvidia) => GpuVendor::Nvidia,
+                (GpuVendor::Amd, _) | (_, GpuVendor::Amd) => GpuVendor::Amd,
+                (GpuVendor::Intel, _) | (_, GpuVendor::Intel) => GpuVendor::Intel,
+                _ => GpuVendor::Unknown,
+            };
+        }
+        best
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
+        let mut best = GpuVendor::Unknown;
+        let mut idx = 0u32;
+        loop {
+            let mut dev = DISPLAY_DEVICEW {
+                cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+                ..Default::default()
+            };
+            let ok = unsafe { EnumDisplayDevicesW(None, idx, &mut dev, 0) }.as_bool();
+            if !ok {
+                break;
+            }
+            idx += 1;
+            let end = dev
+                .DeviceString
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(dev.DeviceString.len());
+            let label = String::from_utf16_lossy(&dev.DeviceString[..end]).to_ascii_lowercase();
+            let found = if label.contains("nvidia") {
+                GpuVendor::Nvidia
+            } else if label.contains("amd") || label.contains("radeon") {
+                GpuVendor::Amd
+            } else if label.contains("intel") {
+                GpuVendor::Intel
+            } else {
+                GpuVendor::Unknown
+            };
+            best = match (best, found) {
+                (GpuVendor::Nvidia, _) | (_, GpuVendor::Nvidia) => GpuVendor::Nvidia,
+                (GpuVendor::Amd, _) | (_, GpuVendor::Amd) => GpuVendor::Amd,
+                (GpuVendor::Intel, _) | (_, GpuVendor::Intel) => GpuVendor::Intel,
+                _ => GpuVendor::Unknown,
+            };
+        }
+        best
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        GpuVendor::Unknown
+    }
 }
 
 /// Probes whether the linked `libmpv` has VapourSynth filter support compiled in.
@@ -128,47 +405,7 @@ pub fn probe_mpv_vapoursynth_support() -> bool {
     }
 }
 
-struct VsRifeProbe {
-    vsrife_available: bool,
-    trt_available: bool,
-}
-
-fn probe_python_vsrife() -> VsRifeProbe {
-    let script = r#"
-import importlib.util, json
-out = {
-    "vsrife": importlib.util.find_spec("vsrife") is not None,
-    "trt": importlib.util.find_spec("torch_tensorrt") is not None,
-}
-print(json.dumps(out))
-"#;
-    let Ok(output) = Command::new("python3").args(["-c", script]).output() else {
-        return VsRifeProbe {
-            vsrife_available: false,
-            trt_available: false,
-        };
-    };
-    if !output.status.success() {
-        return VsRifeProbe {
-            vsrife_available: false,
-            trt_available: false,
-        };
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed: JsonValue = serde_json::from_str(stdout.trim()).unwrap_or(JsonValue::Null);
-    VsRifeProbe {
-        vsrife_available: parsed
-            .get("vsrife")
-            .and_then(JsonValue::as_bool)
-            .unwrap_or(false),
-        trt_available: parsed
-            .get("trt")
-            .and_then(JsonValue::as_bool)
-            .unwrap_or(false),
-    }
-}
-
-fn count_cached_trt_engines(cache_dir: &Path) -> usize {
+fn count_cached_engines(cache_dir: &Path) -> usize {
     let Ok(entries) = fs::read_dir(cache_dir) else {
         return 0;
     };
@@ -183,22 +420,218 @@ fn count_cached_trt_engines(cache_dir: &Path) -> usize {
         .count()
 }
 
-/// Returns a JSON report of host VapourSynth + `HolyWu/vs-rife` + TensorRT capabilities.
+/// Returns a JSON report of linked `libmpv` VapourSynth support, detected GPU vendor,
+/// recommended `vs-mlrt` backend, installed managed packs, and persistent cache state.
 pub fn probe_rife_capabilities_json() -> String {
-    let data_dir = resolve_rife_data_dir();
-    let trt_cache_dir = data_dir.join("trt_cache");
+    let packs_dir = resolve_ai_packs_dir();
     let mpv_vs = probe_mpv_vapoursynth_support();
-    let py = probe_python_vsrife();
-    let cached_engines = count_cached_trt_engines(&trt_cache_dir);
+    let gpu = probe_gpu_vendor();
+    let os = TargetOs::current();
+    let recommended = resolve_backend(os, gpu, InferenceBackend::Auto);
+    let runtime_installed = is_runtime_installed(&packs_dir);
+    let installed_backends: Vec<&'static str> = [
+        ResolvedBackend::Vstrt,
+        ResolvedBackend::Vsncnn,
+        ResolvedBackend::Vsov,
+        ResolvedBackend::VsortDml,
+    ]
+    .into_iter()
+    .filter(|&b| is_backend_installed(&packs_dir, b))
+    .map(ResolvedBackend::as_str)
+    .collect();
+    let lite_model_installed = is_model_installed(&packs_dir, QualityTier::Balanced);
+    let high_model_installed = is_model_installed(&packs_dir, QualityTier::High);
+    let active_backend = if is_backend_installed(&packs_dir, recommended) {
+        recommended
+    } else if let Some(fb) = recommended.fallback()
+        && is_backend_installed(&packs_dir, fb)
+    {
+        fb
+    } else {
+        recommended
+    };
+    let cache_dir = backend_cache_dir(&packs_dir, active_backend);
+    let cached_engines = if active_backend.requires_cache() {
+        count_cached_engines(&cache_dir)
+    } else {
+        0
+    };
 
     json!({
         "mpvVapourSynthSupported": mpv_vs,
-        "vsrifeAvailable": py.vsrife_available,
-        "trtAvailable": py.trt_available,
-        "trtCacheDir": trt_cache_dir.to_string_lossy(),
-        "trtCachedEngines": cached_engines,
+        "gpuVendor": gpu.as_str(),
+        "recommendedBackend": recommended.as_str(),
+        "activeBackend": active_backend.as_str(),
+        "runtimeInstalled": runtime_installed,
+        "installedBackends": installed_backends,
+        "liteModelInstalled": lite_model_installed,
+        "highModelInstalled": high_model_installed,
+        "packReady": runtime_installed && is_backend_installed(&packs_dir, active_backend) && lite_model_installed,
+        "requiresCache": active_backend.requires_cache(),
+        "cacheDir": cache_dir.to_string_lossy(),
+        "cachedEngines": cached_engines,
+        "packsDir": packs_dir.to_string_lossy(),
     })
     .to_string()
+}
+
+fn escape_py_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+}
+
+fn vsmlrt_backend_expr(backend: ResolvedBackend, cache_dir: &Path) -> String {
+    let escaped_cache = escape_py_path(cache_dir);
+    match backend {
+        ResolvedBackend::Vstrt => format!(
+            "Backend.TRT(fp16=True, num_streams=2, force_fp16=True, engine_folder=\"{escaped_cache}\")"
+        ),
+        ResolvedBackend::Vsncnn => "Backend.NCNN_VK(fp16=True, num_streams=2)".to_owned(),
+        ResolvedBackend::Vsov => format!(
+            "Backend.OV_GPU(fp16=True, num_streams=2, cache_dir=\"{escaped_cache}\")"
+        ),
+        ResolvedBackend::VsortDml => "Backend.ORT_DML(fp16=True, num_streams=2)".to_owned(),
+    }
+}
+
+pub fn generate_vsmlrt_script(
+    cfg: &RifeScriptConfig,
+    packs_dir: &Path,
+    backend: ResolvedBackend,
+) -> String {
+    let runtime_dir = packs_dir.join("runtime");
+    let backend_dir = packs_dir.join("backends").join(backend.as_str());
+    let models_dir = packs_dir.join("models");
+    let cache_dir = backend_cache_dir(packs_dir, backend);
+
+    let bypass_guard = if cfg.bypass_above_1080p {
+        "if clip.height > 1088:\n    clip.set_output()\nelse:\n"
+    } else {
+        "if True:\n"
+    };
+    let rate_expr = "multi=2";
+    let fps_trim = if cfg.mode == "60fps" {
+        "    if interp.fps_num > 0 and interp.fps_den > 0 and (interp.fps_num / interp.fps_den) > 61:\n        interp = core.std.AssumeFPS(interp, fpsnum=60000, fpsden=1001)\n"
+    } else {
+        ""
+    };
+    let backend_expr = vsmlrt_backend_expr(backend, &cache_dir);
+
+    format!(
+        r#"# Auto-generated by Nexus (managed vs-mlrt C++ pipeline)
+import os
+import sys
+import vapoursynth as vs
+
+_RUNTIME_DIR = "{runtime}"
+_BACKEND_DIR = "{backend_dir}"
+_MODELS_DIR = "{models_dir}"
+for _p in (_RUNTIME_DIR, os.path.join(_RUNTIME_DIR, "site-packages")):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
+
+core = vs.core
+for _plug_root in (os.path.join(_RUNTIME_DIR, "plugins"), _BACKEND_DIR):
+    if os.path.isdir(_plug_root):
+        for _entry in os.listdir(_plug_root):
+            if _entry.endswith((".so", ".dll", ".dylib")):
+                try:
+                    core.std.LoadPlugin(os.path.join(_plug_root, _entry))
+                except vs.Error:
+                    pass
+
+from vsmlrt import Backend, RIFE, RIFEModel
+
+clip = video_in
+
+{bypass_guard}    clip_rgb = clip.resize.Bicubic(format=vs.RGBH, matrix_in_s="709")
+    if hasattr(core, "misc"):
+        clip_rgb = core.misc.SCDetect(clip_rgb, threshold={sc})
+    interp = RIFE(
+        clip_rgb,
+        {rate_expr},
+        model={model_enum},
+        ensemble=False,
+        backend={backend_expr},
+        _implementation=1,
+    )
+{fps_trim}    out = interp.resize.Bicubic(format=clip.format.id, matrix_s="709")
+    out.set_output()
+"#,
+        runtime = escape_py_path(&runtime_dir),
+        backend_dir = escape_py_path(&backend_dir),
+        models_dir = escape_py_path(&models_dir),
+        sc = cfg.scene_threshold,
+        model_enum = cfg.quality.vsmlrt_model_enum(),
+    )
+}
+
+pub fn build_prewarm_vsmlrt_script(
+    cfg: &RifeScriptConfig,
+    packs_dir: &Path,
+    backend: ResolvedBackend,
+) -> String {
+    let runtime_dir = packs_dir.join("runtime");
+    let backend_dir = packs_dir.join("backends").join(backend.as_str());
+    let cache_dir = backend_cache_dir(packs_dir, backend);
+    let backend_expr = vsmlrt_backend_expr(backend, &cache_dir);
+
+    format!(
+        r#"import os
+import sys
+import vapoursynth as vs
+
+_RUNTIME_DIR = "{runtime}"
+_BACKEND_DIR = "{backend_dir}"
+for _p in (_RUNTIME_DIR, os.path.join(_RUNTIME_DIR, "site-packages")):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
+
+core = vs.core
+for _plug_root in (os.path.join(_RUNTIME_DIR, "plugins"), _BACKEND_DIR):
+    if os.path.isdir(_plug_root):
+        for _entry in os.listdir(_plug_root):
+            if _entry.endswith((".so", ".dll", ".dylib")):
+                try:
+                    core.std.LoadPlugin(os.path.join(_plug_root, _entry))
+                except vs.Error:
+                    pass
+
+from vsmlrt import Backend, RIFE, RIFEModel
+
+clip = core.std.BlankClip(width=1920, height=1080, format=vs.RGBH, length=4, fpsnum=24000, fpsden=1001)
+out = RIFE(
+    clip,
+    multi=2,
+    model={model_enum},
+    ensemble=False,
+    backend={backend_expr},
+    _implementation=1,
+)
+out.get_frame(0)
+out.get_frame(1)
+print("PREWARM_OK")
+"#,
+        runtime = escape_py_path(&runtime_dir),
+        backend_dir = escape_py_path(&backend_dir),
+        model_enum = cfg.quality.vsmlrt_model_enum(),
+    )
+}
+
+fn resolve_managed_python(packs_dir: &Path) -> Option<PathBuf> {
+    let candidates = if cfg!(windows) {
+        vec![
+            packs_dir.join("runtime/python.exe"),
+            packs_dir.join("runtime/bin/python.exe"),
+        ]
+    } else {
+        vec![
+            packs_dir.join("runtime/bin/python3"),
+            packs_dir.join("runtime/python3"),
+        ]
+    };
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 struct PrewarmState {
@@ -224,40 +657,8 @@ impl Future for PrewarmFuture {
     }
 }
 
-pub fn build_prewarm_python_script(cfg: &RifeScriptConfig, trt_cache_dir: &Path) -> String {
-    let rate_args = if cfg.mode == "60fps" {
-        "fps_num=60000, fps_den=1001"
-    } else {
-        "factor_num=2, factor_den=1"
-    };
-    let trt_flag = if cfg.trt { "True" } else { "False" };
-    let escaped_cache = trt_cache_dir
-        .to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
-    format!(
-        r#"import vapoursynth as vs
-from vsrife import rife
-core = vs.core
-clip = core.std.BlankClip(width=1920, height=1080, format=vs.RGBH, length=4, fpsnum=24000, fpsden=1001)
-out = rife(
-    clip,
-    model="{model}",
-    auto_download=True,
-    {rate_args},
-    sc=False,
-    trt={trt_flag},
-    trt_cache_dir="{escaped_cache}",
-)
-out.get_frame(0)
-out.get_frame(1)
-print("PREWARM_OK")
-"#,
-        model = cfg.model,
-    )
-}
-
-/// Asynchronously downloads the RIFE model weights and builds a 1080p TensorRT FP16 engine cache.
+/// Pre-compiles and caches the 1080p inference engine/graph for backends that require caching
+/// (`vstrt` TensorRT or `vsov` OpenVINO) using the isolated managed runtime.
 pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = String> {
     let state = Arc::new(Mutex::new(PrewarmState {
         result: None,
@@ -267,50 +668,84 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
     thread::spawn(move || {
         let parsed: JsonValue = serde_json::from_str(&args_json).unwrap_or(JsonValue::Null);
         let cfg = RifeScriptConfig::from_json(&parsed);
-        let data_dir = resolve_rife_data_dir();
-        let trt_cache_dir = data_dir.join("trt_cache");
-        let outcome = match fs::create_dir_all(&trt_cache_dir) {
-            Err(err) => json!({
+        let gpu = probe_gpu_vendor();
+        let backend = resolve_backend(TargetOs::current(), gpu, cfg.backend);
+        let packs_dir = resolve_ai_packs_dir();
+        let cache_dir = backend_cache_dir(&packs_dir, backend);
+
+        let outcome = if !backend.requires_cache() {
+            json!({
+                "ok": true,
+                "backend": backend.as_str(),
+                "cachedEngines": 0,
+                "detail": "no_cache_needed",
+            })
+            .to_string()
+        } else if !is_runtime_installed(&packs_dir) || !is_backend_installed(&packs_dir, backend) {
+            json!({
                 "ok": false,
+                "backend": backend.as_str(),
+                "cachedEngines": 0,
+                "detail": "AI 扩展包未安装，请先下载扩展包后再执行预缓存",
+            })
+            .to_string()
+        } else if let Err(err) = fs::create_dir_all(&cache_dir) {
+            json!({
+                "ok": false,
+                "backend": backend.as_str(),
                 "cachedEngines": 0,
                 "detail": format!("failed to create cache dir: {err}"),
             })
-            .to_string(),
-            Ok(()) => {
-                let script = build_prewarm_python_script(&cfg, &trt_cache_dir);
-                match Command::new("python3").args(["-c", &script]).output() {
-                    Ok(out) if out.status.success() => {
-                        let cached = count_cached_trt_engines(&trt_cache_dir);
-                        json!({
-                            "ok": true,
-                            "cachedEngines": cached,
-                            "detail": "",
-                        })
-                        .to_string()
-                    }
-                    Ok(out) => {
-                        let stderr = String::from_utf8_lossy(&out.stderr);
-                        let last_line = stderr
-                            .lines()
-                            .rev()
-                            .find(|l| !l.trim().is_empty())
-                            .unwrap_or("prewarm script failed")
-                            .trim()
-                            .to_owned();
-                        json!({
-                            "ok": false,
-                            "cachedEngines": count_cached_trt_engines(&trt_cache_dir),
-                            "detail": last_line,
-                        })
-                        .to_string()
-                    }
-                    Err(err) => json!({
-                        "ok": false,
-                        "cachedEngines": 0,
-                        "detail": format!("python3 launch failed: {err}"),
-                    })
-                    .to_string(),
+            .to_string()
+        } else {
+            let Some(python_bin) = resolve_managed_python(&packs_dir) else {
+                let msg = json!({
+                    "ok": false,
+                    "backend": backend.as_str(),
+                    "cachedEngines": 0,
+                    "detail": "托管运行时缺少内嵌解释器，请重新下载 AI 扩展包",
+                })
+                .to_string();
+                let mut guard = worker_state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.result = Some(msg);
+                if let Some(waker) = guard.waker.take() {
+                    waker.wake();
                 }
+                return;
+            };
+            let script = build_prewarm_vsmlrt_script(&cfg, &packs_dir, backend);
+            match Command::new(&python_bin).args(["-c", &script]).output() {
+                Ok(out) if out.status.success() => json!({
+                    "ok": true,
+                    "backend": backend.as_str(),
+                    "cachedEngines": count_cached_engines(&cache_dir),
+                    "detail": "",
+                })
+                .to_string(),
+                Ok(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let last_line = stderr
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("prewarm script failed")
+                        .trim()
+                        .to_owned();
+                    json!({
+                        "ok": false,
+                        "backend": backend.as_str(),
+                        "cachedEngines": count_cached_engines(&cache_dir),
+                        "detail": last_line,
+                    })
+                    .to_string()
+                }
+                Err(err) => json!({
+                    "ok": false,
+                    "backend": backend.as_str(),
+                    "cachedEngines": 0,
+                    "detail": format!("managed runtime launch failed: {err}"),
+                })
+                .to_string(),
             }
         };
 
@@ -323,99 +758,120 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
     PrewarmFuture { state }
 }
 
-pub fn generate_rife_script(cfg: &RifeScriptConfig, trt_cache_dir: &Path) -> String {
-    let bypass_guard = if cfg.bypass_above_1080p {
-        "if clip.height > 1088:\n    clip.set_output()\nelse:\n"
-    } else {
-        "if True:\n"
-    };
-    let rate_args = if cfg.mode == "60fps" {
-        "fps_num=60000, fps_den=1001"
-    } else {
-        "factor_num=2, factor_den=1"
-    };
-    let trt_flag = if cfg.trt { "True" } else { "False" };
-    let escaped_cache = trt_cache_dir
-        .to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
-
-    format!(
-        r#"# Auto-generated by Nexus (HolyWu/vs-rife + TensorRT FP16 pipeline)
-import vapoursynth as vs
-from vsrife import rife
-
-core = vs.core
-clip = video_in
-
-{bypass_guard}    clip_fp16 = clip.resize.Bicubic(format=vs.RGBH, matrix_in_s="709")
-    interp = rife(
-        clip_fp16,
-        model="{model}",
-        auto_download=True,
-        {rate_args},
-        sc=hasattr(core, "misc"),
-        sc_threshold={sc},
-        trt={trt_flag},
-        trt_cache_dir="{escaped_cache}",
-    )
-    out = interp.resize.Bicubic(format=clip.format.id, matrix_s="709")
-    out.set_output()
-"#,
-        model = cfg.model,
-        sc = cfg.scene_threshold,
-    )
-}
-
 pub fn is_copy_back_hwdec(hwdec: &str) -> bool {
     let trimmed = hwdec.trim();
     trimmed == "no" || trimmed.ends_with("-copy") || trimmed == "auto-copy"
 }
 
-/// Applies or disables the RIFE VapourSynth filter on `handle`, coordinating `hwdec` cleanly.
-pub unsafe fn apply_rife_command(handle: *mut mpv_handle, args: &JsonValue) -> Result<bool, String> {
-    let enabled = args
-        .get("enabled")
-        .and_then(JsonValue::as_bool)
-        .unwrap_or(false);
-
-    if !enabled {
-        let _ = unsafe { mpv::run_command(handle, &["vf", "remove", "@nexus_rife"]) };
-        if let Ok(mut saved) = SAVED_HWDEC.lock()
-            && let Some(prev_hwdec) = saved.take()
-        {
-            let _ = unsafe { mpv::set_property_str(handle, "hwdec", &prev_hwdec) };
+unsafe fn restore_native_smooth_props(handle: *mut mpv_handle) {
+    if let Ok(mut saved) = SAVED_STATE.lock() {
+        if let Some(prev) = saved.video_sync.take() {
+            let _ = unsafe { mpv::set_property_str(handle, "video-sync", &prev) };
         }
-        return Ok(false);
+        if let Some(prev) = saved.interpolation.take() {
+            let _ = unsafe { mpv::set_property_str(handle, "interpolation", &prev) };
+        }
+        if let Some(prev) = saved.tscale.take() {
+            let _ = unsafe { mpv::set_property_str(handle, "tscale", &prev) };
+        }
     }
+}
 
-    let cfg = RifeScriptConfig::from_json(args);
-    let data_dir = resolve_rife_data_dir();
-    let trt_cache_dir = data_dir.join("trt_cache");
-    fs::create_dir_all(&trt_cache_dir).map_err(|e| format!("create rife dir failed: {e}"))?;
-    let script_path = data_dir.join("nexus_rife.vpy");
-    fs::write(&script_path, generate_rife_script(&cfg, &trt_cache_dir))
-        .map_err(|e| format!("write rife script failed: {e}"))?;
-
-    // Coordinate hwdec -> auto-copy while RIFE is active so frames can enter VapourSynth
-    if let Some(current_hwdec) = unsafe { mpv::get_property_str(handle, "hwdec") }
-        && !is_copy_back_hwdec(&current_hwdec)
+unsafe fn restore_hwdec_prop(handle: *mut mpv_handle) {
+    if let Ok(mut saved) = SAVED_STATE.lock()
+        && let Some(prev_hwdec) = saved.hwdec.take()
     {
-        if let Ok(mut saved) = SAVED_HWDEC.lock()
-            && saved.is_none()
-        {
-            *saved = Some(current_hwdec);
-        }
-        let _ = unsafe { mpv::set_property_str(handle, "hwdec", "auto-copy") };
+        let _ = unsafe { mpv::set_property_str(handle, "hwdec", &prev_hwdec) };
     }
+}
 
-    let filter_spec = format!(
-        "@nexus_rife:vapoursynth=file={}:buffered-frames=4:concurrent-frames=4",
-        script_path.to_string_lossy()
-    );
-    let _ = unsafe { mpv::run_command(handle, &["vf", "remove", "@nexus_rife"]) };
-    unsafe { mpv::run_command(handle, &["vf", "add", &filter_spec]) }?;
-    Ok(true)
+/// Applies `Off`, `NativeSmooth`, or `Ai` interpolation on `handle`, cleanly restoring
+/// previous `hwdec` and `interpolation`/`video-sync`/`tscale` properties when switching tiers.
+pub unsafe fn apply_rife_command(handle: *mut mpv_handle, args: &JsonValue) -> Result<bool, String> {
+    let cfg = RifeScriptConfig::from_json(args);
+
+    match cfg.tier {
+        InterpolationTier::Off => {
+            let _ = unsafe { mpv::run_command(handle, &["vf", "remove", "@nexus_rife"]) };
+            unsafe {
+                restore_hwdec_prop(handle);
+                restore_native_smooth_props(handle);
+            }
+            Ok(false)
+        }
+        InterpolationTier::NativeSmooth => {
+            let _ = unsafe { mpv::run_command(handle, &["vf", "remove", "@nexus_rife"]) };
+            unsafe { restore_hwdec_prop(handle) };
+
+            if let Ok(mut saved) = SAVED_STATE.lock() {
+                if saved.video_sync.is_none() {
+                    saved.video_sync = unsafe { mpv::get_property_str(handle, "video-sync") }
+                        .or_else(|| Some("audio".to_owned()));
+                }
+                if saved.interpolation.is_none() {
+                    saved.interpolation = unsafe { mpv::get_property_str(handle, "interpolation") }
+                        .or_else(|| Some("no".to_owned()));
+                }
+                if saved.tscale.is_none() {
+                    saved.tscale = unsafe { mpv::get_property_str(handle, "tscale") }
+                        .or_else(|| Some("mitchell".to_owned()));
+                }
+            }
+            let _ = unsafe { mpv::set_property_str(handle, "video-sync", "display-resample") };
+            let _ = unsafe { mpv::set_property_str(handle, "interpolation", "yes") };
+            let _ = unsafe { mpv::set_property_str(handle, "tscale", "oversample") };
+            Ok(true)
+        }
+        InterpolationTier::Ai => {
+            unsafe { restore_native_smooth_props(handle) };
+
+            let packs_dir = resolve_ai_packs_dir();
+            let gpu = probe_gpu_vendor();
+            let preferred = resolve_backend(TargetOs::current(), gpu, cfg.backend);
+            let backend = if is_backend_installed(&packs_dir, preferred) {
+                preferred
+            } else if let Some(fb) = preferred.fallback()
+                && is_backend_installed(&packs_dir, fb)
+            {
+                fb
+            } else {
+                preferred
+            };
+
+            let cache_dir = backend_cache_dir(&packs_dir, backend);
+            if backend.requires_cache() {
+                fs::create_dir_all(&cache_dir)
+                    .map_err(|e| format!("create cache dir failed: {e}"))?;
+            } else {
+                fs::create_dir_all(&packs_dir)
+                    .map_err(|e| format!("create ai packs dir failed: {e}"))?;
+            }
+
+            let script_path = packs_dir.join("nexus_ai_interp.vpy");
+            fs::write(&script_path, generate_vsmlrt_script(&cfg, &packs_dir, backend))
+                .map_err(|e| format!("write vs-mlrt script failed: {e}"))?;
+
+            // Coordinate hwdec -> auto-copy while AI filter is active so frames can enter VapourSynth
+            if let Some(current_hwdec) = unsafe { mpv::get_property_str(handle, "hwdec") }
+                && !is_copy_back_hwdec(&current_hwdec)
+            {
+                if let Ok(mut saved) = SAVED_STATE.lock()
+                    && saved.hwdec.is_none()
+                {
+                    saved.hwdec = Some(current_hwdec);
+                }
+                let _ = unsafe { mpv::set_property_str(handle, "hwdec", "auto-copy") };
+            }
+
+            let filter_spec = format!(
+                "@nexus_rife:vapoursynth=file={}:buffered-frames=4:concurrent-frames=4",
+                script_path.to_string_lossy()
+            );
+            let _ = unsafe { mpv::run_command(handle, &["vf", "remove", "@nexus_rife"]) };
+            unsafe { mpv::run_command(handle, &["vf", "add", &filter_spec]) }?;
+            Ok(true)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -423,32 +879,106 @@ mod tests {
     use super::*;
 
     #[test]
-    fn script_generator_emits_vsrife_tensorrt_fp16_pipeline() {
-        let script = generate_rife_script(
-            &RifeScriptConfig {
-                mode: "2x".into(),
-                model: "4.6".into(),
-                bypass_above_1080p: true,
-                trt: true,
-                ..Default::default()
-            },
-            Path::new("/tmp/nexus-rife/trt_cache"),
+    fn resolves_all_four_v1_backends_by_os_and_gpu() {
+        assert_eq!(
+            resolve_backend(TargetOs::Linux, GpuVendor::Nvidia, InferenceBackend::Auto),
+            ResolvedBackend::Vstrt
         );
-        assert!(script.contains("from vsrife import rife"));
-        assert!(script.contains("format=vs.RGBH"));
-        assert!(script.contains("model=\"4.6\""));
-        assert!(script.contains("trt=True"));
-        assert!(script.contains("sc=hasattr(core, \"misc\")"));
-        assert!(script.contains("trt_cache_dir=\"/tmp/nexus-rife/trt_cache\""));
-        assert!(script.contains("clip.height > 1088"));
+        assert_eq!(
+            resolve_backend(TargetOs::Windows, GpuVendor::Nvidia, InferenceBackend::Auto),
+            ResolvedBackend::Vstrt
+        );
+        assert_eq!(
+            resolve_backend(TargetOs::Linux, GpuVendor::Amd, InferenceBackend::Auto),
+            ResolvedBackend::Vsncnn
+        );
+        assert_eq!(
+            resolve_backend(TargetOs::Windows, GpuVendor::Amd, InferenceBackend::Auto),
+            ResolvedBackend::VsortDml
+        );
+        assert_eq!(
+            resolve_backend(TargetOs::Linux, GpuVendor::Intel, InferenceBackend::Auto),
+            ResolvedBackend::Vsov
+        );
+        assert_eq!(
+            resolve_backend(TargetOs::Windows, GpuVendor::Intel, InferenceBackend::Auto),
+            ResolvedBackend::Vsov
+        );
+        assert_eq!(
+            resolve_backend(TargetOs::Linux, GpuVendor::Unknown, InferenceBackend::Auto),
+            ResolvedBackend::Vsncnn
+        );
+        // Explicit override always wins
+        assert_eq!(
+            resolve_backend(TargetOs::Linux, GpuVendor::Nvidia, InferenceBackend::Vsncnn),
+            ResolvedBackend::Vsncnn
+        );
+    }
 
-        let prewarm = build_prewarm_python_script(
-            &RifeScriptConfig::default(),
-            Path::new("/tmp/nexus-rife/trt_cache"),
-        );
+    #[test]
+    fn identifies_cache_requiring_backends_accurately() {
+        assert!(ResolvedBackend::Vstrt.requires_cache());
+        assert!(ResolvedBackend::Vsov.requires_cache());
+        assert!(!ResolvedBackend::Vsncnn.requires_cache());
+        assert!(!ResolvedBackend::VsortDml.requires_cache());
+    }
+
+    #[test]
+    fn generates_vsmlrt_scripts_for_all_four_backends_without_legacy_vsrife() {
+        let packs_dir = Path::new("/tmp/nexus-ai-packs");
+        let cfg = RifeScriptConfig {
+            tier: InterpolationTier::Ai,
+            mode: "2x".into(),
+            quality: QualityTier::Balanced,
+            backend: InferenceBackend::Auto,
+            scene_threshold: "0.15".into(),
+            bypass_above_1080p: true,
+        };
+
+        let cases = [
+            (ResolvedBackend::Vstrt, "Backend.TRT(fp16=True"),
+            (ResolvedBackend::Vsncnn, "Backend.NCNN_VK(fp16=True"),
+            (ResolvedBackend::Vsov, "Backend.OV_GPU(fp16=True"),
+            (ResolvedBackend::VsortDml, "Backend.ORT_DML(fp16=True"),
+        ];
+
+        for (backend, expected_expr) in cases {
+            let script = generate_vsmlrt_script(&cfg, packs_dir, backend);
+            assert!(script.contains("from vsmlrt import Backend, RIFE, RIFEModel"));
+            assert!(script.contains("RIFEModel.v4_22_lite"));
+            assert!(script.contains(expected_expr), "missing {expected_expr} for {backend:?}");
+            assert!(script.contains("clip.height > 1088"));
+            assert!(!script.contains("from vsrife import"));
+            assert!(!script.contains("torch_tensorrt"));
+        }
+
+        let high_cfg = RifeScriptConfig {
+            quality: QualityTier::High,
+            ..cfg
+        };
+        let high_script = generate_vsmlrt_script(&high_cfg, packs_dir, ResolvedBackend::Vstrt);
+        assert!(high_script.contains("RIFEModel.v4_26"));
+
+        let prewarm = build_prewarm_vsmlrt_script(&high_cfg, packs_dir, ResolvedBackend::Vsov);
+        assert!(prewarm.contains("Backend.OV_GPU"));
+        assert!(prewarm.contains("cache_dir="));
         assert!(prewarm.contains("BlankClip(width=1920, height=1080, format=vs.RGBH"));
-        assert!(prewarm.contains("auto_download=True"));
-        assert!(prewarm.contains("out.get_frame(1)"));
+    }
+
+    #[test]
+    fn parses_tiered_config_from_json() {
+        let cfg = RifeScriptConfig::from_json(&json!({
+            "tier": "native-smooth",
+            "mode": "60fps",
+            "quality": "high",
+            "backend": "vsort-dml",
+            "bypassAbove1080p": false,
+        }));
+        assert_eq!(cfg.tier, InterpolationTier::NativeSmooth);
+        assert_eq!(cfg.mode, "60fps");
+        assert_eq!(cfg.quality, QualityTier::High);
+        assert_eq!(cfg.backend, InferenceBackend::VsortDml);
+        assert!(!cfg.bypass_above_1080p);
     }
 
     #[test]
