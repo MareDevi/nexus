@@ -1,5 +1,6 @@
 //! Nexus native Rust extension (`nexus-native` nshm).
 
+mod ai_packs;
 mod blocking;
 mod cache;
 mod config;
@@ -16,6 +17,7 @@ mod stream_transport;
 
 use nsh_core::prelude::*;
 
+pub use ai_packs::AiPackManager;
 pub use cache::CacheStore;
 pub use config::ConfigStore;
 pub use db::StateStore;
@@ -31,6 +33,7 @@ pub use stream_transport::StreamTransport;
 #[native_module("nexus-native")]
 fn native(registry: &mut Registry) {
     registry
+        .module::<AiPackManager>()
         .module::<Diagnostics>()
         .module::<DeviceInfo>()
         .module::<ConfigStore>()
