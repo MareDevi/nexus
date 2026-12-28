@@ -7,6 +7,7 @@ import type { EmbyServerConfig } from "../../lib/emby/types";
 import { uiLayout } from "../../theme/layout";
 import { contentMotion, transition } from "../../theme/motion";
 import { AppearanceSection } from "./sections/AppearanceSection";
+import { DiagnosticsSection } from "./sections/DiagnosticsSection";
 import { GeneralSection } from "./sections/GeneralSection";
 import { LibrarySection } from "./sections/LibrarySection";
 import { PlaybackSection } from "./sections/PlaybackSection";
@@ -167,7 +168,9 @@ export function SettingsPage(props: SettingsPageProps) {
         </Scroll>
 
         {isFullWidth() ? (
-          <View class="flex-1 min-w-0 min-h-0 flex-col" style={sectionMotion} />
+          <View class="flex-1 min-w-0 min-h-0 flex-col" style={sectionMotion}>
+            <DiagnosticsSection />
+          </View>
         ) : (
           <Scroll class="flex-1 min-w-0" contentStyle={{ width: "100%" }} smoothWheel>
             <View

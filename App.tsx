@@ -29,7 +29,7 @@ import { shaderShortcutRecording } from "./src/features/player/preferences";
 import { startPlaybackSession, stopPlaybackSession } from "./src/features/player/store";
 import { AddServerDialog } from "./src/features/servers/AddServerDialog";
 import { ConnectScreen } from "./src/features/servers/ConnectScreen";
-import { SettingsDialog } from "./src/features/settings/SettingsDialog";
+import { SettingsPage } from "./src/features/settings/SettingsPage";
 import type { EmbyMediaItem } from "./src/lib/emby/media";
 import type { EmbyServerConfig, MediaServerKind } from "./src/lib/emby/types";
 import type { PlaybackSelection } from "./src/lib/emby/playback";
@@ -44,24 +44,39 @@ Application.on("quit", async () => {
 bootstrapAppState();
 if (activeServer()) void loadHomeFeed();
 
-type AppScreen = "connect" | "shell" | "search" | "detail" | "player";
+type AppScreen = "connect" | "shell" | "search" | "detail" | "player" | "settings";
 
 function App() {
   const screen = signal<AppScreen>(activeServer() ? "shell" : "connect");
   const returnScreen = signal<Exclude<AppScreen, "player">>("shell");
   const detailBackScreen = signal<"shell" | "search">("shell");
   const searchBackScreen = signal<"shell" | "detail">("shell");
+  const settingsBackScreen = signal<Exclude<AppScreen, "player" | "settings">>("shell");
   const route = signal<TopRoute>("home");
+
+  function openSettingsScreen() {
+    const current = screen();
+    if (current === "settings") {
+      screen.set(settingsBackScreen());
+      return;
+    }
+    if (current !== "player") {
+      settingsBackScreen.set(current);
+    }
+    screen.set("settings");
+  }
+
+  function closeSettingsScreen() {
+    screen.set(settingsBackScreen());
+  }
 
   function openSearchScreen() {
     const current = screen();
     if (current === "detail" || current === "shell") {
       searchBackScreen.set(current);
     }
-    settingsOpen.set(false);
     screen.set("search");
   }
-  const settingsOpen = signal<boolean>(false);
   const addServerOpen = signal<boolean>(false);
   const editingServer = signal<EmbyServerConfig | null>(null);
   const serverPrefill = signal<{ url?: string; name?: string; kind?: MediaServerKind } | null>(null);
@@ -100,17 +115,18 @@ function App() {
     }, { when: "always", overFocused: true });
     const unbindSettingsCmd = keymap.bind("cmd+,", () => {
       if (shaderShortcutRecording() || screen() === "player") return;
-      settingsOpen.set(!settingsOpen());
+      openSettingsScreen();
     }, { when: "always", overFocused: true });
     const unbindSettingsCtrl = keymap.bind("ctrl+,", () => {
       if (shaderShortcutRecording() || screen() === "player") return;
-      settingsOpen.set(!settingsOpen());
+      openSettingsScreen();
     }, { when: "always", overFocused: true });
     const unbindEsc = keymap.bind("escape", () => {
       if (screen() === "player") return;
       if (addServerOpen()) return;
-      if (settingsOpen()) {
-        settingsOpen.set(false);
+      if (screen() === "settings") {
+        if (shaderShortcutRecording()) return;
+        closeSettingsScreen();
         return;
       }
       if (screen() === "search") {
@@ -188,7 +204,7 @@ function App() {
   function handleNavigate(next: TopRoute) {
     returning = undefined;
     if (next === "settings") {
-      settingsOpen.set(true);
+      openSettingsScreen();
       return;
     }
     route.set(next);
@@ -237,15 +253,6 @@ function App() {
     >
       <Toaster />
 
-      <SettingsDialog
-        open={settingsOpen()}
-        onOpenChange={(open) => settingsOpen.set(open)}
-        onAddServer={() => openAddServerDialog()}
-        onEditServer={(srv) => openEditServerDialog(srv)}
-        onServerSwitched={handleServerActivated}
-        onDisconnected={() => screen.set("connect")}
-      />
-
       {addServerOpen() ? (
         <AddServerDialog
           open={addServerOpen()}
@@ -262,10 +269,20 @@ function App() {
         />
       ) : null}
 
+      {screen() === "settings" ? (
+        <SettingsPage
+          onBack={closeSettingsScreen}
+          onAddServer={() => openAddServerDialog()}
+          onEditServer={(srv) => openEditServerDialog(srv)}
+          onServerSwitched={handleServerActivated}
+          onDisconnected={() => screen.set("connect")}
+        />
+      ) : null}
+
       {screen() === "connect" ? (
         <ConnectScreen
           onConnected={handleServerActivated}
-          onOpenSettings={() => settingsOpen.set(true)}
+          onOpenSettings={openSettingsScreen}
           onAddServer={(prefill) => openAddServerDialog(prefill)}
           onEditServer={(srv) => openEditServerDialog(srv)}
         />
@@ -275,7 +292,7 @@ function App() {
         <View class="flex-1 bg-background" style={{ flex: 1, position: "relative" }}>
           <FloatingNav
             route={route()}
-            settingsOpen={settingsOpen()}
+            settingsOpen={false}
             showBack
             onBack={() => screen.set(searchBackScreen())}
             serverName={activeServer()?.name ?? null}
@@ -298,7 +315,7 @@ function App() {
             route={route()}
             overlay
             scrolled={detailScrolled()}
-            settingsOpen={settingsOpen()}
+            settingsOpen={false}
             showBack
             onBack={() => {
               returning = origin;
@@ -330,7 +347,7 @@ function App() {
             route={route()}
             overlay={route() === "home"}
             scrolled={route() === "home" ? homeScrolled() : false}
-            settingsOpen={settingsOpen()}
+            settingsOpen={false}
             serverName={activeServer()?.name ?? null}
             onNavigate={handleNavigate}
             onServerSwitched={handleServerActivated}
