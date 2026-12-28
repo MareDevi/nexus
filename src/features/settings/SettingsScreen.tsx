@@ -96,6 +96,8 @@ export function SettingsScreen(props: SettingsScreenProps) {
     bangumi: "",
     anilist: "",
     mal: "",
+    trakt: "",
+    simkl: "",
   });
   const confirmDiscard = signal(false);
   const retryingTrackers = signal<boolean>(false);

@@ -110,6 +110,8 @@ export function SettingsDialog(props: SettingsDialogProps) {
     bangumi: "",
     anilist: "",
     mal: "",
+    trakt: "",
+    simkl: "",
   });
   const confirmDiscard = signal(false);
   const retryingTrackers = signal<boolean>(false);

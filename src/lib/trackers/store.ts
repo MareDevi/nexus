@@ -16,6 +16,7 @@ import {
   type TrackerPreferences,
   type TrackerProgressUpdate,
   type TrackerRetryJob,
+  type TrackerScrobbleEvent,
   type TrackerSearchCandidate,
   type TrackerTokenBundle,
 } from "./index";
@@ -27,6 +28,8 @@ function defaultAccounts(): Record<TrackerId, TrackerAccountConfig> {
     bangumi: { id: "bangumi", enabled: true, clientId: "", redirectPort: 43822 },
     anilist: { id: "anilist", enabled: true, clientId: "", redirectPort: 43821 },
     mal: { id: "mal", enabled: true, clientId: "", redirectPort: 43823 },
+    trakt: { id: "trakt", enabled: true, clientId: "", redirectPort: 43824 },
+    simkl: { id: "simkl", enabled: true, clientId: "", redirectPort: 43825 },
   };
 }
 
@@ -39,11 +42,15 @@ export const trackerAuthStatus = signal<Record<TrackerId, boolean>>({
   bangumi: false,
   anilist: false,
   mal: false,
+  trakt: false,
+  simkl: false,
 });
 export const trackerClientSecrets = signal<Record<TrackerId, string>>({
   bangumi: "",
   anilist: "",
   mal: "",
+  trakt: "",
+  simkl: "",
 });
 export const trackerAuthorizingId = signal<TrackerId | null>(null);
 
@@ -66,7 +73,13 @@ export function discardPendingTrackerData(): void {
 }
 
 let sourceGeneration = 0;
-const accountGeneration = { anilist: 0, bangumi: 0, mal: 0 };
+const accountGeneration: Record<TrackerId, number> = {
+  anilist: 0,
+  bangumi: 0,
+  mal: 0,
+  trakt: 0,
+  simkl: 0,
+};
 let sequence = 0;
 const latestIntent = new Map<string, number>();
 const writes = new Map<string, Promise<void>>();
@@ -290,11 +303,15 @@ export function refreshTrackerAuthFlags(): void {
     bangumi: Boolean(getTrackerAccessToken("bangumi")),
     anilist: Boolean(getTrackerAccessToken("anilist")),
     mal: Boolean(getTrackerAccessToken("mal")),
+    trakt: Boolean(getTrackerAccessToken("trakt")),
+    simkl: Boolean(getTrackerAccessToken("simkl")),
   });
   trackerClientSecrets.set({
     bangumi: getTrackerClientSecret("bangumi"),
     anilist: getTrackerClientSecret("anilist"),
     mal: getTrackerClientSecret("mal"),
+    trakt: getTrackerClientSecret("trakt"),
+    simkl: getTrackerClientSecret("simkl"),
   });
 }
 
@@ -537,7 +554,7 @@ export async function authorizeTrackerWithBrowser(
     toast(t("tracker.missingClientId", { name: adapter.displayName }));
     return false;
   }
-  if ((id === "anilist" || id === "bangumi") && !secret) {
+  if ((id === "anilist" || id === "bangumi" || id === "trakt" || id === "simkl") && !secret) {
     toast(t("tracker.missingClientSecret", { name: adapter.displayName }));
     return false;
   }
@@ -607,6 +624,9 @@ export function resolveItemTrackerRemoteId(item: WorkMetadata, id: TrackerId): s
   const key = trackerBindingKey(item);
   const bound = trackerBindings()[key]?.[id];
   if (bound && currentServer && activeTrackerSourceId && (!bindingOwners[id] || bindingOwners[id] !== bindingOwner(id))) return null;
+  if (id === "trakt" || id === "simkl") {
+    return bound && /^(movie|show|anime):[1-9]\d*$/.test(bound) ? bound : null;
+  }
   const keys = id === "bangumi" ? ["Bangumi", "BangumiId", "Bgm"]
     : id === "anilist" ? ["AniList", "AniListId"] : ["MyAnimeList", "Mal", "MalId"];
   const remoteId = bound ?? pickProviderId(item, keys);
@@ -623,12 +643,13 @@ export async function loadDetailTrackerStatuses(
   detailTrackerLoading.set(true);
   try {
     await Promise.all(TRACKER_ORDER.map(async (id) => {
-      if (!trackerAccounts()[id].enabled) return;
+      const cfg = trackerAccounts()[id];
+      if (!cfg.enabled) return;
       const remoteId = resolveItemTrackerRemoteId(item, id);
       if (!remoteId) return;
       const token = getTrackerAccessToken(id);
       if (!token) return;
-      const status = await getTrackerAdapter(id).pullStatus(remoteId, token, fetcher).catch(() => null);
+      const status = await getTrackerAdapter(id).pullStatus(remoteId, token, fetcher, cfg.clientId).catch(() => null);
       if (detailTrackerContext() === context && status?.remoteId === remoteId &&
           status.trackerId === id && token === getTrackerAccessToken(id)) {
         detailTrackerEntries.set({ ...detailTrackerEntries(), [id]: status });
@@ -645,7 +666,8 @@ export async function searchTrackerForItem(
   fetcher: FetchLike = fetch,
 ): Promise<TrackerSearchCandidate[]> {
   const token = getTrackerAccessToken(trackerId);
-  return getTrackerAdapter(trackerId).searchCandidates(query, token, fetcher);
+  const clientId = trackerAccounts()[trackerId].clientId;
+  return getTrackerAdapter(trackerId).searchCandidates(query, token, fetcher, clientId);
 }
 
 export function beginTrackerEdit(item: WorkMetadata, trackerId: TrackerId) {
@@ -693,7 +715,13 @@ async function updateDetailTrackerStatus(
   detailTrackerEntries.set({ ...prevEntries, [trackerId]: optimistic });
 
   try {
-    const saved = await adapter.pushProgress(remoteId, update, token, fetch);
+    const saved = await adapter.pushProgress(
+      remoteId,
+      update,
+      token,
+      fetch,
+      trackerAccounts()[trackerId].clientId,
+    );
     if (!current()) return;
     detailTrackerEntries.set({
       ...detailTrackerEntries(),
@@ -794,7 +822,7 @@ export async function syncPlaybackProgressToTrackers(
       await orderedWrite(target, async () => {
         if (!token || latestIntent.get(target) !== intent || !current()) return;
         try {
-          await getTrackerAdapter(id).pushProgress(remoteId, update, token, fetcher);
+          await getTrackerAdapter(id).pushProgress(remoteId, update, token, fetcher, accounts[id].clientId);
           if (latestIntent.get(target) === intent && current()) succeeded.push(id);
         } catch (err) {
           if (latestIntent.get(target) !== intent || !current()) return;
@@ -839,7 +867,13 @@ export async function flushTrackerRetryQueue(
       const token = getTrackerAccessToken(id);
       if (!token) return;
       try {
-        await getTrackerAdapter(id).pushProgress(job.remoteId, job.update, token, fetcher);
+        await getTrackerAdapter(id).pushProgress(
+          job.remoteId,
+          job.update,
+          token,
+          fetcher,
+          trackerAccounts()[id].clientId,
+        );
         if (!trackerRetryQueue().includes(job)) return;
         trackerRetryQueue.set(trackerRetryQueue().filter(j => j.id !== job.id));
         succeeded++;
@@ -854,4 +888,46 @@ export async function flushTrackerRetryQueue(
     });
   }
   return { succeeded, remaining: trackerRetryQueue().length };
+}
+
+/**
+ * Sends a real-time scrobble event (`start` | `pause` | `stop`) to enabled & authorized
+ * trackers that support scrobbling (Trakt / Simkl). Best-effort and never throws.
+ */
+export async function scrobblePlaybackEvent(
+  event: TrackerScrobbleEvent,
+  item: WorkMetadata | null,
+  progressPercent: number,
+  options?: { fetcher?: FetchLike },
+): Promise<TrackerId[]> {
+  if (!item || !trackerAutoSyncEnabled()) return [];
+  const fetcher = options?.fetcher ?? fetch;
+  const accounts = trackerAccounts();
+  const sent: TrackerId[] = [];
+
+  await Promise.all(
+    TRACKER_ORDER.map(async (id) => {
+      const adapter = getTrackerAdapter(id);
+      if (!adapter.supportsScrobble || !adapter.scrobble) return;
+      const cfg = accounts[id];
+      if (!cfg.enabled) return;
+      const token = getTrackerAccessToken(id);
+      if (!token) return;
+      const remoteId = resolveItemTrackerRemoteId(item, id) ?? undefined;
+      try {
+        const ok = await adapter.scrobble(
+          event,
+          { item, progressPercent, remoteId },
+          cfg,
+          token,
+          fetcher,
+        );
+        if (ok) sent.push(id);
+      } catch {
+        // Real-time scrobble is best-effort and must never interrupt playback
+      }
+    }),
+  );
+
+  return sent;
 }

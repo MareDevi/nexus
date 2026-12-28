@@ -35,6 +35,7 @@ import {
   setActiveRouteForServer,
 } from "../../lib/mediabrowser/routes";
 import {
+  scrobblePlaybackEvent,
   syncPlaybackProgressToTrackers,
   trackerAutoSyncThreshold,
 } from "../../lib/trackers/store";
@@ -333,6 +334,11 @@ export function applyMpvState(ev: MpvStateEvent): void {
 
   if (prevPaused !== ev.paused) {
     void activeReporter?.reportEvent(ev.paused ? "Pause" : "Unpause");
+    const activeItem = playerCurrentItem();
+    if (activeItem && ev.duration > 0) {
+      const pct = Math.max(0, Math.min(100, (ev.position / ev.duration) * 100));
+      void scrobblePlaybackEvent(ev.paused ? "pause" : "start", activeItem, pct);
+    }
     if (ev.paused) {
       playerOsdVisible.set(true);
       clearOsdHideTimer();
@@ -624,6 +630,10 @@ export async function startPlaybackSession(
 
     activeReporter = reporter;
     void reporter.start();
+    if (plan.durationSeconds > 0) {
+      const startPct = Math.max(0, Math.min(100, (plan.startSeconds / plan.durationSeconds) * 100));
+      void scrobblePlaybackEvent("start", item, startPct);
+    }
     pokePlayerOsd();
     return plan;
   } catch (err) {
@@ -640,6 +650,13 @@ export function stopPlaybackSession(): Promise<void> {
 }
 
 async function clearPlaybackSession(generation: number): Promise<void> {
+  const prevItem = playerCurrentItem();
+  const prevPos = playerPosition();
+  const prevDur = playerDuration();
+  if (prevItem && prevDur > 0 && !endingSession) {
+    const stopPct = Math.max(0, Math.min(100, (prevPos / prevDur) * 100));
+    void scrobblePlaybackEvent("stop", prevItem, stopPct);
+  }
   endingSession = true;
   lastSample = null;
   playerScrubPreview.set(null);

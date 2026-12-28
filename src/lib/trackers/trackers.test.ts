@@ -5,6 +5,8 @@ import type { EmbyMediaItem } from "../emby/media";
 import { anilistTracker } from "./anilist";
 import { bangumiTracker } from "./bangumi";
 import { malTracker } from "./mal";
+import { simklTracker } from "./simkl";
+import { traktTracker } from "./trakt";
 import { createOAuthState, createPkceVerifier } from "./pkce";
 import {
   authorizeTrackerWithBrowser,
@@ -16,6 +18,7 @@ import {
   hydrateTrackerPreferences,
   saveTrackerClientSecret,
   saveTrackerTokens,
+  scrobblePlaybackEvent,
   setTrackerAutoSync,
   setTrackerSyncThreshold,
   syncPlaybackProgressToTrackers,
@@ -245,6 +248,94 @@ test("AniList/Bangumi browser auth requires Client Secret and exposes exact redi
     expect(getTrackerClientSecret("anilist")).toBe("sec_test_123");
   } finally {
     saveTrackerClientSecret("anilist", prevSecret);
+    hydrateTrackerPreferences(null);
+  }
+});
+
+test("Trakt and Simkl adapters build OAuth URLs, match via ProviderIds, and scrobble movies and episodes", async () => {
+  const traktAuth = traktTracker.buildAuthorizeUrl(
+    { id: "trakt", enabled: true, clientId: "trakt-cid", redirectPort: 43824 },
+    "st-1",
+  );
+  expect(traktAuth.url).toContain("https://trakt.tv/oauth/authorize");
+  expect(traktAuth.redirectUri).toBe("http://127.0.0.1:43824/callback");
+
+  const simklAuth = simklTracker.buildAuthorizeUrl(
+    { id: "simkl", enabled: true, clientId: "simkl-cid", redirectPort: 43825 },
+    "st-2",
+  );
+  expect(simklAuth.url).toContain("https://simkl.com/oauth/authorize");
+  expect(simklAuth.redirectUri).toBe("http://127.0.0.1:43825/callback");
+
+  const calls: Array<{ url: string; body?: string; headers?: Record<string, string> }> = [];
+  const mockFetch: FetchLike = async (input, init) => {
+    const url = String(input);
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    calls.push({ url, body: typeof init?.body === "string" ? init.body : undefined, headers });
+    if (url.includes("api.trakt.tv/search/imdb/tt1160419")) {
+      return jsonResponse([{ type: "movie", movie: { title: "Dune", year: 2021, ids: { trakt: 991 } } }]);
+    }
+    if (url.includes("api.simkl.com/search/id")) {
+      return jsonResponse([{ type: "movie", title: "Dune", year: 2021, ids: { simkl: 882 } }]);
+    }
+    if (url.includes("/scrobble/")) {
+      return jsonResponse({ action: "start" }, 201);
+    }
+    return jsonResponse({}, 404);
+  };
+
+  const movie: EmbyMediaItem = {
+    Id: "mov-1",
+    Name: "Dune",
+    Type: "Movie",
+    ProductionYear: 2021,
+    ProviderIds: { Imdb: "tt1160419", Tmdb: "438631" },
+  };
+  const episode: EmbyMediaItem = {
+    Id: "ep-3",
+    Name: "Episode 3",
+    Type: "Episode",
+    SeriesId: "ser-1",
+    SeriesName: "Shogun",
+    ParentIndexNumber: 1,
+    IndexNumber: 3,
+    ProviderIds: { Tmdb: "126308" },
+  };
+
+  const traktMatch = await traktTracker.matchItem(movie, "tok-t", mockFetch, "trakt-cid");
+  expect(traktMatch?.remoteId).toBe("movie:991");
+  expect(traktMatch?.matchedBy).toBe("providerId");
+
+  const simklMatch = await simklTracker.matchItem(movie, "tok-s", mockFetch, "simkl-cid");
+  expect(simklMatch?.remoteId).toBe("movie:882");
+  expect(simklMatch?.matchedBy).toBe("providerId");
+
+  const prevTrakt = SecretStore.getSecret("tracker:trakt:access");
+  const prevSimkl = SecretStore.getSecret("tracker:simkl:access");
+  try {
+    hydrateTrackerPreferences(null);
+    setTrackerAutoSync(true);
+    updateTrackerAccountConfig("trakt", { clientId: "trakt-cid", enabled: true });
+    updateTrackerAccountConfig("simkl", { clientId: "simkl-cid", enabled: true });
+    saveTrackerTokens("trakt", { accessToken: "tok-t" });
+    saveTrackerTokens("simkl", { accessToken: "tok-s" });
+
+    const sent = await scrobblePlaybackEvent("start", episode, 24.5, { fetcher: mockFetch });
+    expect(sent.sort()).toEqual(["simkl", "trakt"]);
+
+    const traktCall = calls.find((c) => c.url === "https://api.trakt.tv/scrobble/start");
+    expect(traktCall?.headers?.["trakt-api-key"]).toBe("trakt-cid");
+    expect(traktCall?.body).toContain(`"season":1`);
+    expect(traktCall?.body).toContain(`"number":3`);
+
+    const simklCall = calls.find((c) => c.url === "https://api.simkl.com/scrobble/start");
+    expect(simklCall?.headers?.["simkl-api-key"]).toBe("simkl-cid");
+    expect(simklCall?.body).toContain(`"progress":24.5`);
+  } finally {
+    if (prevTrakt) SecretStore.setSecret("tracker:trakt:access", prevTrakt);
+    else SecretStore.deleteSecret("tracker:trakt:access");
+    if (prevSimkl) SecretStore.setSecret("tracker:simkl:access", prevSimkl);
+    else SecretStore.deleteSecret("tracker:simkl:access");
     hydrateTrackerPreferences(null);
   }
 });
