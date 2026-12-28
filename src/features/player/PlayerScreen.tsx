@@ -22,7 +22,7 @@ import {
   Spinner,
   toast,
 } from "nsh-shadcn";
-import { MpvSurface, type MpvErrorEvent } from "./MpvSurface";
+import { MpvSurface, type MpvErrorEvent, type MpvOutputEvent } from "./MpvSurface";
 import {
   isExternalMpvConfigActive,
   playbackAutoSkipIntro,
@@ -126,6 +126,30 @@ export function PlayerScreen(props: PlayerScreenProps) {
   }
 
   const isFullscreen = signal<boolean>(false);
+  const output = signal<MpvOutputEvent | null>(null);
+  const outputStats = computed(() => {
+    const info = output();
+    if (!info || info.diagnosticId !== playbackDiagnosticId()) return null;
+    const source = info.dolbyVision
+      ? `Dolby Vision${info.profile ? ` P${info.profile}` : ""}`
+      : info.sourceTrc === "pq" ? "HDR (PQ)"
+      : info.sourceTrc === "hlg" ? "HDR (HLG)"
+      : info.sourceTrc === "unknown" ? t("player.detecting")
+      : `SDR (${info.sourceTrc})`;
+    return {
+      source: [
+        t("player.videoSource", { source }),
+        info.dolbyVision ? t(info.mappingConfigured ? "player.dvConfigured" : "player.dvMissing") : "",
+      ].filter(Boolean).join(" · "),
+      output: [
+        t("player.videoOutput", { output: info.hdr ? "HDR10" : "SDR" }),
+        info.hdr ? "BT.2020 · PQ" : "BT.709",
+        `${info.bitDepth}-bit`,
+        info.peakNits ? t("player.targetPeak", { nits: info.peakNits }) : "",
+        info.backend,
+      ].filter(Boolean).join(" · "),
+    };
+  });
   const isExternalMpv = computed(() => isExternalMpvConfigActive(playbackMpvConfigDir()));
   const allShaderPresets = computed(() => resolveAllShaderPresets(playbackShaders()));
   const activeShaderPreset = computed(() => resolveActiveShaderPreset(playbackShaders()));
@@ -457,6 +481,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
         onState={(ev) => applyMpvState(ev)}
         onTracks={(ev) => applyMpvTracks(ev.tracks)}
         onStats={(ev) => playerStats.set(ev)}
+        onOutput={(ev) => output.set(ev)}
         onError={(ev) => playerError.set(playerErrorMessage(ev))}
         onDebug={(ev) => {
           if ((ev.kind === "setShaders" || ev.kind === "initShaders") && ev.ok === false) {
@@ -613,6 +638,12 @@ export function PlayerScreen(props: PlayerScreenProps) {
               <Text style={{ color: "rgba(244,244,245,0.55)", fontSize: 10.5 }}>
                 {t("player.statsHint")}
               </Text>
+              {outputStats() ? (
+                <View class="gap-1">
+                  <Text class="text-white text-xs font-semibold">{outputStats()?.output}</Text>
+                  <Text class="text-white/80 text-xs">{outputStats()?.source}</Text>
+                </View>
+              ) : null}
               <Text style={{ color: "#e4e4e7", fontSize: 11.5 }}>
                 {(() => {
                   const stats = playerStats();

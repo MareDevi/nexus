@@ -39,6 +39,18 @@ export interface MpvStatsEvent {
   cacheBytes: number;
 }
 
+export interface MpvOutputEvent {
+  diagnosticId: number;
+  sourceTrc: string;
+  dolbyVision: boolean;
+  profile: string | null;
+  mappingConfigured: boolean;
+  backend: string;
+  hdr: boolean;
+  peakNits: number | null;
+  bitDepth: number;
+}
+
 export interface MpvReadyEvent {
   apiVersion: string;
   backend?: string;
@@ -74,6 +86,7 @@ export interface MpvSurfaceEvents {
   state: MpvStateEvent;
   tracks: MpvTracksEvent;
   stats: MpvStatsEvent;
+  output: MpvOutputEvent;
   error: MpvErrorEvent;
   debug: MpvDebugEvent;
 }
@@ -86,6 +99,6 @@ export const MpvSurface = nativeComponent<MpvSurfaceProps, MpvSurfaceEvents>(
   "nexus/mpv-surface",
   {
     props: ["hwdec", "subFontsDir", "mpvConfigDir", "initialShaders"],
-    events: ["ready", "state", "tracks", "stats", "error", "debug"],
+    events: ["ready", "state", "tracks", "stats", "output", "error", "debug"],
   },
 );
