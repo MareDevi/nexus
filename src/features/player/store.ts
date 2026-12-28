@@ -43,7 +43,9 @@ import type { MpvStateEvent, MpvStatsEvent, MpvTrackItem } from "./MpvSurface";
 import {
   clearPreloadedNext,
   consumePreloadedNext,
+  createNativeTransportHooks,
   prepareNextEpisodePreload,
+  releaseTransportStream,
   shouldTriggerNextPreload,
 } from "./preload";
 import {
@@ -91,6 +93,7 @@ export const playerActivePopover = signal<"tracks" | "speed" | "shaders" | "rout
 export const playerRouteSwitching = signal<boolean>(false);
 
 let activeReporter: PlaybackReporter | null = null;
+let activeTransportStreamId: string | null = null;
 let osdHideTimer: ReturnType<typeof setTimeout> | null = null;
 let nextEpisodeTimer: ReturnType<typeof setInterval> | null = null;
 let trackerSyncedForSession = false;
@@ -380,7 +383,7 @@ export function applyMpvState(ev: MpvStateEvent): void {
   ) {
     const sess = currentSession();
     if (sess) {
-      void prepareNextEpisodePreload(sess, nextEp);
+      void prepareNextEpisodePreload(sess, nextEp, createNativeTransportHooks());
     }
   }
 }
@@ -532,6 +535,7 @@ export async function startPlaybackSession(
     let plan: ResolvedPlaybackPlan;
     if (preloaded) {
       plan = preloaded.plan;
+      activeTransportStreamId = preloaded.transportStreamId ?? null;
       record("playback.info", sid, { ms: 0 });
     } else {
       const startTicks = selection?.fromStart
@@ -642,6 +646,8 @@ async function clearPlaybackSession(generation: number): Promise<void> {
   clearOsdHideTimer();
   clearNextEpisodeTimer();
   clearPreloadedNext();
+  releaseTransportStream(activeTransportStreamId);
+  activeTransportStreamId = null;
   const reporter = activeReporter;
   activeReporter = null;
   const stopped = reporter?.stop();

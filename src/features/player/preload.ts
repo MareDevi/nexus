@@ -1,4 +1,5 @@
 import { signal } from "nsh";
+import { StreamTransport } from "nexus-native";
 import type { EmbyMediaItem, EmbySessionAuth } from "../../lib/emby/media";
 import {
   extractSkipSegmentsFromChapters,
@@ -10,6 +11,7 @@ import {
 } from "../../lib/emby/playback";
 
 export const DEFAULT_PRELOAD_TRIGGER_SECONDS = 90;
+export const DEFAULT_PREFETCH_BYTES = 24 * 1024 * 1024; // 24 MiB (~30-60s 1080p)
 
 export type PreloadStatus = "idle" | "fetching" | "caching" | "ready" | "failed";
 
@@ -154,6 +156,50 @@ export async function prepareNextEpisodePreload(
       });
     }
     return null;
+  }
+}
+
+export function createNativeTransportHooks(
+  prefetchBytes = DEFAULT_PREFETCH_BYTES,
+): Pick<PreloadDeps, "onPlanResolved" | "onClearTransport"> {
+  return {
+    onPlanResolved(plan) {
+      try {
+        const streamId = `next-${plan.itemId}-${Date.now().toString(36)}`;
+        const localUrl = StreamTransport.registerStream(
+          streamId,
+          plan.streamUrl,
+          JSON.stringify(plan.headers ?? {}),
+        );
+        if (!localUrl) return null;
+        StreamTransport.prefetch(streamId, prefetchBytes);
+        return {
+          plan: {
+            ...plan,
+            streamUrl: localUrl,
+          },
+          transportStreamId: streamId,
+        };
+      } catch {
+        return null;
+      }
+    },
+    onClearTransport(streamId) {
+      try {
+        StreamTransport.unregisterStream(streamId);
+      } catch {
+        // Ignore cleanup failure when native module is unavailable
+      }
+    },
+  };
+}
+
+export function releaseTransportStream(streamId: string | null | undefined): void {
+  if (!streamId) return;
+  try {
+    StreamTransport.unregisterStream(streamId);
+  } catch {
+    // Ignore cleanup failure
   }
 }
 
