@@ -128,15 +128,27 @@ jobs:
           TRTEXEC="$(command -v trtexec || find /usr -name trtexec -type f 2>/dev/null | head -n 1)"
           test -n "$TRTEXEC" || { echo "trtexec not found"; exit 1; }
           cp -v "$TRTEXEC" "$GITHUB_WORKSPACE/stage-vstrt/trtexec"
-          cp -a /usr/lib/x86_64-linux-gnu/libnvinfer*.so* "$GITHUB_WORKSPACE/stage-vstrt/"
-          cp -a /usr/lib/x86_64-linux-gnu/libnvonnxparsers*.so* "$GITHUB_WORKSPACE/stage-vstrt/" || true
-          cp -a /usr/local/cuda/lib64/libcudart.so* "$GITHUB_WORKSPACE/stage-vstrt/"
+
+          # Copy only shared libraries actually needed by libvstrt.so and trtexec (plus dlopen'd builder resource)
+          {
+            ldd "$GITHUB_WORKSPACE/stage-vstrt/libvstrt.so" "$GITHUB_WORKSPACE/stage-vstrt/trtexec" \
+              | awk '/=> \//{print $3}' \
+              | grep -E 'lib(nvinfer|nvonnxparser|cudart)' || true
+            find /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libnvinfer_builder_resource.so.10'
+          } | sort -u | while read -r lib; do
+            real="$(readlink -f "$lib")"
+            base="$(basename "$lib")"
+            cp -L "$real" "$GITHUB_WORKSPACE/stage-vstrt/$base"
+          done
 
           patchelf --set-rpath '$ORIGIN' "$GITHUB_WORKSPACE/stage-vstrt/libvstrt.so"
           patchelf --set-rpath '$ORIGIN' "$GITHUB_WORKSPACE/stage-vstrt/trtexec"
-          tar -czf "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/backend-vstrt-linux-x86_64.tar.gz" \
+          ls -lh "$GITHUB_WORKSPACE/stage-vstrt/"
+          GZIP=-6 tar -czf "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/backend-vstrt-linux-x86_64.tar.gz" \
             -C "$GITHUB_WORKSPACE/stage-vstrt" .
           ls -lh "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/"
+          SZ=$(stat -c%s "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/backend-vstrt-linux-x86_64.tar.gz")
+          test "$SZ" -lt 2040109465 || { echo "backend-vstrt archive exceeds GitHub 2GB limit: $SZ bytes"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:
