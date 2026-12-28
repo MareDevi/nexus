@@ -83,6 +83,7 @@ mod paintable_imp {
     #[derive(Default)]
     pub struct DmabufPaintable {
         pub texture: RefCell<Option<gdk::Texture>>,
+        pub clear_texture: RefCell<Option<gdk::Texture>>,
         pub(super) hdr: RefCell<Option<HdrPlane>>,
         pub hdr_unavailable: Cell<bool>,
         pub video_size: Cell<(i32, i32)>,
@@ -100,6 +101,7 @@ mod paintable_imp {
         fn dispose(&self) {
             self.hdr.take();
             self.texture.take();
+            self.clear_texture.take();
             self.frame_callbacks.take();
         }
     }
@@ -118,6 +120,25 @@ mod paintable_imp {
                 snapshot.append_texture(
                     texture,
                     &gtk::graphene::Rect::new(0.0, 0.0, width as f32, height as f32),
+                );
+            } else if self.hdr.borrow().is_some() && width > 0.0 && height > 0.0 {
+                // Keep a non-empty transparent render node while the Wayland HDR
+                // underlay is active so GSK still clears and commits the parent
+                // wl_surface after overlaid OSD controls unmount.
+                let mut clear = self.clear_texture.borrow_mut();
+                let texture = clear.get_or_insert_with(|| {
+                    gdk::MemoryTexture::new(
+                        1,
+                        1,
+                        gdk::MemoryFormat::R8g8b8a8Premultiplied,
+                        &glib::Bytes::from_static(&[0, 0, 0, 0]),
+                        4,
+                    )
+                    .upcast()
+                });
+                snapshot.append_texture(
+                    texture,
+                    &gtk::graphene::Rect::new(0.0, 0.0, 1.0, 1.0),
                 );
             }
             let time_ms = (glib::monotonic_time() / 1_000) as u32;
