@@ -67,12 +67,10 @@ jobs:
     name: Assemble Linux Runtime (vsmlrt.py)
     runs-on: ubuntu-24.04
     steps:
-      - name: Download vsmlrt.py
-        env:
-          VSMLRT_VER: ${{ inputs.vsmlrt_version }}
+      - name: Download vsmlrt.py (TRT 11 compatible)
         run: |
           mkdir -p dist/ai-packs/linux-x86_64 stage/runtime/plugins
-          curl -fSL "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/${VSMLRT_VER}/scripts/vsmlrt.py" \
+          curl -fSL "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/master/scripts/vsmlrt.py" \
             -o stage/runtime/vsmlrt.py
           tar -czf dist/ai-packs/linux-x86_64/vs-runtime-linux-x86_64.tar.gz -C stage/runtime .
           ls -lh dist/ai-packs/linux-x86_64/
@@ -135,12 +133,14 @@ jobs:
           test -n "$TRTEXEC" || { echo "trtexec not found"; exit 1; }
           cp -v "$TRTEXEC" "$GITHUB_WORKSPACE/stage-vstrt/trtexec"
 
-          # Copy only shared libraries actually needed by libvstrt.so and trtexec (plus dlopen'd builder resource)
+          # Copy shared libraries needed by libvstrt.so and trtexec (plus dlopen'd plugin & builder resource SONAMEs)
           {
             ldd "$GITHUB_WORKSPACE/stage-vstrt/libvstrt.so" "$GITHUB_WORKSPACE/stage-vstrt/trtexec" \
               | awk '/=> \//{print $3}' \
               | grep -E 'lib(nvinfer|nvonnxparser|cudart)' || true
-            find /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libnvinfer_builder_resource.so.10'
+            find /usr/lib/x86_64-linux-gnu -maxdepth 1 -type l \
+              \( -name 'libnvinfer_plugin.so.[0-9]*' -o -name 'libnvinfer_builder_resource.so.[0-9]*' \) \
+              ! -name '*.so.*.*'
           } | sort -u | while read -r lib; do
             real="$(readlink -f "$lib")"
             base="$(basename "$lib")"
@@ -353,7 +353,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist/ai-packs/windows-x64, stage/runtime/plugins, dl | Out-Null
 
           Invoke-WebRequest -UseBasicParsing `
-            -Uri "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/$env:VSMLRT_VER/scripts/vsmlrt.py" `
+            -Uri "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/master/scripts/vsmlrt.py" `
             -OutFile stage/runtime/vsmlrt.py
           tar -czf dist/ai-packs/windows-x64/vs-runtime-windows-x64.tar.gz -C stage/runtime .
 
