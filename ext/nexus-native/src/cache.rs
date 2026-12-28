@@ -83,15 +83,24 @@ fn read_cache_in_dir(dir: &Path, key: &str) -> Option<String> {
 }
 
 fn write_cache_in_dir(dir: &Path, key: &str, json: &str) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
     if key.trim().is_empty() || fs::create_dir_all(dir).is_err() {
         return false;
     }
     let target = cache_file_path(dir, key);
-    let tmp = target.with_extension("json.tmp");
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = target.with_extension(format!("json.{}.{seq}.tmp", std::process::id()));
     if fs::write(&tmp, json.as_bytes()).is_err() {
+        let _ = fs::remove_file(&tmp);
         return false;
     }
-    replace_file(&tmp, &target)
+    if !replace_file(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        return false;
+    }
+    true
 }
 
 #[cfg(test)]

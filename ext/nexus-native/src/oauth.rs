@@ -21,7 +21,7 @@ impl OAuthCallback {
     /// Opens an HTTP(S) authorization URL in the system browser.
     pub fn open_browser(url: String) -> bool {
         let trimmed = url.trim();
-        if trimmed.chars().any(char::is_control)
+        if trimmed.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"')
             || !(trimmed.starts_with("https://") || trimmed.starts_with("http://"))
         {
             return false;
@@ -40,7 +40,17 @@ impl OAuthCallback {
             };
             (result as isize) > 32
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            Command::new("open")
+                .arg(trimmed)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok()
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             Command::new("xdg-open")
                 .arg(trimmed)
@@ -315,7 +325,22 @@ fn wait_for_redirect(
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
                 let mut buf = [0u8; 8192];
                 let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
                 let req = String::from_utf8_lossy(&buf[..n]);
+                if req
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .is_some_and(|target| target == "/favicon.ico")
+                {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    let _ = stream.flush();
+                    continue;
+                }
                 let parsed = parse_oauth_query_from_request(&req, expected_state);
 
                 let (status_line, body) = match &parsed {

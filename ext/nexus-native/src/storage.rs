@@ -103,24 +103,20 @@ pub(super) fn ensure_private_dir(dir: &Path) -> bool {
 pub(super) fn replace_file(tmp: &Path, target: &Path) -> bool {
     #[cfg(target_os = "windows")]
     {
-        let backup = target.with_extension(format!("{}.bak", std::process::id()));
-        let had_target = target.exists();
-        if had_target {
-            let _ = fs::remove_file(&backup);
-            if fs::rename(target, &backup).is_err() {
-                return false;
-            }
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        };
+
+        let src: Vec<u16> = tmp.as_os_str().encode_wide().chain([0]).collect();
+        let dst: Vec<u16> = target.as_os_str().encode_wide().chain([0]).collect();
+        unsafe {
+            MoveFileExW(
+                src.as_ptr(),
+                dst.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            ) != 0
         }
-        if fs::rename(tmp, target).is_ok() {
-            if had_target {
-                let _ = fs::remove_file(&backup);
-            }
-            return true;
-        }
-        if had_target {
-            let _ = fs::rename(&backup, target);
-        }
-        false
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -129,13 +125,17 @@ pub(super) fn replace_file(tmp: &Path, target: &Path) -> bool {
 }
 
 pub(super) fn write_private_file(path: &Path, value: &str) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
     let Some(dir) = path.parent() else {
         return false;
     };
     if !ensure_private_dir(dir) {
         return false;
     }
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{}.{seq}.tmp", std::process::id()));
     let _ = fs::remove_file(&tmp);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -147,8 +147,9 @@ pub(super) fn write_private_file(path: &Path, value: &str) -> bool {
     let Ok(mut file) = options.open(&tmp) else {
         return false;
     };
-    let written = file.write_all(value.as_bytes()).is_ok()
-        && file.sync_all().is_ok()
+    let synced = file.write_all(value.as_bytes()).is_ok() && file.sync_all().is_ok();
+    drop(file);
+    let written = synced
         && fs::read_to_string(&tmp).is_ok_and(|data| data == value)
         && replace_file(&tmp, path);
     if !written {

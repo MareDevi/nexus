@@ -62,6 +62,9 @@ fn resolve_machine_seed() -> Option<String> {
     }
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         if let Ok(out) = Command::new("reg")
             .args([
                 "query",
@@ -69,6 +72,7 @@ fn resolve_machine_seed() -> Option<String> {
                 "/v",
                 "MachineGuid",
             ])
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
             && out.status.success()
         {

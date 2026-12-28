@@ -27,11 +27,13 @@ fn directory() -> Option<PathBuf> {
             .filter(|p| p.is_absolute())
     };
     #[cfg(windows)]
-    let root = absolute("LOCALAPPDATA")?;
+    let root = absolute("XDG_STATE_HOME")
+        .or_else(|| absolute("LOCALAPPDATA"))
+        .or_else(|| absolute("USERPROFILE").map(|p| p.join("AppData").join("Local")))?;
     #[cfg(not(windows))]
     let root =
         absolute("XDG_STATE_HOME").or_else(|| absolute("HOME").map(|p| p.join(".local/state")))?;
-    Some(root.join("nexus/logs"))
+    Some(root.join("nexus").join("logs"))
 }
 
 fn open_database() -> Result<Connection> {

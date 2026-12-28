@@ -151,17 +151,26 @@ fn pick_directory_sync(title: &str, initial_dir: &str) -> String {
 
 #[cfg(target_os = "windows")]
 fn pick_directory_sync(title: &str, initial_dir: &str) -> String {
-    let clean_title = title.trim().replace('\'', "''");
-    let trimmed = initial_dir.trim().replace('\'', "''");
-    let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; \
-         $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
-         $d.Description = '{clean_title}'; \
-         if ('{trimmed}' -and (Test-Path '{trimmed}')) {{ $d.SelectedPath = '{trimmed}' }}; \
-         if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.SelectedPath }}"
-    );
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const SCRIPT: &str = "\
+        [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+        Add-Type -AssemblyName System.Windows.Forms; \
+        $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+        if ($env:NEXUS_DIALOG_TITLE) { $d.Description = $env:NEXUS_DIALOG_TITLE }; \
+        if ($env:NEXUS_INITIAL_DIR -and (Test-Path -LiteralPath $env:NEXUS_INITIAL_DIR)) { \
+            $d.SelectedPath = $env:NEXUS_INITIAL_DIR \
+        }; \
+        if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { \
+            [Console]::Out.Write($d.SelectedPath) \
+        }";
+
     let Ok(out) = Command::new("powershell")
-        .args(["-NoProfile", "-Command", &script])
+        .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", SCRIPT])
+        .env("NEXUS_DIALOG_TITLE", title.trim())
+        .env("NEXUS_INITIAL_DIR", initial_dir.trim())
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
     else {
         return String::new();
