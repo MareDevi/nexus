@@ -90,7 +90,7 @@ export const playerSelectedSubId = signal<string>("no");
 
 export const playerOsdVisible = signal<boolean>(true);
 export const playerPointerInOsd = signal<boolean>(false);
-export const playerActivePopover = signal<"tracks" | "speed" | "shaders" | "routes" | null>(null);
+export const playerActivePopover = signal<"tracks" | "speed" | "shaders" | "routes" | "danmaku" | null>(null);
 export const playerRouteSwitching = signal<boolean>(false);
 
 let activeReporter: PlaybackReporter | null = null;
@@ -290,7 +290,7 @@ export function setPointerInOsd(inside: boolean, region = "default"): void {
   }
 }
 
-export function setActivePlayerPopover(popover: "tracks" | "speed" | "shaders" | "routes" | null): void {
+export function setActivePlayerPopover(popover: "tracks" | "speed" | "shaders" | "routes" | "danmaku" | null): void {
   playerActivePopover.set(popover);
   if (popover !== null) {
     playerOsdVisible.set(true);

@@ -736,5 +736,20 @@
     "unreachable": "Unreachable",
     "popoverTitle": "Playback Route",
     "noLatency": "Untested"
+  },
+  "danmaku": {
+    "label": "Danmaku",
+    "enabled": "Show Danmaku",
+    "disabled": "Off",
+    "opacity": "Opacity",
+    "area": "Display Area",
+    "areaQuarter": "Top 1/4",
+    "areaHalf": "Half",
+    "areaFull": "Full",
+    "matched": "Matched: %{title} (%{count})",
+    "unmatched": "No danmaku matched",
+    "loading": "Matching danmaku…",
+    "searchPlaceholder": "Search anime title to rebind…",
+    "searchAction": "Search"
   }
 }

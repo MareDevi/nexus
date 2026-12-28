@@ -736,5 +736,20 @@
     "unreachable": "线路不可达",
     "popoverTitle": "播放线路",
     "noLatency": "未测速"
+  },
+  "danmaku": {
+    "label": "弹幕",
+    "enabled": "开启弹幕",
+    "disabled": "已关闭",
+    "opacity": "透明度",
+    "area": "显示区域",
+    "areaQuarter": "顶部 1/4",
+    "areaHalf": "半屏",
+    "areaFull": "全屏",
+    "matched": "已匹配：%{title}（%{count} 条）",
+    "unmatched": "未自动匹配到弹幕",
+    "loading": "正在匹配弹幕…",
+    "searchPlaceholder": "输入番剧名手动搜索匹配…",
+    "searchAction": "搜索"
   }
 }
