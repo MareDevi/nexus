@@ -367,8 +367,12 @@ export async function probeServerRoutes(
 
   const currentMetrics = getRouteMetrics(server.id, currentActive.id);
   const currentHealthy = Boolean(currentMetrics?.verified) && !isRouteInCooldown(currentMetrics, now);
-  const lastSwitch = lastAutoSwitchAt.get(server.id) ?? 0;
-  const inSwitchCooldown = !options?.forceSwitch && currentHealthy && now - lastSwitch < AUTO_SWITCH_COOLDOWN_MS;
+  const lastSwitch = lastAutoSwitchAt.get(server.id);
+  const inSwitchCooldown =
+    !options?.forceSwitch &&
+    currentHealthy &&
+    lastSwitch !== undefined &&
+    now - lastSwitch < AUTO_SWITCH_COOLDOWN_MS;
 
   if (!inSwitchCooldown) {
     const best = selectBestRoute(server, { requireVerified: true, now });

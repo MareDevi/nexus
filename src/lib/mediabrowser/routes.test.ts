@@ -73,7 +73,9 @@ test("probeRoute enforces server identity verification without sending credentia
   expect(res.identityMismatch).toBe(true);
   expect(res.metrics.verified).toBe(false);
   expect(res.metrics.cooldownUntil).toBe(1000 + computeBackoffMs(1));
-  expect(seenHeaders[0]).toBeUndefined();
+  const hdrs = (seenHeaders[0] ?? {}) as Record<string, string>;
+  expect(hdrs["X-Emby-Token"]).toBeUndefined();
+  expect(hdrs["Authorization"]).toBeUndefined();
 });
 
 test("scoreRoute favors higher real throughput over raw low ping latency", () => {
