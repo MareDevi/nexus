@@ -125,7 +125,9 @@ jobs:
 
           mkdir -p "$GITHUB_WORKSPACE/stage-vstrt" "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64"
           cp -v install/lib/*.so "$GITHUB_WORKSPACE/stage-vstrt/"
-          cp -v /usr/src/tensorrt/bin/trtexec "$GITHUB_WORKSPACE/stage-vstrt/trtexec"
+          TRTEXEC="$(command -v trtexec || find /usr -name trtexec -type f 2>/dev/null | head -n 1)"
+          test -n "$TRTEXEC" || { echo "trtexec not found"; exit 1; }
+          cp -v "$TRTEXEC" "$GITHUB_WORKSPACE/stage-vstrt/trtexec"
           cp -a /usr/lib/x86_64-linux-gnu/libnvinfer*.so* "$GITHUB_WORKSPACE/stage-vstrt/"
           cp -a /usr/lib/x86_64-linux-gnu/libnvonnxparsers*.so* "$GITHUB_WORKSPACE/stage-vstrt/" || true
           cp -a /usr/local/cuda/lib64/libcudart.so* "$GITHUB_WORKSPACE/stage-vstrt/"
