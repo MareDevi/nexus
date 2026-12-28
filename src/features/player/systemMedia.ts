@@ -1,0 +1,340 @@
+import { PowerInhibit, SystemMedia } from "nexus-native";
+import { buildImageUrl, type EmbyMediaItem } from "../../lib/emby/media";
+import { resolveServerKind, type EmbyServerConfig } from "../../lib/emby/types";
+
+export type SystemPlaybackStatus = "playing" | "paused" | "stopped";
+
+export interface SystemMediaSnapshot {
+  status: SystemPlaybackStatus;
+  title: string;
+  artist: string;
+  album: string;
+  artUrl: string;
+  trackId: string;
+  durationSeconds: number;
+  positionSeconds: number;
+  rate: number;
+  volume: number;
+  canGoNext: boolean;
+  canGoPrevious: boolean;
+  canSeek: boolean;
+}
+
+export type SystemMediaCommand =
+  | { type: "play" }
+  | { type: "pause" }
+  | { type: "playPause" }
+  | { type: "stop" }
+  | { type: "next" }
+  | { type: "previous" }
+  | { type: "raise" }
+  | { type: "quit" }
+  | { type: "seek"; offsetSeconds: number }
+  | { type: "setPosition"; positionSeconds: number }
+  | { type: "setVolume"; volume: number }
+  | { type: "setRate"; rate: number };
+
+export interface SystemMediaHandlers {
+  onPlay(): void;
+  onPause(): void;
+  onPlayPause(): void;
+  onStop(): void;
+  onNext(): void;
+  onPrevious?(): void;
+  onSeekRelative(offsetSeconds: number): void;
+  onSeekAbsolute(positionSeconds: number): void;
+  onSetVolume(volume: number): void;
+  onSetRate(rate: number): void;
+  onRaise?(): void;
+}
+
+export interface SystemMediaBackend {
+  start(): boolean;
+  updateState(payloadJson: string): boolean;
+  notifySeeked(positionSeconds: number): boolean;
+  stop(): boolean;
+  nextCommand(timeoutMs: number): Promise<string>;
+  acquireInhibit(reason: string): boolean;
+  releaseInhibit(): boolean;
+}
+
+const DEFAULT_BACKEND: SystemMediaBackend = {
+  start: () => SystemMedia.start(),
+  updateState: (payloadJson) => SystemMedia.updateState(payloadJson),
+  notifySeeked: (positionSeconds) => SystemMedia.notifySeeked(positionSeconds),
+  stop: () => SystemMedia.stop(),
+  nextCommand: (timeoutMs) => SystemMedia.nextCommand(timeoutMs),
+  acquireInhibit: (reason) => PowerInhibit.acquire(reason),
+  releaseInhibit: () => PowerInhibit.release(),
+};
+
+function formatEpisodePrefix(season?: number, episode?: number): string {
+  const s = typeof season === "number" && season > 0 ? `S${String(season).padStart(2, "0")}` : "";
+  const e = typeof episode === "number" && episode > 0 ? `E${String(episode).padStart(2, "0")}` : "";
+  return `${s}${e}`;
+}
+
+export function buildSystemMediaSnapshot(input: {
+  item: EmbyMediaItem | null;
+  server: EmbyServerConfig | null;
+  paused: boolean;
+  loading: boolean;
+  error: string | null;
+  durationSeconds: number;
+  positionSeconds: number;
+  rate: number;
+  volume: number;
+  muted: boolean;
+  canGoNext: boolean;
+}): SystemMediaSnapshot {
+  const { item, server } = input;
+  if (!item || input.error) {
+    return {
+      status: "stopped",
+      title: "",
+      artist: "",
+      album: "",
+      artUrl: "",
+      trackId: "",
+      durationSeconds: 0,
+      positionSeconds: 0,
+      rate: 1,
+      volume: 100,
+      canGoNext: false,
+      canGoPrevious: false,
+      canSeek: false,
+    };
+  }
+
+  const isEpisode = item.Type === "Episode";
+  const prefix = isEpisode ? formatEpisodePrefix(item.ParentIndexNumber, item.IndexNumber) : "";
+  const title = prefix ? `${prefix} · ${item.Name}` : item.Name;
+  const artist = isEpisode
+    ? (item.SeriesName ?? "")
+    : (item.ProductionYear ? String(item.ProductionYear) : "");
+  const album = isEpisode && typeof item.ParentIndexNumber === "number" && item.ParentIndexNumber > 0
+    ? `Season ${item.ParentIndexNumber}`
+    : "";
+
+  let artUrl = "";
+  if (server) {
+    const serverKind = resolveServerKind(server);
+    if (item.ImageTags?.Primary) {
+      artUrl = buildImageUrl(server.url, item.Id, "Primary", item.ImageTags.Primary, 512, serverKind);
+    } else if (item.SeriesId) {
+      artUrl = buildImageUrl(server.url, item.SeriesId, "Primary", undefined, 512, serverKind);
+    } else if (item.BackdropImageTags?.[0]) {
+      artUrl = buildImageUrl(server.url, item.Id, "Backdrop", item.BackdropImageTags[0], 640, serverKind);
+    }
+  }
+
+  const status: SystemPlaybackStatus = input.paused || input.loading ? "paused" : "playing";
+  const durationSeconds = Number.isFinite(input.durationSeconds) && input.durationSeconds > 0
+    ? input.durationSeconds
+    : 0;
+  const positionSeconds = Number.isFinite(input.positionSeconds) && input.positionSeconds > 0
+    ? input.positionSeconds
+    : 0;
+
+  return {
+    status,
+    title,
+    artist,
+    album,
+    artUrl,
+    trackId: item.Id,
+    durationSeconds,
+    positionSeconds,
+    rate: Number.isFinite(input.rate) && input.rate > 0 ? input.rate : 1,
+    volume: input.muted ? 0 : Math.max(0, Math.min(150, input.volume)),
+    canGoNext: input.canGoNext,
+    canGoPrevious: false,
+    canSeek: durationSeconds > 0,
+  };
+}
+
+export function parseSystemMediaCommand(raw: string): SystemMediaCommand | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const obj = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!obj || typeof obj.type !== "string") return null;
+    switch (obj.type) {
+      case "play":
+      case "pause":
+      case "playPause":
+      case "stop":
+      case "next":
+      case "previous":
+      case "raise":
+      case "quit":
+        return { type: obj.type };
+      case "seek":
+        return typeof obj.offsetSeconds === "number" && Number.isFinite(obj.offsetSeconds)
+          ? { type: "seek", offsetSeconds: obj.offsetSeconds }
+          : null;
+      case "setPosition":
+        return typeof obj.positionSeconds === "number" && Number.isFinite(obj.positionSeconds)
+          ? { type: "setPosition", positionSeconds: obj.positionSeconds }
+          : null;
+      case "setVolume":
+        return typeof obj.volume === "number" && Number.isFinite(obj.volume)
+          ? { type: "setVolume", volume: obj.volume }
+          : null;
+      case "setRate":
+        return typeof obj.rate === "number" && Number.isFinite(obj.rate)
+          ? { type: "setRate", rate: obj.rate }
+          : null;
+      default:
+        return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+export function dispatchSystemMediaCommand(
+  cmd: SystemMediaCommand,
+  handlers: SystemMediaHandlers,
+): void {
+  switch (cmd.type) {
+    case "play":
+      handlers.onPlay();
+      break;
+    case "pause":
+      handlers.onPause();
+      break;
+    case "playPause":
+      handlers.onPlayPause();
+      break;
+    case "stop":
+      handlers.onStop();
+      break;
+    case "next":
+      handlers.onNext();
+      break;
+    case "previous":
+      handlers.onPrevious?.();
+      break;
+    case "seek":
+      handlers.onSeekRelative(cmd.offsetSeconds);
+      break;
+    case "setPosition":
+      handlers.onSeekAbsolute(cmd.positionSeconds);
+      break;
+    case "setVolume":
+      handlers.onSetVolume(cmd.volume);
+      break;
+    case "setRate":
+      handlers.onSetRate(cmd.rate);
+      break;
+    case "raise":
+      handlers.onRaise?.();
+      break;
+    case "quit":
+      handlers.onStop();
+      break;
+  }
+}
+
+function discreteFingerprint(s: SystemMediaSnapshot): string {
+  return JSON.stringify([
+    s.status,
+    s.title,
+    s.artist,
+    s.album,
+    s.artUrl,
+    s.trackId,
+    Math.round(s.durationSeconds),
+    Math.round(s.rate * 100),
+    Math.round(s.volume),
+    s.canGoNext,
+    s.canGoPrevious,
+    s.canSeek,
+  ]);
+}
+
+export interface SystemMediaBridge {
+  start(): void;
+  sync(snapshot: SystemMediaSnapshot): void;
+  notifySeeked(positionSeconds: number): void;
+  stop(): void;
+}
+
+export function createSystemMediaBridge(
+  handlers: SystemMediaHandlers,
+  backend: SystemMediaBackend = DEFAULT_BACKEND,
+): SystemMediaBridge {
+  let active = false;
+  let loopRunning = false;
+  let inhibitHeld = false;
+  let lastFingerprint: string | null = null;
+  let lastPositionSyncMs = 0;
+
+  async function runCommandLoop(): Promise<void> {
+    if (loopRunning) return;
+    loopRunning = true;
+    try {
+      while (active) {
+        const raw = await backend.nextCommand(500);
+        if (!active) break;
+        const cmd = parseSystemMediaCommand(raw);
+        if (cmd) {
+          dispatchSystemMediaCommand(cmd, handlers);
+        }
+      }
+    } finally {
+      loopRunning = false;
+    }
+  }
+
+  return {
+    start() {
+      if (active) return;
+      active = true;
+      lastFingerprint = null;
+      lastPositionSyncMs = 0;
+      const started = backend.start();
+      if (started) {
+        void runCommandLoop();
+      }
+    },
+
+    sync(snapshot) {
+      if (!active) return;
+      const wantInhibit = snapshot.status === "playing";
+      if (wantInhibit && !inhibitHeld) {
+        inhibitHeld = backend.acquireInhibit("Playing video");
+      } else if (!wantInhibit && inhibitHeld) {
+        backend.releaseInhibit();
+        inhibitHeld = false;
+      }
+
+      const fp = discreteFingerprint(snapshot);
+      const now = Date.now();
+      const shouldPush = fp !== lastFingerprint || now - lastPositionSyncMs >= 5000;
+      if (shouldPush) {
+        lastFingerprint = fp;
+        lastPositionSyncMs = now;
+        backend.updateState(JSON.stringify(snapshot));
+      }
+    },
+
+    notifySeeked(positionSeconds) {
+      if (!active) return;
+      lastPositionSyncMs = Date.now();
+      backend.notifySeeked(positionSeconds);
+    },
+
+    stop() {
+      if (!active && !inhibitHeld) return;
+      active = false;
+      lastFingerprint = null;
+      if (inhibitHeld) {
+        backend.releaseInhibit();
+        inhibitHeld = false;
+      }
+      backend.stop();
+    },
+  };
+}

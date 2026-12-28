@@ -1,0 +1,203 @@
+import { expect, test } from "nsh/test";
+import {
+  buildSystemMediaSnapshot,
+  createSystemMediaBridge,
+  dispatchSystemMediaCommand,
+  parseSystemMediaCommand,
+  type SystemMediaBackend,
+  type SystemMediaHandlers,
+} from "./systemMedia";
+import type { EmbyMediaItem } from "../../lib/emby/media";
+import type { EmbyServerConfig } from "../../lib/emby/types";
+
+const SERVER: EmbyServerConfig = {
+  id: "srv-1",
+  name: "Home",
+  url: "https://media.example.com",
+  username: "alice",
+  userId: "u-1",
+};
+
+test("buildSystemMediaSnapshot formats episode and movie metadata accurately", () => {
+  const episode: EmbyMediaItem = {
+    Id: "ep-5",
+    Name: "The Journey",
+    Type: "Episode",
+    SeriesId: "ser-1",
+    SeriesName: "Frieren",
+    ParentIndexNumber: 1,
+    IndexNumber: 5,
+  };
+  const snap = buildSystemMediaSnapshot({
+    item: episode,
+    server: SERVER,
+    paused: false,
+    loading: false,
+    error: null,
+    durationSeconds: 1440,
+    positionSeconds: 120,
+    rate: 1.25,
+    volume: 80,
+    muted: false,
+    canGoNext: true,
+  });
+  expect(snap.status).toBe("playing");
+  expect(snap.title).toBe("S01E05 · The Journey");
+  expect(snap.artist).toBe("Frieren");
+  expect(snap.album).toBe("Season 1");
+  expect(snap.artUrl).toContain("/Items/ser-1/Images/Primary");
+  expect(snap.canGoNext).toBe(true);
+  expect(snap.canSeek).toBe(true);
+
+  const movie: EmbyMediaItem = {
+    Id: "mov-1",
+    Name: "Dune",
+    Type: "Movie",
+    ProductionYear: 2021,
+    ImageTags: { Primary: "mov-tag" },
+  };
+  const movieSnap = buildSystemMediaSnapshot({
+    item: movie,
+    server: SERVER,
+    paused: true,
+    loading: false,
+    error: null,
+    durationSeconds: 9300,
+    positionSeconds: 300,
+    rate: 1.0,
+    volume: 70,
+    muted: true,
+    canGoNext: false,
+  });
+  expect(movieSnap.status).toBe("paused");
+  expect(movieSnap.title).toBe("Dune");
+  expect(movieSnap.artist).toBe("2021");
+  expect(movieSnap.volume).toBe(0);
+  expect(movieSnap.artUrl).toContain("/Items/mov-1/Images/Primary");
+});
+
+test("parseSystemMediaCommand and dispatchSystemMediaCommand route all control actions", () => {
+  const calls: string[] = [];
+  const handlers: SystemMediaHandlers = {
+    onPlay: () => calls.push("play"),
+    onPause: () => calls.push("pause"),
+    onPlayPause: () => calls.push("playPause"),
+    onStop: () => calls.push("stop"),
+    onNext: () => calls.push("next"),
+    onSeekRelative: (s) => calls.push(`seek:${s}`),
+    onSeekAbsolute: (s) => calls.push(`pos:${s}`),
+    onSetVolume: (v) => calls.push(`vol:${v}`),
+    onSetRate: (r) => calls.push(`rate:${r}`),
+    onRaise: () => calls.push("raise"),
+  };
+
+  for (const raw of [
+    `{"type":"play"}`,
+    `{"type":"pause"}`,
+    `{"type":"playPause"}`,
+    `{"type":"next"}`,
+    `{"type":"seek","offsetSeconds":10}`,
+    `{"type":"setPosition","positionSeconds":42.5}`,
+    `{"type":"setVolume","volume":65}`,
+    `{"type":"setRate","rate":1.5}`,
+    `{"type":"raise"}`,
+    `{"type":"stop"}`,
+  ]) {
+    const cmd = parseSystemMediaCommand(raw);
+    expect(cmd).not.toBeNull();
+    if (cmd) dispatchSystemMediaCommand(cmd, handlers);
+  }
+
+  expect(calls).toEqual([
+    "play",
+    "pause",
+    "playPause",
+    "next",
+    "seek:10",
+    "pos:42.5",
+    "vol:65",
+    "rate:1.5",
+    "raise",
+    "stop",
+  ]);
+  expect(parseSystemMediaCommand("")).toBeNull();
+  expect(parseSystemMediaCommand("{bad")).toBeNull();
+  expect(parseSystemMediaCommand(`{"type":"unknown"}`)).toBeNull();
+});
+
+test("createSystemMediaBridge manages power inhibition and deduplicates identical state updates", () => {
+  const updates: string[] = [];
+  let inhibitAcquires = 0;
+  let inhibitReleases = 0;
+  let stopped = 0;
+
+  const backend: SystemMediaBackend = {
+    start: () => false, // keep command loop off for synchronous unit test
+    updateState: (json) => {
+      updates.push(json);
+      return true;
+    },
+    notifySeeked: () => true,
+    stop: () => {
+      stopped++;
+      return true;
+    },
+    nextCommand: async () => "",
+    acquireInhibit: () => {
+      inhibitAcquires++;
+      return true;
+    },
+    releaseInhibit: () => {
+      inhibitReleases++;
+      return true;
+    },
+  };
+
+  const noop = () => undefined;
+  const bridge = createSystemMediaBridge(
+    {
+      onPlay: noop,
+      onPause: noop,
+      onPlayPause: noop,
+      onStop: noop,
+      onNext: noop,
+      onSeekRelative: noop,
+      onSeekAbsolute: noop,
+      onSetVolume: noop,
+      onSetRate: noop,
+    },
+    backend,
+  );
+
+  bridge.start();
+  const playing = buildSystemMediaSnapshot({
+    item: { Id: "1", Name: "Movie", Type: "Movie" },
+    server: SERVER,
+    paused: false,
+    loading: false,
+    error: null,
+    durationSeconds: 1000,
+    positionSeconds: 10,
+    rate: 1,
+    volume: 100,
+    muted: false,
+    canGoNext: false,
+  });
+
+  bridge.sync(playing);
+  bridge.sync({ ...playing, positionSeconds: 11 }); // same discrete state within 5s window
+  expect(updates.length).toBe(1);
+  expect(inhibitAcquires).toBe(1);
+  expect(inhibitReleases).toBe(0);
+
+  bridge.sync({ ...playing, status: "paused" });
+  expect(updates.length).toBe(2);
+  expect(inhibitReleases).toBe(1);
+
+  bridge.sync(playing);
+  expect(inhibitAcquires).toBe(2);
+
+  bridge.stop();
+  expect(inhibitReleases).toBe(2);
+  expect(stopped).toBe(1);
+});

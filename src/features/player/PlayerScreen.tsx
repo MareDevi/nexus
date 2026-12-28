@@ -39,6 +39,8 @@ import {
   type ResolvedShaderPreset,
 } from "./shaders";
 import { persistAppConfig } from "../../lib/config";
+import { activeServer } from "../../lib/emby/store";
+import { buildSystemMediaSnapshot, createSystemMediaBridge } from "./systemMedia";
 import {
   activeVisibleSkipSegment,
   applyMpvState,
@@ -56,6 +58,7 @@ import {
   playerBuffering,
   playerBufferPercent,
   playerCacheDuration,
+  playerCurrentItem,
   playerDuration,
   playerError,
   playerLoading,
@@ -220,10 +223,10 @@ export function PlayerScreen(props: PlayerScreenProps) {
     surfaceRef?.command(name, args);
   }
 
-  function handleTogglePause() {
+  function handleSetPaused(nextPaused: boolean) {
+    if (playerPaused() === nextPaused) return;
     focusPlayerRoot();
     pokePlayerOsd();
-    const nextPaused = !playerPaused();
     playerPaused.set(nextPaused);
     sendCommand("setPaused", { paused: nextPaused });
     reportDiscretePlayerEvent(nextPaused ? "Pause" : "Unpause");
@@ -232,12 +235,17 @@ export function PlayerScreen(props: PlayerScreenProps) {
     }
   }
 
+  function handleTogglePause() {
+    handleSetPaused(!playerPaused());
+  }
+
   function handleSeekAbsolute(seconds: number) {
     const dur = playerDuration();
     const clamped = Math.max(0, dur > 0 ? Math.min(dur, seconds) : seconds);
     playerPosition.set(clamped);
     notePlayerSeek();
     sendCommand("seek", { seconds: clamped });
+    systemMediaBridge.notifySeeked(clamped);
     reportDiscretePlayerEvent("TimeUpdate");
     focusPlayerRoot();
     pokePlayerOsd();
@@ -246,9 +254,11 @@ export function PlayerScreen(props: PlayerScreenProps) {
   function handleSeekRelative(delta: number) {
     const next = Math.max(0, playerPosition() + delta);
     const dur = playerDuration();
-    playerPosition.set(dur > 0 ? Math.min(dur, next) : next);
+    const clamped = dur > 0 ? Math.min(dur, next) : next;
+    playerPosition.set(clamped);
     notePlayerSeek();
     sendCommand("seekRelative", { seconds: delta });
+    systemMediaBridge.notifySeeked(clamped);
     reportDiscretePlayerEvent("TimeUpdate");
     focusPlayerRoot();
     pokePlayerOsd();
@@ -308,6 +318,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
   }
 
   function handleExitPlayer() {
+    systemMediaBridge.stop();
     if (isFullscreen()) {
       isFullscreen.set(false);
       win?.setMode("normal");
@@ -315,6 +326,46 @@ export function PlayerScreen(props: PlayerScreenProps) {
     sendCommand("stop");
     props.onExit();
   }
+
+  const systemMediaBridge = createSystemMediaBridge({
+    onPlay: () => handleSetPaused(false),
+    onPause: () => handleSetPaused(true),
+    onPlayPause: () => handleTogglePause(),
+    onStop: () => handleExitPlayer(),
+    onNext: () => {
+      void playNextEpisodeNow();
+    },
+    onSeekRelative: (offsetSeconds) => handleSeekRelative(offsetSeconds),
+    onSeekAbsolute: (positionSeconds) => handleSeekAbsolute(positionSeconds),
+    onSetVolume: (volume) => handleVolumeChange(volume),
+    onSetRate: (rate) => handleSetSpeed(rate),
+    onRaise: () => focusPlayerRoot(),
+  });
+
+  effect(() => {
+    systemMediaBridge.start();
+    return () => {
+      systemMediaBridge.stop();
+    };
+  });
+
+  effect(() => {
+    systemMediaBridge.sync(
+      buildSystemMediaSnapshot({
+        item: playerCurrentItem(),
+        server: activeServer(),
+        paused: playerPaused(),
+        loading: playerLoading(),
+        error: playerError(),
+        durationSeconds: playerDuration(),
+        positionSeconds: playerPosition(),
+        rate: playerSpeed(),
+        volume: playerVolume(),
+        muted: playerMuted(),
+        canGoNext: Boolean(playerNextEpisode()),
+      }),
+    );
+  });
 
   function handleKeyDown(e: KeyEvent) {
     const hasModifier = Boolean(
