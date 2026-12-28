@@ -104,11 +104,11 @@ jobs:
           wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
           sudo dpkg -i cuda-keyring_1.1-1_all.deb
           sudo apt-get update
-          export TRT_VER="10.16.1.11-1+cuda13.2"
+          export TRT_VER="10.13.2.6-1+cuda13.0"
           printf 'Package: libnvinfer* libnvonnxparsers* tensorrt*\nPin: version %s\nPin-Priority: 1001\n' "$TRT_VER" \
             | sudo tee /etc/apt/preferences.d/tensorrt-10-pin >/dev/null
           sudo apt-get install -y --no-install-recommends \
-            cuda-nvcc-13-2 cuda-cudart-dev-13-2 \
+            cuda-nvcc-13-0 cuda-cudart-dev-13-0 \
             libnvinfer10 libnvinfer-dev libnvinfer-bin libnvinfer-plugin10 libnvonnxparsers10
           echo "PATH=/usr/local/cuda/bin:${PATH}" >> "$GITHUB_ENV"
           echo "CUDA_PATH=/usr/local/cuda" >> "$GITHUB_ENV"
@@ -145,14 +145,16 @@ jobs:
             base="$(basename "$lib")"
             cp -L "$real" "$GITHUB_WORKSPACE/stage-vstrt/$base"
           done
-          # Copy TensorRT 10 unified builder resource preserving exact versioned filename
-          find /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libnvinfer_builder_resource.so.10*' \
-            -exec readlink -f {} + | sort -u | while read -r br; do
+          # Copy TensorRT 10.13 unified builder resource preserving exact versioned filename
+          BR_FILES="$(find /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libnvinfer_builder_resource.so.10*' -exec readlink -f {} + | sort -u)"
+          test -n "$BR_FILES" || { echo "libnvinfer_builder_resource.so.10* not found"; ls -la /usr/lib/x86_64-linux-gnu/libnvinfer*; exit 1; }
+          printf '%s\n' "$BR_FILES" | while read -r br; do
             cp -Lv "$br" "$GITHUB_WORKSPACE/stage-vstrt/$(basename "$br")"
           done
 
-          patchelf --set-rpath '$ORIGIN' "$GITHUB_WORKSPACE/stage-vstrt/libvstrt.so"
-          patchelf --set-rpath '$ORIGIN' "$GITHUB_WORKSPACE/stage-vstrt/trtexec"
+          for f in "$GITHUB_WORKSPACE/stage-vstrt/"*.so* "$GITHUB_WORKSPACE/stage-vstrt/trtexec"; do
+            patchelf --force-rpath --set-rpath '$ORIGIN' "$f" || true
+          done
           ls -lh "$GITHUB_WORKSPACE/stage-vstrt/"
           GZIP=-6 tar -czf "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/backend-vstrt-linux-x86_64.tar.gz" \
             -C "$GITHUB_WORKSPACE/stage-vstrt" .
