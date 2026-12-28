@@ -14,6 +14,7 @@ use std::thread;
 use std::time::Duration;
 
 use flate2::read::GzDecoder;
+use nexus_diagnostics::{Event, record};
 use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
@@ -316,6 +317,15 @@ fn run_install_pipeline(
         st.error.clear();
     });
 
+    record(
+        Event::log(
+            "rife",
+            "info",
+            format!("开始安装 AI 扩展包 (platform={platform_key}, backend={backend})"),
+        )
+        .with_code("rife.pack_install_start"),
+    );
+
     let resolved_manifest_url = apply_mirror_prefix(manifest_url, mirror_prefix);
     let manifest_body = agent
         .get(&resolved_manifest_url)
@@ -420,9 +430,21 @@ fn run_install_pipeline(
         });
         extract_tar_gz_atomic(&part_path, &target_dir, &staging_root)?;
         let _ = fs::remove_file(&part_path);
+        record(
+            Event::log("rife", "info", format!("AI 扩展包组件已校验并安装: {label}"))
+                .with_code("rife.pack_extracted"),
+        );
     }
 
     let _ = fs::remove_dir_all(&staging_root);
+    record(
+        Event::log(
+            "rife",
+            "info",
+            format!("AI 扩展包安装完成 (backend={backend}, bytes={total_bytes})"),
+        )
+        .with_code("rife.pack_install_done"),
+    );
     update_status(|st| {
         st.state = "ready".to_owned();
         st.progress = 1.0;
@@ -503,6 +525,13 @@ impl AiPackManager {
                 &mirror_prefix,
             );
             if let Err(err) = res {
+                if err != "cancelled" {
+                    record(
+                        Event::log("rife", "error", format!("AI 扩展包安装失败 (backend={backend})"))
+                            .with_code("rife.pack_install_failed")
+                            .with_error(&err),
+                    );
+                }
                 update_status(|st| {
                     st.state = if err == "cancelled" {
                         "idle".to_owned()
@@ -542,6 +571,10 @@ impl AiPackManager {
         {
             return json!({ "ok": false, "freedBytes": 0, "detail": err.to_string() }).to_string();
         }
+        record(
+            Event::log("rife", "info", format!("已清理 AI 引擎缓存 (freed={freed}B)"))
+                .with_code("rife.cache_cleared"),
+        );
         json!({ "ok": true, "freedBytes": freed, "detail": "" }).to_string()
     }
 
@@ -558,6 +591,10 @@ impl AiPackManager {
         update_status(|st| {
             *st = InstallStatus::default();
         });
+        record(
+            Event::log("rife", "info", format!("已卸载 AI 扩展包 (freed={freed}B)"))
+                .with_code("rife.packs_uninstalled"),
+        );
         json!({ "ok": true, "freedBytes": freed, "detail": "" }).to_string()
     }
 }

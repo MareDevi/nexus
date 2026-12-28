@@ -20,6 +20,7 @@ use std::task::{Context, Poll, Waker};
 use std::thread;
 use std::time::Instant;
 
+use nexus_diagnostics::{Event, record};
 use serde_json::{Value as JsonValue, json};
 
 use crate::mpv::{self, mpv_handle};
@@ -700,6 +701,7 @@ fn push_prewarm_log(line: &str) {
     if trimmed.is_empty() {
         return;
     }
+    record(Event::log("rife", "debug", trimmed).with_code("rife.prewarm_output"));
     if let Ok(mut guard) = PREWARM_PROGRESS.lock() {
         if guard.logs.len() >= 30 {
             guard.logs.remove(0);
@@ -788,8 +790,29 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
         ));
 
         let finish_progress = |ok: bool, detail: &str| {
+            let secs = started.elapsed().as_secs();
+            if ok {
+                record(
+                    Event::log(
+                        "rife",
+                        "info",
+                        format!("1080p 加速缓存构建完成 (backend={}, {}s)", backend.as_str(), secs),
+                    )
+                    .with_code("rife.prewarm_done"),
+                );
+            } else {
+                record(
+                    Event::log(
+                        "rife",
+                        "error",
+                        format!("1080p 加速缓存构建失败 (backend={}, {}s)", backend.as_str(), secs),
+                    )
+                    .with_code("rife.prewarm_failed")
+                    .with_error(detail),
+                );
+            }
             if let Ok(mut p) = PREWARM_PROGRESS.lock() {
-                p.elapsed_secs = started.elapsed().as_secs();
+                p.elapsed_secs = secs;
                 p.started_at = None;
                 if ok {
                     p.state = "done".to_owned();
@@ -1077,6 +1100,19 @@ pub unsafe fn apply_rife_command(handle: *mut mpv_handle, args: &JsonValue) -> R
             );
             let _ = unsafe { mpv::run_command(handle, &["vf", "remove", "@nexus_rife"]) };
             unsafe { mpv::run_command(handle, &["vf", "add", &filter_spec]) }?;
+            record(
+                Event::log(
+                    "rife",
+                    "info",
+                    format!(
+                        "已启用 AI 补帧 (backend={}, model={}, mode={})",
+                        backend.as_str(),
+                        cfg.quality.model_id(),
+                        cfg.mode
+                    ),
+                )
+                .with_code("rife.apply_ai"),
+            );
             Ok(true)
         }
     }
