@@ -145,11 +145,11 @@ jobs:
             base="$(basename "$lib")"
             cp -L "$real" "$GITHUB_WORKSPACE/stage-vstrt/$base"
           done
-          # Copy TensorRT 10 unified builder resource preserving exact versioned filename + .so.10 symlink
-          BR_REAL="$(readlink -f /usr/lib/x86_64-linux-gnu/libnvinfer_builder_resource.so.10)"
-          BR_NAME="$(basename "$BR_REAL")"
-          cp -L "$BR_REAL" "$GITHUB_WORKSPACE/stage-vstrt/$BR_NAME"
-          ln -sf "$BR_NAME" "$GITHUB_WORKSPACE/stage-vstrt/libnvinfer_builder_resource.so.10"
+          # Copy TensorRT 10 unified builder resource preserving exact versioned filename
+          find /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libnvinfer_builder_resource.so.10*' \
+            -exec readlink -f {} + | sort -u | while read -r br; do
+            cp -Lv "$br" "$GITHUB_WORKSPACE/stage-vstrt/$(basename "$br")"
+          done
 
           patchelf --set-rpath '$ORIGIN' "$GITHUB_WORKSPACE/stage-vstrt/libvstrt.so"
           patchelf --set-rpath '$ORIGIN' "$GITHUB_WORKSPACE/stage-vstrt/trtexec"
