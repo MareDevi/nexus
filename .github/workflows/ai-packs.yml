@@ -139,7 +139,7 @@ jobs:
               | awk '/=> \//{print $3}' \
               | grep -E 'lib(nvinfer|nvonnxparser|cudart)' || true
             find /usr/lib/x86_64-linux-gnu -maxdepth 1 -type l \
-              -name 'libnvinfer_plugin.so.10'
+              \( -name 'libnvinfer_plugin.so.10' -o -name 'libnvonnxparser.so.10' \)
           } | sort -u | while read -r lib; do
             real="$(readlink -f "$lib")"
             base="$(basename "$lib")"
@@ -152,6 +152,8 @@ jobs:
             cp -Lv "$br" "$GITHUB_WORKSPACE/stage-vstrt/$(basename "$br")"
           done
 
+          test -f "$GITHUB_WORKSPACE/stage-vstrt/libnvinfer_plugin.so.10" || { echo "missing libnvinfer_plugin.so.10"; exit 1; }
+          test -f "$GITHUB_WORKSPACE/stage-vstrt/libnvonnxparser.so.10" || { echo "missing libnvonnxparser.so.10"; exit 1; }
           for f in "$GITHUB_WORKSPACE/stage-vstrt/"*.so* "$GITHUB_WORKSPACE/stage-vstrt/trtexec"; do
             patchelf --force-rpath --set-rpath '$ORIGIN' "$f" || true
           done
