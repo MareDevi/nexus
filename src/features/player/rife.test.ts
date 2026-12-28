@@ -1,21 +1,24 @@
 import { expect, test } from "nsh/test";
 import { parseRifeCapabilities, shouldWarnRifeHeavyShader } from "./rife";
 
-test("parseRifeCapabilities validates host VapourSynth and vs-rife-vulkan plugin state", () => {
+test("parseRifeCapabilities validates host VapourSynth, vsrife, and TensorRT state", () => {
   const caps = parseRifeCapabilities(
     JSON.stringify({
       mpvVapourSynthSupported: true,
-      rifePluginAvailable: true,
-      rifeDataDir: "/home/user/.local/share/nexus/rife",
+      vsrifeAvailable: true,
+      trtAvailable: true,
+      trtCacheDir: "/home/user/.local/share/nexus/rife/trt_cache",
     }),
   );
   expect(caps.mpvVapourSynthSupported).toBe(true);
-  expect(caps.rifePluginAvailable).toBe(true);
-  expect(caps.rifeDataDir).toBe("/home/user/.local/share/nexus/rife");
+  expect(caps.vsrifeAvailable).toBe(true);
+  expect(caps.trtAvailable).toBe(true);
+  expect(caps.trtCacheDir).toBe("/home/user/.local/share/nexus/rife/trt_cache");
 
   const invalid = parseRifeCapabilities("{broken");
   expect(invalid.mpvVapourSynthSupported).toBe(false);
-  expect(invalid.rifePluginAvailable).toBe(false);
+  expect(invalid.vsrifeAvailable).toBe(false);
+  expect(invalid.trtAvailable).toBe(false);
 });
 
 test("shouldWarnRifeHeavyShader flags heavy neural shaders only when RIFE is enabled", () => {

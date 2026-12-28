@@ -6,21 +6,26 @@ export type RifeMode = "2x" | "60fps";
 export interface RifePreferences {
   enabled: boolean;
   mode: RifeMode;
+  model: string;
   sceneThreshold: number;
   bypassAbove1080p: boolean;
+  trt: boolean;
 }
 
 export interface RifeCapabilities {
   mpvVapourSynthSupported: boolean;
-  rifePluginAvailable: boolean;
-  rifeDataDir: string;
+  vsrifeAvailable: boolean;
+  trtAvailable: boolean;
+  trtCacheDir: string;
 }
 
 export const DEFAULT_RIFE_PREFS: RifePreferences = {
   enabled: false,
   mode: "2x",
+  model: "4.6",
   sceneThreshold: 0.15,
   bypassAbove1080p: true,
+  trt: true,
 };
 
 export const rifePrefs = signal<RifePreferences>({ ...DEFAULT_RIFE_PREFS });
@@ -35,14 +40,16 @@ export function parseRifeCapabilities(rawJson: string): RifeCapabilities {
     const obj = JSON.parse(rawJson) as Record<string, unknown>;
     return {
       mpvVapourSynthSupported: Boolean(obj.mpvVapourSynthSupported),
-      rifePluginAvailable: Boolean(obj.rifePluginAvailable),
-      rifeDataDir: typeof obj.rifeDataDir === "string" ? obj.rifeDataDir : "",
+      vsrifeAvailable: Boolean(obj.vsrifeAvailable),
+      trtAvailable: Boolean(obj.trtAvailable),
+      trtCacheDir: typeof obj.trtCacheDir === "string" ? obj.trtCacheDir : "",
     };
   } catch {
     return {
       mpvVapourSynthSupported: false,
-      rifePluginAvailable: false,
-      rifeDataDir: "",
+      vsrifeAvailable: false,
+      trtAvailable: false,
+      trtCacheDir: "",
     };
   }
 }
@@ -55,8 +62,9 @@ export function refreshRifeCapabilities(): RifeCapabilities {
   } catch {
     const fallback: RifeCapabilities = {
       mpvVapourSynthSupported: false,
-      rifePluginAvailable: false,
-      rifeDataDir: "",
+      vsrifeAvailable: false,
+      trtAvailable: false,
+      trtCacheDir: "",
     };
     rifeCapabilities.set(fallback);
     return fallback;

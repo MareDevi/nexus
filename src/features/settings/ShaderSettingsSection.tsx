@@ -637,7 +637,7 @@ export function ShaderSettingsSection() {
 
         <Separator />
 
-        {/* RIFE Frame Interpolation (vs-rife-vulkan) */}
+        {/* RIFE Frame Interpolation (HolyWu/vs-rife + TensorRT FP16) */}
         <View class="gap-2.5">
           <View class="flex-row items-center justify-between gap-2 flex-wrap">
             <View class="flex-1 min-w-0 gap-0.5">
@@ -655,11 +655,12 @@ export function ShaderSettingsSection() {
           {(() => {
             const caps = rifeCapabilities() ?? {
               mpvVapourSynthSupported: false,
-              rifePluginAvailable: false,
-              rifeDataDir: "",
+              vsrifeAvailable: false,
+              trtAvailable: false,
+              trtCacheDir: "",
             };
             const prefs = rifePrefs();
-            const canEnable = caps.mpvVapourSynthSupported && caps.rifePluginAvailable;
+            const canEnable = caps.mpvVapourSynthSupported && caps.vsrifeAvailable;
             const activeShaders = resolveActiveShaderPreset(playbackShaders()).shaders;
             const heavyWarn = shouldWarnRifeHeavyShader(prefs.enabled, activeShaders);
             return (
@@ -671,8 +672,12 @@ export function ShaderSettingsSection() {
                       variant={caps.mpvVapourSynthSupported ? "secondary" : "destructive"}
                     />
                     <Badge
-                      label={caps.rifePluginAvailable ? t("rife.pluginReady") : t("rife.pluginMissing")}
-                      variant={caps.rifePluginAvailable ? "secondary" : "outline"}
+                      label={caps.vsrifeAvailable ? t("rife.pluginReady") : t("rife.pluginMissing")}
+                      variant={caps.vsrifeAvailable ? "secondary" : "outline"}
+                    />
+                    <Badge
+                      label={caps.trtAvailable ? t("rife.trtReady") : t("rife.trtMissing")}
+                      variant={caps.trtAvailable ? "secondary" : "outline"}
                     />
                   </View>
                   <Button
@@ -695,6 +700,13 @@ export function ShaderSettingsSection() {
                       onPress={() => updateRifePrefs({ mode: m })}
                     />
                   ))}
+                  <Button
+                    label={t("rife.trtToggle")}
+                    size="xs"
+                    variant={prefs.trt ? "secondary" : "outline"}
+                    disabled={!canEnable || !caps.trtAvailable}
+                    onPress={() => updateRifePrefs({ trt: !prefs.trt })}
+                  />
                   <Button
                     label={t("rife.bypass4k")}
                     size="xs"

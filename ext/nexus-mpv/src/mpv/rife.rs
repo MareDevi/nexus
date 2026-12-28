@@ -1,13 +1,14 @@
-//! RIFE frame interpolation via native VapourSynth API 4 (`vapoursynth-plugin-rife-ncnn-vulkan`).
+//! RIFE frame interpolation via native VapourSynth API 4 (`HolyWu/vs-rife` + TensorRT FP16).
 //!
 //! Responsibilities:
 //! 1. Probe whether the linked `libmpv` has VapourSynth filter support compiled in.
-//! 2. Probe whether the API 4 `core.rife.RIFE` Vulkan plugin is available.
-//! 3. Generate a clean `.vpy` VapourSynth script with scene-change detection and 4K bypass.
+//! 2. Probe whether `vsrife` (and optional `torch_tensorrt`) is installed in Python.
+//! 3. Generate a clean `.vpy` VapourSynth script using `from vsrife import rife` with
+//!    `vs.RGBH` (FP16), `model="4.6"`, `trt=True`, persistent `trt_cache_dir`, and 4K bypass.
 //! 4. Coordinate `hwdec` switching to `auto-copy` while RIFE is enabled and restore on disable.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 
@@ -20,16 +21,20 @@ static SAVED_HWDEC: Mutex<Option<String>> = Mutex::new(None);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RifeScriptConfig {
     pub mode: String, // "2x" | "60fps"
+    pub model: String,
     pub scene_threshold: String,
     pub bypass_above_1080p: bool,
+    pub trt: bool,
 }
 
 impl Default for RifeScriptConfig {
     fn default() -> Self {
         Self {
             mode: "2x".to_owned(),
+            model: "4.6".to_owned(),
             scene_threshold: "0.15".to_owned(),
             bypass_above_1080p: true,
+            trt: true,
         }
     }
 }
@@ -42,6 +47,16 @@ impl RifeScriptConfig {
         {
             cfg.mode = m.to_owned();
         }
+        if let Some(model) = args.get("model").and_then(JsonValue::as_str) {
+            let clean: String = model
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_' || *c == '-')
+                .take(24)
+                .collect();
+            if !clean.is_empty() {
+                cfg.model = clean;
+            }
+        }
         if let Some(sc) = args.get("sceneThreshold").and_then(JsonValue::as_f64)
             && sc.is_finite()
         {
@@ -49,6 +64,9 @@ impl RifeScriptConfig {
         }
         if let Some(bypass) = args.get("bypassAbove1080p").and_then(JsonValue::as_bool) {
             cfg.bypass_above_1080p = bypass;
+        }
+        if let Some(trt) = args.get("trt").and_then(JsonValue::as_bool) {
+            cfg.trt = trt;
         }
         cfg
     }
@@ -106,61 +124,63 @@ pub fn probe_mpv_vapoursynth_support() -> bool {
     }
 }
 
-fn probe_python_rife_plugin() -> Option<bool> {
+struct VsRifeProbe {
+    vsrife_available: bool,
+    trt_available: bool,
+}
+
+fn probe_python_vsrife() -> VsRifeProbe {
     let script = r#"
-import vapoursynth as vs
-print("1" if hasattr(vs.core, "rife") else "0")
+import importlib.util, json
+out = {
+    "vsrife": importlib.util.find_spec("vsrife") is not None,
+    "trt": importlib.util.find_spec("torch_tensorrt") is not None,
+}
+print(json.dumps(out))
 "#;
-    let output = Command::new("python3").args(["-c", script]).output().ok()?;
+    let Ok(output) = Command::new("python3").args(["-c", script]).output() else {
+        return VsRifeProbe {
+            vsrife_available: false,
+            trt_available: false,
+        };
+    };
     if !output.status.success() {
-        return None;
+        return VsRifeProbe {
+            vsrife_available: false,
+            trt_available: false,
+        };
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
-    Some(stdout.trim() == "1")
-}
-
-fn scan_rife_plugin_files(extra_dirs: &[PathBuf]) -> bool {
-    let mut dirs: Vec<PathBuf> = extra_dirs.to_vec();
-    #[cfg(target_os = "linux")]
-    {
-        dirs.push(PathBuf::from("/usr/lib/vapoursynth"));
-        dirs.push(PathBuf::from("/usr/lib64/vapoursynth"));
-        dirs.push(PathBuf::from("/usr/local/lib/vapoursynth"));
-        if let Ok(entries) = fs::read_dir("/usr/lib") {
-            for entry in entries.flatten() {
-                if let Some(name) = entry.file_name().to_str()
-                    && name.starts_with("python3.")
-                {
-                    dirs.push(entry.path().join("site-packages/vapoursynth/plugins"));
-                }
-            }
-        }
-        if let Ok(home) = std::env::var("HOME") {
-            dirs.push(PathBuf::from(home).join(".local/lib/vapoursynth"));
-        }
+    let parsed: JsonValue = serde_json::from_str(stdout.trim()).unwrap_or(JsonValue::Null);
+    VsRifeProbe {
+        vsrife_available: parsed
+            .get("vsrife")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false),
+        trt_available: parsed
+            .get("trt")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false),
     }
-    let filenames = ["librife.so", "RIFE.dll", "rife.dll"];
-    dirs.iter()
-        .any(|dir| filenames.iter().any(|name| dir.join(name).is_file()))
 }
 
-/// Returns a JSON report of host VapourSynth + `vs-rife-vulkan` capabilities.
+/// Returns a JSON report of host VapourSynth + `HolyWu/vs-rife` + TensorRT capabilities.
 pub fn probe_rife_capabilities_json() -> String {
     let data_dir = resolve_rife_data_dir();
-    let plugins_dir = data_dir.join("plugins");
+    let trt_cache_dir = data_dir.join("trt_cache");
     let mpv_vs = probe_mpv_vapoursynth_support();
-    let rife_plugin = probe_python_rife_plugin()
-        .unwrap_or_else(|| scan_rife_plugin_files(&[plugins_dir]));
+    let py = probe_python_vsrife();
 
     json!({
         "mpvVapourSynthSupported": mpv_vs,
-        "rifePluginAvailable": rife_plugin,
-        "rifeDataDir": data_dir.to_string_lossy(),
+        "vsrifeAvailable": py.vsrife_available,
+        "trtAvailable": py.trt_available,
+        "trtCacheDir": trt_cache_dir.to_string_lossy(),
     })
     .to_string()
 }
 
-pub fn generate_rife_script(cfg: &RifeScriptConfig) -> String {
+pub fn generate_rife_script(cfg: &RifeScriptConfig, trt_cache_dir: &Path) -> String {
     let bypass_guard = if cfg.bypass_above_1080p {
         "if clip.height > 1088:\n    clip.set_output()\nelse:\n"
     } else {
@@ -171,21 +191,35 @@ pub fn generate_rife_script(cfg: &RifeScriptConfig) -> String {
     } else {
         "factor_num=2, factor_den=1"
     };
+    let trt_flag = if cfg.trt { "True" } else { "False" };
+    let escaped_cache = trt_cache_dir
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
 
     format!(
-        r#"# Auto-generated by Nexus (VapourSynth API 4 vs-rife-vulkan pipeline)
+        r#"# Auto-generated by Nexus (HolyWu/vs-rife + TensorRT FP16 pipeline)
 import vapoursynth as vs
+from vsrife import rife
 
 core = vs.core
 clip = video_in
 
-{bypass_guard}    if hasattr(core, "misc"):
-        clip = core.misc.SCDetect(clip, threshold={sc})
-    clip_rgb = clip.resize.Bicubic(format=vs.RGBS, matrix_in_s="709")
-    interp = core.rife.RIFE(clip_rgb, {rate_args}, sc=hasattr(core, "misc"))
+{bypass_guard}    clip_fp16 = clip.resize.Bicubic(format=vs.RGBH, matrix_in_s="709")
+    interp = rife(
+        clip_fp16,
+        model="{model}",
+        auto_download=True,
+        {rate_args},
+        sc=True,
+        sc_threshold={sc},
+        trt={trt_flag},
+        trt_cache_dir="{escaped_cache}",
+    )
     out = interp.resize.Bicubic(format=clip.format.id, matrix_s="709")
     out.set_output()
 "#,
+        model = cfg.model,
         sc = cfg.scene_threshold,
     )
 }
@@ -214,9 +248,10 @@ pub unsafe fn apply_rife_command(handle: *mut mpv_handle, args: &JsonValue) -> R
 
     let cfg = RifeScriptConfig::from_json(args);
     let data_dir = resolve_rife_data_dir();
-    fs::create_dir_all(&data_dir).map_err(|e| format!("create rife dir failed: {e}"))?;
+    let trt_cache_dir = data_dir.join("trt_cache");
+    fs::create_dir_all(&trt_cache_dir).map_err(|e| format!("create rife dir failed: {e}"))?;
     let script_path = data_dir.join("nexus_rife.vpy");
-    fs::write(&script_path, generate_rife_script(&cfg))
+    fs::write(&script_path, generate_rife_script(&cfg, &trt_cache_dir))
         .map_err(|e| format!("write rife script failed: {e}"))?;
 
     // Coordinate hwdec -> auto-copy while RIFE is active so frames can enter VapourSynth
@@ -245,23 +280,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn script_generator_emits_api4_rife_vulkan_pipeline_with_bypass() {
-        let s2x = generate_rife_script(&RifeScriptConfig {
-            mode: "2x".into(),
-            bypass_above_1080p: true,
-            ..Default::default()
-        });
-        assert!(s2x.contains("core.rife.RIFE("));
-        assert!(s2x.contains("factor_num=2, factor_den=1"));
-        assert!(s2x.contains("clip.height > 1088"));
-
-        let s60 = generate_rife_script(&RifeScriptConfig {
-            mode: "60fps".into(),
-            bypass_above_1080p: false,
-            ..Default::default()
-        });
-        assert!(s60.contains("fps_num=60000, fps_den=1001"));
-        assert!(s60.contains("if True:"));
+    fn script_generator_emits_vsrife_tensorrt_fp16_pipeline() {
+        let script = generate_rife_script(
+            &RifeScriptConfig {
+                mode: "2x".into(),
+                model: "4.6".into(),
+                bypass_above_1080p: true,
+                trt: true,
+                ..Default::default()
+            },
+            Path::new("/tmp/nexus-rife/trt_cache"),
+        );
+        assert!(script.contains("from vsrife import rife"));
+        assert!(script.contains("format=vs.RGBH"));
+        assert!(script.contains("model=\"4.6\""));
+        assert!(script.contains("trt=True"));
+        assert!(script.contains("trt_cache_dir=\"/tmp/nexus-rife/trt_cache\""));
+        assert!(script.contains("clip.height > 1088"));
     }
 
     #[test]

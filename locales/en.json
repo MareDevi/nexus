@@ -753,19 +753,22 @@
     "searchAction": "Search"
   },
   "rife": {
-    "title": "RIFE Frame Interpolation (Vulkan)",
-    "desc": "Real-time frame interpolation via VapourSynth and rife-ncnn-vulkan.",
+    "title": "RIFE Frame Interpolation (TensorRT FP16)",
+    "desc": "Real-time frame interpolation via HolyWu/vs-rife (RIFE 4.6 · RGBH FP16) with TensorRT.",
     "probe": "Re-probe Host",
     "mpvSupported": "libmpv VapourSynth supported",
     "mpvUnsupported": "Linked libmpv was built without VapourSynth support",
-    "pluginReady": "vs-rife-vulkan ready",
-    "pluginMissing": "vs-rife-vulkan plugin not detected",
+    "pluginReady": "vsrife ready",
+    "pluginMissing": "vsrife not installed",
+    "trtReady": "TensorRT ready",
+    "trtMissing": "torch-tensorrt missing (falls back to PyTorch CUDA)",
+    "trtToggle": "TensorRT FP16",
     "enable": "Enable RIFE",
     "enabled": "Enabled",
     "disabled": "Off",
     "mode": "Target Mode",
     "bypass4k": "Auto-bypass above 1080p",
-    "copyBackNotice": "Performance note: Enabling RIFE switches hwdec to auto-copy (exiting decode zero-copy) and restores your previous hwdec when disabled.",
+    "copyBackNotice": "Performance note: Enabling RIFE switches hwdec to auto-copy (exiting decode zero-copy). First-time TensorRT engine build is cached automatically.",
     "heavyShaderHint": "Notice: Combining RIFE with heavy neural shaders significantly increases GPU load."
   }
 }
