@@ -211,23 +211,25 @@ fn open_connection(path: &Path) -> rusqlite::Result<Connection> {
     if let Some(parent) = path.parent() {
         let _ = ensure_private_dir(parent);
     }
-    let db = Connection::open(path)?;
+    let mut db = Connection::open(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
     }
+    db.busy_timeout(std::time::Duration::from_millis(3000))?;
     db.pragma_update(None, "foreign_keys", "ON")?;
     db.pragma_update(None, "journal_mode", "WAL")?;
-    db.busy_timeout(std::time::Duration::from_millis(3000))?;
 
     let version: i32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version > SCHEMA_VERSION {
         return Err(rusqlite::Error::InvalidQuery);
     }
     if version < SCHEMA_VERSION {
-        db.execute_batch(SCHEMA_SQL)?;
-        db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        let tx = db.transaction()?;
+        tx.execute_batch(SCHEMA_SQL)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
     }
     Ok(db)
 }
@@ -247,6 +249,7 @@ fn with_db<T>(f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>) -> rusqlit
         None => true,
     };
     if needs_open {
+        *guard = None;
         let conn = open_connection(&path)?;
         *guard = Some((path, conn));
     }
@@ -845,9 +848,10 @@ fn replace_tracker_retries_db(
 }
 
 fn export_snapshot_db(db: &mut Connection) -> rusqlite::Result<SyncSnapshot> {
+    let tx = db.transaction()?;
     let mut sources = Vec::new();
     {
-        let mut stmt = db.prepare(
+        let mut stmt = tx.prepare(
             "SELECT id, kind, name, enabled, sort_order, external_id, account_id,
                     sync_scope, platform_scope, config_version, config_json, created_at, updated_at, deleted_at
              FROM sources WHERE sync_scope = 'global' ORDER BY sort_order ASC, created_at ASC",
@@ -880,7 +884,7 @@ fn export_snapshot_db(db: &mut Connection) -> rusqlite::Result<SyncSnapshot> {
 
     let mut source_settings = Vec::new();
     {
-        let mut stmt = db.prepare(
+        let mut stmt = tx.prepare(
             "SELECT ss.source_id, ss.namespace, ss.value_json, ss.updated_at, ss.deleted_at
              FROM source_settings ss
              INNER JOIN sources s ON s.id = ss.source_id
@@ -904,7 +908,7 @@ fn export_snapshot_db(db: &mut Connection) -> rusqlite::Result<SyncSnapshot> {
 
     let mut settings = Vec::new();
     {
-        let mut stmt = db.prepare(
+        let mut stmt = tx.prepare(
             "SELECT namespace, value_json, updated_at, deleted_at FROM settings WHERE scope = 'global'",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -924,7 +928,7 @@ fn export_snapshot_db(db: &mut Connection) -> rusqlite::Result<SyncSnapshot> {
 
     let mut tracker_bindings = Vec::new();
     {
-        let mut stmt = db.prepare(
+        let mut stmt = tx.prepare(
             "SELECT tb.source_id, tb.item_id, tb.tracker_id, tb.remote_id, tb.owner_hash, tb.updated_at, tb.deleted_at
              FROM tracker_bindings tb
              INNER JOIN sources s ON s.id = tb.source_id
@@ -946,6 +950,7 @@ fn export_snapshot_db(db: &mut Connection) -> rusqlite::Result<SyncSnapshot> {
         }
     }
 
+    tx.commit()?;
     Ok(SyncSnapshot {
         format_version: SNAPSHOT_FORMAT_VERSION,
         exported_at: now_ms(),
@@ -957,30 +962,53 @@ fn export_snapshot_db(db: &mut Connection) -> rusqlite::Result<SyncSnapshot> {
 }
 
 fn import_snapshot_db(db: &mut Connection, snapshot: &SyncSnapshot) -> rusqlite::Result<()> {
+    use std::collections::HashMap;
+
     let tx = db.transaction()?;
+    let mut id_remap: HashMap<String, String> = HashMap::new();
+
     for src in &snapshot.sources {
-        if src.sync_scope != "global" || src.id.trim().is_empty() || src.kind.trim().is_empty() {
+        if src.sync_scope != "global"
+            || src.id.trim().is_empty()
+            || src.kind.trim().is_empty()
+            || src.name.trim().is_empty()
+        {
             continue;
         }
-        let existing_updated: Option<i64> = tx
+        let mut target_id = src.id.clone();
+        let mut existing: Option<(i64, Option<String>)> = tx
             .query_row(
-                "SELECT updated_at FROM sources WHERE id = ?1",
-                params![src.id],
-                |row| row.get(0),
+                "SELECT updated_at, credential_id FROM sources WHERE id = ?1",
+                params![target_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        if existing_updated.is_some_and(|local_ts| local_ts >= src.updated_at) {
+
+        if existing.is_none()
+            && src.deleted_at.is_none()
+            && let (Some(ext_id), Some(acc_id)) = (&src.external_id, &src.account_id)
+            && let Some((local_id, local_ts, local_cred)) = tx
+                .query_row(
+                    "SELECT id, updated_at, credential_id FROM sources
+                     WHERE kind = ?1 AND external_id = ?2 AND account_id = ?3 AND deleted_at IS NULL",
+                    params![src.kind, ext_id, acc_id],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, Option<String>>(2)?)),
+                )
+                .optional()?
+        {
+            id_remap.insert(src.id.clone(), local_id.clone());
+            target_id = local_id;
+            existing = Some((local_ts, local_cred));
+        }
+
+        if let Some((local_ts, _)) = &existing
+            && *local_ts >= src.updated_at
+        {
             continue;
         }
-        let local_cred: Option<String> = tx
-            .query_row(
-                "SELECT credential_id FROM sources WHERE id = ?1",
-                params![src.id],
-                |row| row.get(0),
-            )
-            .optional()?
-            .flatten();
+        let local_cred = existing.and_then(|(_, cred)| cred);
         let merged = SourceRecord {
+            id: target_id,
             credential_id: local_cred,
             ..src.clone()
         };
@@ -988,14 +1016,31 @@ fn import_snapshot_db(db: &mut Connection, snapshot: &SyncSnapshot) -> rusqlite:
     }
 
     for entry in &snapshot.source_settings {
-        let existing_updated: Option<i64> = tx
+        let source_id = id_remap
+            .get(&entry.source_id)
+            .map(String::as_str)
+            .unwrap_or(entry.source_id.as_str());
+        let source_exists: bool = tx
             .query_row(
-                "SELECT updated_at FROM source_settings WHERE source_id = ?1 AND namespace = ?2",
-                params![entry.source_id, entry.namespace],
-                |row| row.get(0),
+                "SELECT 1 FROM sources WHERE id = ?1",
+                params![source_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !source_exists {
+            continue;
+        }
+        let existing: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT sync_scope, updated_at FROM source_settings WHERE source_id = ?1 AND namespace = ?2",
+                params![source_id, entry.namespace],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        if existing_updated.is_some_and(|local_ts| local_ts >= entry.updated_at) {
+        if let Some((scope, local_ts)) = existing
+            && (scope == "device" || local_ts >= entry.updated_at)
+        {
             continue;
         }
         let value_json =
@@ -1006,9 +1051,10 @@ fn import_snapshot_db(db: &mut Connection, snapshot: &SyncSnapshot) -> rusqlite:
              ON CONFLICT(source_id, namespace) DO UPDATE SET
                value_json = excluded.value_json,
                updated_at = excluded.updated_at,
-               deleted_at = excluded.deleted_at",
+               deleted_at = excluded.deleted_at
+             WHERE source_settings.sync_scope != 'device'",
             params![
-                entry.source_id,
+                source_id,
                 entry.namespace,
                 value_json,
                 entry.updated_at,
@@ -1042,18 +1088,37 @@ fn import_snapshot_db(db: &mut Connection, snapshot: &SyncSnapshot) -> rusqlite:
     }
 
     for binding in &snapshot.tracker_bindings {
+        let source_id = id_remap
+            .get(&binding.source_id)
+            .map(String::as_str)
+            .unwrap_or(binding.source_id.as_str());
+        let source_exists: bool = tx
+            .query_row(
+                "SELECT 1 FROM sources WHERE id = ?1",
+                params![source_id],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !source_exists {
+            continue;
+        }
         let existing_updated: Option<i64> = tx
             .query_row(
                 "SELECT updated_at FROM tracker_bindings
                  WHERE source_id = ?1 AND item_id = ?2 AND tracker_id = ?3",
-                params![binding.source_id, binding.item_id, binding.tracker_id],
+                params![source_id, binding.item_id, binding.tracker_id],
                 |row| row.get(0),
             )
             .optional()?;
         if existing_updated.is_some_and(|local_ts| local_ts >= binding.updated_at) {
             continue;
         }
-        upsert_tracker_binding_db(&tx, binding)?;
+        let remapped = TrackerBindingRecord {
+            source_id: source_id.to_owned(),
+            ..binding.clone()
+        };
+        upsert_tracker_binding_db(&tx, &remapped)?;
     }
 
     tx.commit()
@@ -1234,6 +1299,98 @@ mod tests {
             get_setting_db(&db, "device", "playback.local").unwrap().as_deref(),
             Some(r#"{"hwdec":"vaapi"}"#)
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapshot_import_reconciles_cross_device_duplicate_account_and_skips_orphan_fks() {
+        let (dir, mut db) = temp_db("snapshot-dedup");
+
+        let local_src = sample_source("local-uuid", "emby", Some("srv-1"), Some("u-1"));
+        upsert_source_db(&db, &local_src).unwrap();
+        set_source_setting_db(&db, "local-uuid", "device.only", "device", r#"{"local":true}"#)
+            .unwrap();
+
+        let incoming = SyncSnapshot {
+            format_version: SNAPSHOT_FORMAT_VERSION,
+            exported_at: 9999,
+            sources: vec![SourceRecord {
+                id: "remote-uuid".to_owned(),
+                name: "Renamed On Windows".to_owned(),
+                credential_id: None,
+                updated_at: 5000,
+                ..local_src.clone()
+            }],
+            source_settings: vec![
+                SourceSettingSnapshotEntry {
+                    source_id: "remote-uuid".to_owned(),
+                    namespace: "home.hidden_libraries".to_owned(),
+                    value: json!(["lib-a"]),
+                    updated_at: 6000,
+                    deleted_at: None,
+                },
+                SourceSettingSnapshotEntry {
+                    source_id: "remote-uuid".to_owned(),
+                    namespace: "device.only".to_owned(),
+                    value: json!({"local": false}),
+                    updated_at: now_ms() + 10_000,
+                    deleted_at: None,
+                },
+                SourceSettingSnapshotEntry {
+                    source_id: "missing-source".to_owned(),
+                    namespace: "home.hidden_libraries".to_owned(),
+                    value: json!(["lib-orphan"]),
+                    updated_at: 6000,
+                    deleted_at: None,
+                },
+            ],
+            settings: vec![],
+            tracker_bindings: vec![
+                TrackerBindingRecord {
+                    source_id: "remote-uuid".to_owned(),
+                    item_id: "item-1".to_owned(),
+                    tracker_id: "anilist".to_owned(),
+                    remote_id: "123".to_owned(),
+                    owner_hash: None,
+                    updated_at: 6000,
+                    deleted_at: None,
+                },
+                TrackerBindingRecord {
+                    source_id: "missing-source".to_owned(),
+                    item_id: "item-2".to_owned(),
+                    tracker_id: "anilist".to_owned(),
+                    remote_id: "456".to_owned(),
+                    owner_hash: None,
+                    updated_at: 6000,
+                    deleted_at: None,
+                },
+            ],
+        };
+
+        import_snapshot_db(&mut db, &incoming).unwrap();
+
+        let listed = list_sources_db(&db, false).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "local-uuid");
+        assert_eq!(listed[0].name, "Renamed On Windows");
+        assert_eq!(listed[0].credential_id.as_deref(), Some("cred-local-uuid"));
+        assert_eq!(
+            get_source_setting_db(&db, "local-uuid", "home.hidden_libraries")
+                .unwrap()
+                .as_deref(),
+            Some(r#"["lib-a"]"#)
+        );
+        // Device-scoped source_setting must not be overwritten by global import
+        assert_eq!(
+            get_source_setting_db(&db, "local-uuid", "device.only")
+                .unwrap()
+                .as_deref(),
+            Some(r#"{"local":true}"#)
+        );
+        let bindings = list_tracker_bindings_db(&db, "local-uuid").unwrap();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].remote_id, "123");
 
         let _ = fs::remove_dir_all(&dir);
     }
