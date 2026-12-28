@@ -354,7 +354,7 @@ clip = video_in
         model="{model}",
         auto_download=True,
         {rate_args},
-        sc=True,
+        sc=hasattr(core, "misc"),
         sc_threshold={sc},
         trt={trt_flag},
         trt_cache_dir="{escaped_cache}",
@@ -438,6 +438,7 @@ mod tests {
         assert!(script.contains("format=vs.RGBH"));
         assert!(script.contains("model=\"4.6\""));
         assert!(script.contains("trt=True"));
+        assert!(script.contains("sc=hasattr(core, \"misc\")"));
         assert!(script.contains("trt_cache_dir=\"/tmp/nexus-rife/trt_cache\""));
         assert!(script.contains("clip.height > 1088"));
 
