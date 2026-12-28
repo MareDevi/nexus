@@ -3,7 +3,7 @@
 use super::*;
 use windows::Win32::{
     Foundation::HWND,
-    Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow},
+    Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONULL, MonitorFromWindow},
 };
 
 const PQ: DXGI_COLOR_SPACE_TYPE = DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
@@ -42,12 +42,11 @@ pub(super) fn resize(swap: &IDXGISwapChain1, w: u32, h: u32, hdr: bool) -> Resul
 
 // A composition swap chain has no containing HWND. Match the host monitor
 // across all adapters (including hybrid graphics laptops).
-fn display_peak(window: HWND, factory: &mut Option<IDXGIFactory2>) -> Option<u32> {
+fn display_peak(monitor: HMONITOR, factory: &mut Option<IDXGIFactory2>) -> Option<u32> {
+    if monitor.0.is_null() {
+        return None;
+    }
     unsafe {
-        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
-        if monitor.0.is_null() {
-            return None;
-        }
         if !factory.as_ref().is_some_and(|f| f.IsCurrent().as_bool()) {
             *factory = CreateDXGIFactory2(Default::default()).ok();
         }
@@ -103,6 +102,7 @@ fn dolby_filter(handle: *mut mpv_handle) -> String {
 
 pub(super) struct Output {
     window: HWND,
+    last_monitor: isize,
     factory: Option<IDXGIFactory2>,
     saved: [String; OPTIONS.len()],
     failed: bool,
@@ -115,6 +115,7 @@ impl Output {
     pub fn new(handle: *mut mpv_handle) -> Self {
         Self {
             window: HWND::default(),
+            last_monitor: 0,
             factory: None,
             saved: OPTIONS.map(|(name, _)| {
                 unsafe { get_property_str(handle, name) }.unwrap_or_else(|| "auto".into())
@@ -128,12 +129,14 @@ impl Output {
 
     pub fn set_window(&mut self, window: usize) {
         self.window = HWND(window as *mut _);
+        self.last_monitor = 0;
         self.failed = false;
     }
 
     pub fn begin_load(&mut self, handle: *mut mpv_handle, id: u32) {
         self.diagnostic_id = id;
         self.last_stats = Value::Null;
+        self.failed = false;
         self.clear_filter(handle);
     }
 
@@ -181,9 +184,15 @@ impl Output {
                 ctx.emit("debug", json!({"kind":"dolbyVision","error":result.err()}));
             }
         }
+        let monitor = unsafe { MonitorFromWindow(self.window, MONITOR_DEFAULTTONULL) };
+        let monitor_id = monitor.0 as isize;
+        if monitor_id != 0 && monitor_id != self.last_monitor {
+            self.last_monitor = monitor_id;
+            self.failed = false;
+        }
         let gamma = unsafe { get_property_str(handle, "video-out-params/gamma") };
         let peak = if !self.failed && matches!(gamma.as_deref(), Some("pq" | "hlg")) {
-            display_peak(self.window, &mut self.factory)
+            display_peak(monitor, &mut self.factory)
         } else {
             None
         };
@@ -191,10 +200,13 @@ impl Output {
         let configured = dv
             && unsafe { get_property_str(handle, "vf") }
                 .is_some_and(|vf| vf.contains("@nexus-dv:"));
-        let mut state = target.lock().unwrap_or_else(|e| e.into_inner());
-        if state.peak == peak && state.failure.is_none() {
-            let presented = state.presented;
-            drop(state);
+
+        // Read target state under a brief lock; never hold `target` across mpv FFI.
+        let (current_peak, pending_failure, presented) = {
+            let mut state = target.lock().unwrap_or_else(|e| e.into_inner());
+            (state.peak, state.failure.take(), state.presented)
+        };
+        if current_peak == peak && pending_failure.is_none() {
             if presented && source.is_some() {
                 let stats = json!({
                     "diagnosticId": self.diagnostic_id,
@@ -214,21 +226,23 @@ impl Output {
             }
             return false;
         }
-        state.presented = false;
-        let error = state
-            .failure
-            .take()
-            .or_else(|| self.configure(handle, peak).err());
-        if error.is_some() {
+
+        let error = pending_failure.or_else(|| self.configure(handle, peak).err());
+        let committed_peak = if error.is_some() {
             self.failed = true;
             let _ = self.configure(handle, None);
-            state.peak = None;
+            None
         } else {
-            state.peak = peak;
+            peak
+        };
+        {
+            let mut state = target.lock().unwrap_or_else(|e| e.into_inner());
+            state.presented = false;
+            state.peak = committed_peak;
         }
         ctx.emit(
             "debug",
-            json!({"kind":"windowsHdr","peakNits":state.peak,"error":error}),
+            json!({"kind":"windowsHdr","peakNits":committed_peak,"error":error}),
         );
         true
     }

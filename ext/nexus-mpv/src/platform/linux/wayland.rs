@@ -27,23 +27,23 @@ use crate::playback::{
     HandlePtr, LoadRequest, PostLoadSelection, apply_load_request_raw, parse_load_request,
     run_mpv_event_loop,
 };
-use crate::hdr_plane::HdrPlane;
-use crate::mpv_ffi::{
+use super::hdr_plane::HdrPlane;
+use crate::mpv::{
     self, MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64, MPV_FORMAT_NONE, MPV_FORMAT_STRING,
     mpv_handle,
 };
-use crate::wl_proxy::{FrameCallbacks, SurfaceContentUpdate, SurfaceUpdate, WlProxySession};
+use super::wl_proxy::{FrameCallbacks, SurfaceContentUpdate, SurfaceUpdate, WlProxySession};
 
 pub(crate) unsafe fn configure_wayland_output(handle: *mut mpv_handle) {
     unsafe {
-        let _ = mpv_ffi::set_option_str(handle, "vo", "gpu-next");
-        let _ = mpv_ffi::set_option_str(handle, "gpu-context", "wayland");
+        let _ = mpv::set_option_str(handle, "vo", "gpu-next");
+        let _ = mpv::set_option_str(handle, "gpu-context", "wayland");
         // Target-based hints can convert SDR to PQ on an HDR-capable display.
-        let _ = mpv_ffi::set_option_str(handle, "target-colorspace-hint-mode", "source");
+        let _ = mpv::set_option_str(handle, "target-colorspace-hint-mode", "source");
         // GTK owns the viewport. Let mpv letterbox inside the full DMA-BUF
         // instead of resizing its virtual window to the video's aspect.
-        let _ = mpv_ffi::set_option_str(handle, "keepaspect-window", "no");
-        let _ = mpv_ffi::set_option_str(handle, "keepaspect", "yes");
+        let _ = mpv::set_option_str(handle, "keepaspect-window", "no");
+        let _ = mpv::set_option_str(handle, "keepaspect", "yes");
     }
 }
 
@@ -427,7 +427,7 @@ impl NativeComponent for MpvWaylandSurface {
                     let mut guard = self.inner.borrow_mut();
                     guard.hwdec = hwdec.to_owned();
                     if let Some(live) = guard.live.as_ref() {
-                        let _ = unsafe { mpv_ffi::set_property_str(live.handle.0, "hwdec", hwdec) };
+                        let _ = unsafe { mpv::set_property_str(live.handle.0, "hwdec", hwdec) };
                     }
                 }
             }
@@ -437,7 +437,7 @@ impl NativeComponent for MpvWaylandSurface {
                 guard.sub_fonts_dir = dir.clone();
                 if let Some(live) = guard.live.as_ref() {
                     let _ = unsafe {
-                        mpv_ffi::set_property_str(live.handle.0, "sub-fonts-dir", &dir)
+                        mpv::set_property_str(live.handle.0, "sub-fonts-dir", &dir)
                     };
                 }
             }
@@ -467,10 +467,10 @@ impl NativeComponent for MpvWaylandSurface {
                     return;
                 }
                 if let Some(live) = guard.live.as_ref() {
-                    match mpv_ffi::resolve_builtin_shaders_dir() {
+                    match mpv::resolve_builtin_shaders_dir() {
                         Some(dir) => {
                             let res = unsafe {
-                                mpv_ffi::apply_builtin_shaders(live.handle.0, &dir, &shaders)
+                                mpv::apply_builtin_shaders(live.handle.0, &dir, &shaders)
                             };
                             match res {
                                 Ok(glsl) => {
@@ -501,7 +501,7 @@ impl NativeComponent for MpvWaylandSurface {
             }
             "stop" => {
                 with_live_handle(&self.inner, |h| {
-                    let _ = unsafe { mpv_ffi::run_command(h, &["stop"]) };
+                    let _ = unsafe { mpv::run_command(h, &["stop"]) };
                 });
                 self.inner.borrow().paintable.clear();
             }
@@ -550,8 +550,8 @@ fn init_wayland_mpv_on_realize(
     };
 
 
-    mpv_ffi::ensure_c_numeric_locale();
-    let handle = unsafe { mpv_ffi::mpv_create() };
+    mpv::ensure_c_numeric_locale();
+    let handle = unsafe { mpv::mpv_create() };
     if handle.is_null() {
         record(Event::new(
             "mpv.error",
@@ -561,7 +561,7 @@ fn init_wayland_mpv_on_realize(
         return;
     }
 
-    let custom_conf = mpv_ffi::resolve_mpv_conf_in_dir(&mpv_config_dir);
+    let custom_conf = mpv::resolve_mpv_conf_in_dir(&mpv_config_dir);
     let custom_conf = custom_conf.filter(|paths| paths.dir.is_dir());
     let is_external = custom_conf.is_some();
     inner.borrow_mut().external_config_active = is_external;
@@ -569,52 +569,52 @@ fn init_wayland_mpv_on_realize(
 
     unsafe {
         configure_wayland_output(handle);
-        let _ = mpv_ffi::set_option_str(handle, "hwdec", &hwdec);
-        let _ = mpv_ffi::set_option_str(handle, "sub-ass", "yes");
-        let _ = mpv_ffi::set_option_str(handle, "embeddedfonts", "yes");
+        let _ = mpv::set_option_str(handle, "hwdec", &hwdec);
+        let _ = mpv::set_option_str(handle, "sub-ass", "yes");
+        let _ = mpv::set_option_str(handle, "embeddedfonts", "yes");
         if !sub_fonts_dir.trim().is_empty() {
-            let _ = mpv_ffi::set_option_str(handle, "sub-fonts-dir", sub_fonts_dir.trim());
+            let _ = mpv::set_option_str(handle, "sub-fonts-dir", sub_fonts_dir.trim());
         }
-        let _ = mpv_ffi::set_option_str(handle, "keep-open", "yes");
-        let _ = mpv_ffi::set_option_str(handle, "audio-client-name", "Nexus");
-        let _ = mpv_ffi::set_option_str(handle, "demuxer-max-bytes", "150MiB");
-        let _ = mpv_ffi::set_option_str(handle, "demuxer-max-back-bytes", "50MiB");
+        let _ = mpv::set_option_str(handle, "keep-open", "yes");
+        let _ = mpv::set_option_str(handle, "audio-client-name", "Nexus");
+        let _ = mpv::set_option_str(handle, "demuxer-max-bytes", "150MiB");
+        let _ = mpv::set_option_str(handle, "demuxer-max-back-bytes", "50MiB");
 
         if let Some(paths) = &custom_conf {
             let dir_str = paths.dir.to_string_lossy();
-            let _ = mpv_ffi::set_option_str(handle, "config", "yes");
-            let _ = mpv_ffi::set_option_str(handle, "config-dir", &dir_str);
+            let _ = mpv::set_option_str(handle, "config", "yes");
+            let _ = mpv::set_option_str(handle, "config-dir", &dir_str);
             if paths.input_conf.is_file() {
                 let input_str = paths.input_conf.to_string_lossy();
-                let _ = mpv_ffi::set_option_str(handle, "input-conf", &input_str);
+                let _ = mpv::set_option_str(handle, "input-conf", &input_str);
                 has_input_conf = true;
             }
         } else {
-            mpv_ffi::apply_builtin_quality_baseline(handle);
+            mpv::apply_builtin_quality_baseline(handle);
         }
-        let _ = mpv_ffi::set_option_str(handle, "osc", "no");
-        let _ = mpv_ffi::set_option_str(handle, "load-scripts", "no");
-        let _ = mpv_ffi::set_option_str(
+        let _ = mpv::set_option_str(handle, "osc", "no");
+        let _ = mpv::set_option_str(handle, "load-scripts", "no");
+        let _ = mpv::set_option_str(
             handle,
             "osd-level",
             if has_input_conf { "1" } else { "0" },
         );
-        mpv_ffi::configure_keyboard(handle, custom_conf.is_some());
+        mpv::configure_keyboard(handle, custom_conf.is_some());
     }
 
     if !proxy.arm_wayland_display() {
         record(Event::new("mpv.proxy_init_failed", proxy_sid));
-        unsafe { mpv_ffi::mpv_terminate_destroy(handle) };
+        unsafe { mpv::mpv_terminate_destroy(handle) };
         ctx.emit("error", json!({ "code": "waylandProxyBusy" }));
         return;
     }
     container.set_viewport_sender(Some(proxy.viewport_tx.clone()));
-    let init_rc = unsafe { mpv_ffi::mpv_initialize(handle) };
+    let init_rc = unsafe { mpv::mpv_initialize(handle) };
     if init_rc < 0 {
         container.set_viewport_sender(None);
         proxy.restore_wayland_display();
-        let msg = mpv_ffi::error_message(init_rc);
-        unsafe { mpv_ffi::mpv_terminate_destroy(handle) };
+        let msg = mpv::error_message(init_rc);
+        unsafe { mpv::mpv_terminate_destroy(handle) };
         record(Event::new(
             "mpv.error",
             pending_load.as_ref().map_or(0, |req| req.diagnostic_id),
@@ -624,16 +624,16 @@ fn init_wayland_mpv_on_realize(
     }
 
     unsafe {
-        let _ = mpv_ffi::set_property_str(handle, "osc", "no");
-        let _ = mpv_ffi::set_property_str(
+        let _ = mpv::set_property_str(handle, "osc", "no");
+        let _ = mpv::set_property_str(
             handle,
             "osd-level",
             if has_input_conf { "1" } else { "0" },
         );
         if !is_external && !initial_shaders.is_empty() {
-            match mpv_ffi::resolve_builtin_shaders_dir() {
+            match mpv::resolve_builtin_shaders_dir() {
                 Some(dir) => {
-                    if let Err(err) = mpv_ffi::apply_builtin_shaders(handle, &dir, &initial_shaders) {
+                    if let Err(err) = mpv::apply_builtin_shaders(handle, &dir, &initial_shaders) {
                         ctx.emit(
                             "debug",
                             json!({ "kind": "initShaders", "ok": false, "error": err }),
@@ -648,20 +648,20 @@ fn init_wayland_mpv_on_realize(
                 }
             }
         }
-        mpv_ffi::request_log_messages(handle, "warn");
-        mpv_ffi::observe_property(handle, 1, "time-pos", MPV_FORMAT_DOUBLE);
-        mpv_ffi::observe_property(handle, 2, "duration", MPV_FORMAT_DOUBLE);
-        mpv_ffi::observe_property(handle, 3, "pause", MPV_FORMAT_FLAG);
-        mpv_ffi::observe_property(handle, 4, "eof-reached", MPV_FORMAT_FLAG);
-        mpv_ffi::observe_property(handle, 5, "paused-for-cache", MPV_FORMAT_FLAG);
-        mpv_ffi::observe_property(handle, 6, "cache-buffering-state", MPV_FORMAT_INT64);
-        mpv_ffi::observe_property(handle, 7, "volume", MPV_FORMAT_DOUBLE);
-        mpv_ffi::observe_property(handle, 8, "mute", MPV_FORMAT_FLAG);
-        mpv_ffi::observe_property(handle, 9, "speed", MPV_FORMAT_DOUBLE);
-        mpv_ffi::observe_property(handle, 10, "demuxer-cache-duration", MPV_FORMAT_DOUBLE);
-        mpv_ffi::observe_property(handle, 11, "track-list", MPV_FORMAT_NONE);
-        mpv_ffi::observe_property(handle, 12, "hwdec-current", MPV_FORMAT_STRING);
-        mpv_ffi::observe_property(handle, 13, "frame-drop-count", MPV_FORMAT_INT64);
+        mpv::request_log_messages(handle, "warn");
+        mpv::observe_property(handle, 1, "time-pos", MPV_FORMAT_DOUBLE);
+        mpv::observe_property(handle, 2, "duration", MPV_FORMAT_DOUBLE);
+        mpv::observe_property(handle, 3, "pause", MPV_FORMAT_FLAG);
+        mpv::observe_property(handle, 4, "eof-reached", MPV_FORMAT_FLAG);
+        mpv::observe_property(handle, 5, "paused-for-cache", MPV_FORMAT_FLAG);
+        mpv::observe_property(handle, 6, "cache-buffering-state", MPV_FORMAT_INT64);
+        mpv::observe_property(handle, 7, "volume", MPV_FORMAT_DOUBLE);
+        mpv::observe_property(handle, 8, "mute", MPV_FORMAT_FLAG);
+        mpv::observe_property(handle, 9, "speed", MPV_FORMAT_DOUBLE);
+        mpv::observe_property(handle, 10, "demuxer-cache-duration", MPV_FORMAT_DOUBLE);
+        mpv::observe_property(handle, 11, "track-list", MPV_FORMAT_NONE);
+        mpv::observe_property(handle, 12, "hwdec-current", MPV_FORMAT_STRING);
+        mpv::observe_property(handle, 13, "frame-drop-count", MPV_FORMAT_INT64);
     }
 
     let alive = Arc::new(AtomicBool::new(true));
@@ -730,7 +730,7 @@ fn init_wayland_mpv_on_realize(
     ctx.emit(
         "ready",
         json!({
-            "apiVersion": mpv_ffi::client_api_version_string(),
+            "apiVersion": mpv::client_api_version_string(),
             "backend": "wayland-gpu-next",
         }),
     );
@@ -761,7 +761,7 @@ fn teardown_wayland_mpv(
         .name("nexus-mpv-teardown".to_owned())
         .spawn(move || {
             unsafe {
-                mpv_ffi::mpv_wakeup(live.handle.0);
+                mpv::mpv_wakeup(live.handle.0);
             }
             if let Some(join) = live.event_thread.take() {
                 let _ = join.join();
@@ -770,7 +770,7 @@ fn teardown_wayland_mpv(
             // Wayland roundtrip in vo=gpu-next unblocks immediately.
             live.proxy.shutdown();
             unsafe {
-                mpv_ffi::mpv_terminate_destroy(live.handle.0);
+                mpv::mpv_terminate_destroy(live.handle.0);
             }
         });
 }

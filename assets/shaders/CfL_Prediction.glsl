@@ -55,7 +55,7 @@ vec4 hook() {
     float luma_sum = 0.0;
     vec2 pos = luma_pos;
 
-    for (float dx = start.x; dx <= end.x; dx++) {
+    for (float dx = start; dx <= end; dx++) {
         pos.x = LUMA_pt.x * (dx + 0.5);
         vec2 dist = (pos - luma_pos) * CHROMA_size;
         float wd = comp_wd(dist);

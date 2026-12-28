@@ -570,7 +570,7 @@ fn serve_listener(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mpv_ffi;
+    use crate::mpv;
     use std::time::Duration;
 
     #[test]
@@ -585,21 +585,21 @@ mod tests {
         assert!(proxy.arm_wayland_display());
         let _ = proxy.viewport_tx.send((960, 540, 1.0));
 
-        mpv_ffi::ensure_c_numeric_locale();
-        let handle = unsafe { mpv_ffi::mpv_create() };
+        mpv::ensure_c_numeric_locale();
+        let handle = unsafe { mpv::mpv_create() };
         assert!(!handle.is_null());
         unsafe {
-            crate::wl_surface::configure_wayland_output(handle);
-            let _ = mpv_ffi::set_option_str(handle, "gpu-api", "opengl");
-            let _ = mpv_ffi::set_option_str(handle, "ao", "null");
-            let _ = mpv_ffi::set_option_str(handle, "idle", "yes");
-            let rc = mpv_ffi::mpv_initialize(handle);
-            assert!(rc >= 0, "mpv_initialize failed: {}", mpv_ffi::error_message(rc));
+            super::super::wayland::configure_wayland_output(handle);
+            let _ = mpv::set_option_str(handle, "gpu-api", "opengl");
+            let _ = mpv::set_option_str(handle, "ao", "null");
+            let _ = mpv::set_option_str(handle, "idle", "yes");
+            let rc = mpv::mpv_initialize(handle);
+            assert!(rc >= 0, "mpv_initialize failed: {}", mpv::error_message(rc));
         }
 
         // A 16:10 SDR source should stay SDR through a fullscreen round trip.
         unsafe {
-            mpv_ffi::run_command(handle, &["loadfile", "av://lavfi:testsrc2=size=640x400"])
+            mpv::run_command(handle, &["loadfile", "av://lavfi:testsrc2=size=640x400"])
                 .expect("load synthetic SDR video");
         }
         let sizes = [(960, 540), (1280, 720), (700, 800), (960, 540)];
@@ -623,7 +623,7 @@ mod tests {
                     }
                 }
             }
-            let osd = unsafe { mpv_ffi::get_property_str(handle, "osd-dimensions") }.unwrap();
+            let osd = unsafe { mpv::get_property_str(handle, "osd-dimensions") }.unwrap();
             let dims: serde_json::Value = serde_json::from_str(&osd).unwrap();
             let margin = |key: &str| dims[key].as_i64().unwrap() as i32;
             let video_w = width - margin("ml") - margin("mr");
@@ -632,6 +632,6 @@ mod tests {
         }
 
         proxy.shutdown();
-        unsafe { mpv_ffi::mpv_terminate_destroy(handle) };
+        unsafe { mpv::mpv_terminate_destroy(handle) };
     }
 }

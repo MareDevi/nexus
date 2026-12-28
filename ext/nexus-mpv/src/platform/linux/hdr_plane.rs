@@ -34,7 +34,7 @@ use wayland_protocols::wp::{
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 
-use crate::wl_proxy::DmabufFrame;
+use super::wl_proxy::DmabufFrame;
 
 // These GDK Wayland accessors are part of libgtk-4, outside gdk4's cross-platform API.
 unsafe extern "C" {

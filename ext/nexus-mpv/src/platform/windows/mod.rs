@@ -1,13 +1,15 @@
 //! Windows libmpv surface. NSH composites this DXGI swap chain in the
 //! normal view order, so the TSX transport controls stay above the video.
-use crate::{mpv_ffi::*, playback::*};
 mod hdr;
+
+use crate::{mpv::*, playback::*};
 use nsh_platform_windows::{ComponentContext, NativeComponent, Placement};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     ffi::c_void,
     ptr,
+    rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -28,7 +30,14 @@ use windows::{
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-#[derive(Default)]
+pub fn register_components(components: &nsh_platform_windows::Components) {
+    components.register(
+        "nexus/mpv-surface",
+        Rc::new(|ctx| Box::new(WindowsSurface::new(ctx))),
+    );
+}
+
+#[derive(Clone, Default)]
 struct Options {
     hwdec: String,
     fonts: String,
@@ -49,6 +58,7 @@ pub struct WindowsSurface {
     options: Options,
     pending: Option<LoadRequest>,
     sender: Option<mpsc::Sender<Message>>,
+    alive: Option<Arc<AtomicBool>>,
     visual: Option<IDCompositionVisual2>,
     swap: Option<IDXGISwapChain1>,
     size: (i32, i32),
@@ -66,6 +76,7 @@ impl WindowsSurface {
             options: Options::default(),
             pending: None,
             sender: None,
+            alive: None,
             visual: None,
             swap: None,
             size: (0, 0),
@@ -73,14 +84,31 @@ impl WindowsSurface {
         }
     }
 
-    fn send(&self, message: Message) {
-        if let Some(tx) = &self.sender {
-            let _ = tx.send(message);
+    fn reset_dead_session(&mut self) {
+        self.sender = None;
+        self.alive = None;
+        self.swap = None;
+    }
+
+    fn send(&mut self, message: Message) {
+        if let Some(tx) = &self.sender
+            && tx.send(message).is_err()
+        {
+            self.reset_dead_session();
         }
     }
 
     fn attach(&mut self, composition: &IDCompositionDesktopDevice) -> Result<IDCompositionVisual2> {
         // A move to a different NSH window needs a new visual, not a new session.
+        // If the previous session died (e.g. DXGI device lost / TDR), recreate it.
+        if self
+            .alive
+            .as_ref()
+            .is_some_and(|a| !a.load(Ordering::Acquire))
+        {
+            self.reset_dead_session();
+        }
+
         let visual = unsafe { composition.CreateVisual()? };
         if let Some(swap) = &self.swap {
             unsafe { visual.SetContent(swap)? };
@@ -88,20 +116,31 @@ impl WindowsSurface {
             let (device, swap) = create_swap_chain()?;
             unsafe { visual.SetContent(&swap)? };
             let (tx, rx) = mpsc::channel();
+            let alive = Arc::new(AtomicBool::new(true));
             let ctx = self.ctx.clone();
-            let options = std::mem::take(&mut self.options);
+            let options = self.options.clone();
             let target = swap.clone();
+            let session_alive = alive.clone();
             // Dropping the last sender closes the session. Never join the
             // render worker from the UI thread: Present may need that thread.
             thread::Builder::new()
                 .name("nexus-mpv-control".into())
                 .spawn(move || {
-                    if let Err(err) = session(&ctx, options, device, target, rx) {
+                    if let Err(err) = session(&ctx, options, device, target, rx, session_alive.clone())
+                    {
                         report(&ctx, "initFailed", err);
                     }
+                    session_alive.store(false, Ordering::Release);
                 })?;
             self.swap = Some(swap);
             self.sender = Some(tx);
+            self.alive = Some(alive);
+            if self.window != 0 {
+                self.send(Message::Window(self.window));
+            }
+            if self.size.0 > 0 && self.size.1 > 0 {
+                self.send(Message::Size(self.size.0 as u32, self.size.1 as u32));
+            }
             if let Some(load) = self.pending.take() {
                 self.send(Message::Load(load));
             }
@@ -192,6 +231,10 @@ fn create_swap_chain() -> Result<(ID3D11Device, IDXGISwapChain1)> {
             None,
         )?;
         let device = device.ok_or("D3D11 device unavailable")?;
+        // D3D11VA hardware decode and mpv's render thread share this device concurrently.
+        if let Ok(multithread) = device.cast::<ID3D11Multithread>() {
+            multithread.SetMultithreadProtected(true);
+        }
         let factory: IDXGIFactory2 = CreateDXGIFactory2(Default::default())?;
         let desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: 2,
@@ -226,6 +269,7 @@ fn session(
     device: ID3D11Device,
     swap: IDXGISwapChain1,
     rx: mpsc::Receiver<Message>,
+    alive: Arc<AtomicBool>,
 ) -> Result<()> {
     let handle = unsafe { mpv_create() };
     if handle.is_null() {
@@ -247,7 +291,6 @@ fn session(
         ctx,
     )?;
     observe_playback(handle);
-    let alive = Arc::new(AtomicBool::new(true));
     let pending = Arc::new(Mutex::new(None));
     let sessions = Arc::new(Mutex::new(HashMap::new()));
     let client = Arc::new(HandlePtr(handle));
@@ -427,12 +470,14 @@ fn render_loop(
                 }
             }
             let (w, h) = size;
-            // Never wait for a libmpv client call from the render thread.
             let mut visible = w > 0 && h > 0;
             let mut redraw = false;
             if !visible {
                 applied = None;
-            } else if let Ok(mut next) = target.try_lock() {
+            } else {
+                // `target` is never held across libmpv FFI, so locking here cannot
+                // deadlock and prevents dropped resizes or skipped presents.
+                let mut next = target.lock().unwrap_or_else(|e| e.into_inner());
                 if next.failure.is_none() && applied != Some((size, next.peak)) {
                     redraw = true;
                     match hdr::resize(&swap, w, h, next.peak.is_some()) {
@@ -446,8 +491,6 @@ fn render_loop(
                     }
                 }
                 visible = next.failure.is_none();
-            } else {
-                visible = false;
             }
             let fresh = mpv_render_context_update(raw) & MPV_RENDER_UPDATE_FRAME != 0;
             if fresh && !visible {
@@ -466,9 +509,8 @@ fn render_loop(
                 check(mpv_render_context_render(raw, args.as_mut_ptr()))?;
                 // mpv already paces frames. Waiting for vblank here stalls
                 // playback when the compositor throttles the window.
-                if let Ok(mut next) = target.try_lock()
-                    && applied == Some((size, next.peak))
-                {
+                let mut next = target.lock().unwrap_or_else(|e| e.into_inner());
+                if applied == Some((size, next.peak)) {
                     let status = swap.Present(0, Default::default());
                     status.ok()?;
                     // DXGI_STATUS_OCCLUDED is successful but presented no frame.
