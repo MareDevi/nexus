@@ -3,19 +3,25 @@ import {
   activeVisibleSkipSegment,
   applyMpvTracks,
   clearOsdHideTimer,
+  clearOsdHoverRegion,
   dismissSkipSegment,
   findActiveChapter,
   formatCacheSizeMb,
   formatMpvKeyName,
   formatPlaybackClock,
   formatResolutionTag,
+  hasMeaningfulPointerMove,
   playerDismissedSkipKey,
   playerOsdVisible,
+  playerPointerInOsd,
   playerSelectedAudioId,
   playerSelectedSubId,
   playerSkipSegments,
+  pokePlayerOsd,
+  resetOsdInteractionState,
   resolvePlayerShortcut,
   setActivePlayerPopover,
+  setOsdFocus,
   setPointerInOsd,
 } from "./store";
 import {
@@ -118,5 +124,37 @@ test("applyMpvTracks syncs selected audio/sub track ids and OSD hover/popover ke
   expect(playerOsdVisible()).toBe(true);
   setActivePlayerPopover(null);
   setPointerInOsd(false);
+  clearOsdHideTimer();
+});
+
+test("OSD interaction state tracks multiple hover regions, resets cleanly, and ignores zero-delta pointer moves", async () => {
+  resetOsdInteractionState();
+  setPointerInOsd(true, "top");
+  setPointerInOsd(true, "bottom");
+  setPointerInOsd(false, "top");
+  expect(playerPointerInOsd()).toBe(true);
+  setPointerInOsd(false, "bottom");
+  expect(playerPointerInOsd()).toBe(false);
+
+  setPointerInOsd(true, "bottom");
+  setOsdFocus(true);
+  resetOsdInteractionState();
+  expect(playerPointerInOsd()).toBe(false);
+
+  pokePlayerOsd(10);
+  expect(playerOsdVisible()).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(playerOsdVisible()).toBe(false);
+
+  // Calling setPointerInOsd(false) for a non-hovered region or clearing on unmount must NOT wake a hidden OSD.
+  setPointerInOsd(false, "top");
+  expect(playerOsdVisible()).toBe(false);
+  clearOsdHoverRegion("bottom");
+  expect(playerOsdVisible()).toBe(false);
+
+  expect(hasMeaningfulPointerMove(null, { x: 100, y: 100 })).toBe(true);
+  expect(hasMeaningfulPointerMove({ x: 100, y: 100 }, { x: 100, y: 100 })).toBe(false);
+  expect(hasMeaningfulPointerMove({ x: 100, y: 100 }, { x: 101, y: 100.5 })).toBe(false);
+  expect(hasMeaningfulPointerMove({ x: 100, y: 100 }, { x: 103, y: 100 })).toBe(true);
   clearOsdHideTimer();
 });

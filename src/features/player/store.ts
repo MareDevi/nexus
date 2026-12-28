@@ -224,19 +224,47 @@ export function pokePlayerOsd(delayMs = 2500): void {
 }
 
 let osdFocused = false;
+const osdHoveredRegions = new Set<string>();
+
+export function hasMeaningfulPointerMove(
+  prev: { x: number; y: number } | null,
+  next: { x: number; y: number },
+  threshold = 2,
+): boolean {
+  if (!prev) return true;
+  return Math.hypot(next.x - prev.x, next.y - prev.y) >= threshold;
+}
+
+export function resetOsdInteractionState(): void {
+  osdHoveredRegions.clear();
+  playerPointerInOsd.set(false);
+  osdFocused = false;
+}
 
 export function setOsdFocus(focused: boolean): void {
   osdFocused = focused;
   if (!endingSession) pokePlayerOsd();
 }
 
-export function setPointerInOsd(inside: boolean): void {
-  playerPointerInOsd.set(inside);
+export function clearOsdHoverRegion(region: string): void {
+  if (!osdHoveredRegions.delete(region)) return;
+  if (osdHoveredRegions.size === 0) {
+    playerPointerInOsd.set(false);
+  }
+}
+
+export function setPointerInOsd(inside: boolean, region = "default"): void {
   if (inside) {
+    osdHoveredRegions.add(region);
+    playerPointerInOsd.set(true);
     playerOsdVisible.set(true);
     clearOsdHideTimer();
   } else {
-    pokePlayerOsd();
+    if (!osdHoveredRegions.delete(region)) return;
+    if (osdHoveredRegions.size === 0) {
+      playerPointerInOsd.set(false);
+      if (!endingSession) pokePlayerOsd();
+    }
   }
 }
 
@@ -482,8 +510,7 @@ async function clearPlaybackSession(generation: number): Promise<void> {
   playerError.set(null);
   playerBuffering.set(false);
   playerActivePopover.set(null);
-  osdFocused = false;
-  playerPointerInOsd.set(false);
+  resetOsdInteractionState();
   playerSkipSegments.set([]);
   playerDismissedSkipKey.set(null);
   playerNextEpisode.set(null);

@@ -1,6 +1,9 @@
+import { signal } from "nsh";
 import { expect, test } from "nsh/test";
 import {
+  duration,
   heroDotStyle,
+  overlayMotion,
   posterInnerStyle,
   reducedMotion,
   scrubTrackStyle,
@@ -29,6 +32,24 @@ test("reducedMotion zeroes transition durations and suppresses transform offsets
       transform: [{ translateY: 0 }, { scale: 0.98 }],
       transitionDuration: 0,
     });
+  } finally {
+    reduceAppMotion.set(prev);
+  }
+});
+
+test("overlayMotion always unmounts after visible becomes false", async () => {
+  const prev = reduceAppMotion();
+  try {
+    reduceAppMotion.set(false);
+    const visible = signal(true);
+    const controls = overlayMotion(visible);
+    expect(controls.mounted()).toBe(true);
+    expect(controls.shown()).toBe(true);
+
+    visible.set(false);
+    expect(controls.shown()).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, duration.exit + 140));
+    expect(controls.mounted()).toBe(false);
   } finally {
     reduceAppMotion.set(prev);
   }

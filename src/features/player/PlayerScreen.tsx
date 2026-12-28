@@ -43,6 +43,7 @@ import {
   activeVisibleSkipSegment,
   applyMpvState,
   applyMpvTracks,
+  clearOsdHoverRegion,
   dismissNextEpisodeCountdown,
   dismissSkipSegment,
   findActiveChapter,
@@ -50,6 +51,7 @@ import {
   formatMpvKeyName,
   formatPlaybackClock,
   formatResolutionTag,
+  hasMeaningfulPointerMove,
   playerActivePopover,
   playerBuffering,
   playerBufferPercent,
@@ -77,6 +79,7 @@ import {
   playNextEpisodeNow,
   pokePlayerOsd,
   reportDiscretePlayerEvent,
+  resetOsdInteractionState,
   resolvePlayerShortcut,
   setActivePlayerPopover,
   setPointerInOsd,
@@ -120,6 +123,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
   let surfaceRef: NativeComponentRef | null = null;
   let lastLoadedUrl: string | null = null;
   let lastAutoSkippedKey: string | null = null;
+  let lastPointerPos: { x: number; y: number } | null = null;
 
   function focusPlayerRoot() {
     rootRef?.focus();
@@ -167,6 +171,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
     persistAppConfig();
     sendCommand("setShaders", { shaders: preset.shaders });
     setActivePlayerPopover(null);
+    focusPlayerRoot();
     if (!playerLoading() && !playerBuffering() && !playerError()) {
       pauseCue.pulse(t("shaders.switchedCue", { name: shaderPresetDisplayName(preset) }));
     }
@@ -216,6 +221,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
   }
 
   function handleTogglePause() {
+    focusPlayerRoot();
     pokePlayerOsd();
     const nextPaused = !playerPaused();
     playerPaused.set(nextPaused);
@@ -233,6 +239,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
     notePlayerSeek();
     sendCommand("seek", { seconds: clamped });
     reportDiscretePlayerEvent("TimeUpdate");
+    focusPlayerRoot();
     pokePlayerOsd();
   }
 
@@ -243,6 +250,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
     notePlayerSeek();
     sendCommand("seekRelative", { seconds: delta });
     reportDiscretePlayerEvent("TimeUpdate");
+    focusPlayerRoot();
     pokePlayerOsd();
   }
 
@@ -262,6 +270,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
     playerMuted.set(next);
     sendCommand("setMute", { muted: next });
     reportDiscretePlayerEvent("VolumeChange");
+    focusPlayerRoot();
     pokePlayerOsd();
   }
 
@@ -269,6 +278,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
     playerSpeed.set(speed);
     sendCommand("setSpeed", { speed });
     setActivePlayerPopover(null);
+    focusPlayerRoot();
   }
 
   function handleSelectAudio(mpvId: number) {
@@ -276,6 +286,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
     sendCommand("setAudioTrack", { id: mpvId });
     reportDiscretePlayerEvent("AudioTrackChange");
     setActivePlayerPopover(null);
+    focusPlayerRoot();
   }
 
   function handleSelectSubtitle(mpvId: string) {
@@ -283,11 +294,15 @@ export function PlayerScreen(props: PlayerScreenProps) {
     sendCommand("setSubtitleTrack", { id: mpvId });
     reportDiscretePlayerEvent("SubtitleTrackChange");
     setActivePlayerPopover(null);
+    focusPlayerRoot();
   }
 
   function handleToggleFullscreen() {
     const next = !isFullscreen();
     isFullscreen.set(next);
+    lastPointerPos = null;
+    resetOsdInteractionState();
+    focusPlayerRoot();
     win?.setMode(next ? "fullScreen" : "normal");
     pokePlayerOsd();
   }
@@ -367,6 +382,25 @@ export function PlayerScreen(props: PlayerScreenProps) {
 
   const skipPrompt = overlayMotion(() => !!activeSkipSeg() && playerNextCountdown() === null);
   const nextPrompt = overlayMotion(() => playerNextCountdown() !== null && !!playerNextEpisode());
+
+  effect(() => {
+    if (!controls.mounted()) {
+      queueMicrotask(() => {
+        clearOsdHoverRegion("top");
+        clearOsdHoverRegion("bottom");
+      });
+    }
+  });
+  effect(() => {
+    if (!skipPrompt.mounted()) {
+      queueMicrotask(() => clearOsdHoverRegion("skip"));
+    }
+  });
+  effect(() => {
+    if (!nextPrompt.mounted()) {
+      queueMicrotask(() => clearOsdHoverRegion("next"));
+    }
+  });
   const skipLabel = computed<string>(previous => activeSkipSeg()?.label ?? previous ?? "");
   const countdown = computed<number>(previous => playerNextCountdown() ?? previous ?? 0);
   const nextTitle = computed<string>(previous => {
@@ -450,7 +484,11 @@ export function PlayerScreen(props: PlayerScreenProps) {
       captureKeys="all"
       onLayout={() => focusPlayerRoot()}
       onKeyDown={handleKeyDown}
-      onMouseMove={() => pokePlayerOsd()}
+      onMouseMove={(e) => {
+        if (!hasMeaningfulPointerMove(lastPointerPos, e.pagePosition)) return;
+        lastPointerPos = e.pagePosition;
+        pokePlayerOsd();
+      }}
       style={{
         flex: 1,
         position: "relative",
@@ -492,6 +530,19 @@ export function PlayerScreen(props: PlayerScreenProps) {
 
       {/* Clickable center stage for play/pause toggle */}
       <View
+        onMouseEnter={() => {
+          if (playerActivePopover() !== null) return;
+          resetOsdInteractionState();
+          focusPlayerRoot();
+        }}
+        onMouseMove={(e) => {
+          if (playerActivePopover() !== null) return;
+          if (!hasMeaningfulPointerMove(lastPointerPos, e.pagePosition)) return;
+          lastPointerPos = e.pagePosition;
+          resetOsdInteractionState();
+          focusPlayerRoot();
+          pokePlayerOsd();
+        }}
         onPress={() => {
           focusPlayerRoot();
           handleTogglePause();
@@ -569,8 +620,8 @@ export function PlayerScreen(props: PlayerScreenProps) {
           accessibilityElementsHidden={!controls.shown()}
           onFocusIn={() => setOsdFocus(true)}
           onFocusOut={() => setOsdFocus(false)}
-          onMouseEnter={() => setPointerInOsd(true)}
-          onMouseLeave={() => setPointerInOsd(false)}
+          onMouseEnter={() => setPointerInOsd(true, "top")}
+          onMouseLeave={() => setPointerInOsd(false, "top")}
           style={{
             ...controls.style("top"),
             position: "absolute",
@@ -681,8 +732,8 @@ export function PlayerScreen(props: PlayerScreenProps) {
       {skipPrompt.mounted() ? (
         <View
           accessibilityElementsHidden={!skipPrompt.shown()}
-          onMouseEnter={() => setPointerInOsd(true)}
-          onMouseLeave={() => setPointerInOsd(false)}
+          onMouseEnter={() => setPointerInOsd(true, "skip")}
+          onMouseLeave={() => setPointerInOsd(false, "skip")}
           style={{
             ...skipPrompt.style("bottom"),
             position: "absolute",
@@ -730,8 +781,8 @@ export function PlayerScreen(props: PlayerScreenProps) {
       {nextPrompt.mounted() ? (
         <View
           accessibilityElementsHidden={!nextPrompt.shown()}
-          onMouseEnter={() => setPointerInOsd(true)}
-          onMouseLeave={() => setPointerInOsd(false)}
+          onMouseEnter={() => setPointerInOsd(true, "next")}
+          onMouseLeave={() => setPointerInOsd(false, "next")}
           style={{
             ...nextPrompt.style("bottom"),
             position: "absolute",
@@ -782,8 +833,8 @@ export function PlayerScreen(props: PlayerScreenProps) {
           accessibilityElementsHidden={!controls.shown()}
           onFocusIn={() => setOsdFocus(true)}
           onFocusOut={() => setOsdFocus(false)}
-          onMouseEnter={() => setPointerInOsd(true)}
-          onMouseLeave={() => setPointerInOsd(false)}
+          onMouseEnter={() => setPointerInOsd(true, "bottom")}
+          onMouseLeave={() => setPointerInOsd(false, "bottom")}
           style={{
             ...controls.style("bottom"),
             position: "absolute",
@@ -1122,6 +1173,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                 size="sm"
                 onPress={() => {
                   playerStatsVisible.set(!playerStatsVisible());
+                  focusPlayerRoot();
                   pokePlayerOsd();
                 }}
               />

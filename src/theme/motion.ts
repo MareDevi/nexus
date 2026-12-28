@@ -144,11 +144,29 @@ export function overlayMotion(visible: () => boolean) {
       easing: open ? Easing.out(Easing.cubic) : Easing.in(Easing.quad),
     });
     let current = true;
-    void animation.start(({ finished }) => {
-      if (current && finished && !open && !shown()) mounted.set(false);
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    const finishClose = () => {
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      if (current && !open && !shown()) {
+        opacity.set(0);
+        mounted.set(false);
+      }
+    };
+    if (!open) {
+      fallbackTimer = setTimeout(finishClose, duration.exit + 80);
+    }
+    void animation.start(() => {
+      finishClose();
     });
     return () => {
       current = false;
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
       animation.stop();
     };
   });
