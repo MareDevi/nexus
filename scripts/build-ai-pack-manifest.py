@@ -9,7 +9,10 @@ import json
 import sys
 from pathlib import Path
 
-REQUIRED_BACKENDS = ("vstrt", "vsncnn", "vsov", "vsort-dml")
+PLATFORM_REQUIRED_BACKENDS: dict[str, tuple[str, ...]] = {
+    "linux-x86_64": ("vstrt", "vsncnn", "vsov"),
+    "windows-x64": ("vstrt", "vsncnn", "vsov", "vsort-dml"),
+}
 REQUIRED_MODELS = ("rife-v4.22-lite", "rife-v4.26")
 
 
@@ -39,7 +42,8 @@ def build_manifest(dist_dir: Path, version: str, base_url: str) -> dict[str, obj
             raise FileNotFoundError(f"missing runtime archive: {runtime_file}")
 
         backends: dict[str, object] = {}
-        for backend in REQUIRED_BACKENDS:
+        req_backends = PLATFORM_REQUIRED_BACKENDS.get(platform, ("vstrt", "vsncnn", "vsov"))
+        for backend in req_backends:
             bf = platform_dir / f"backend-{backend}-{platform}.tar.gz"
             if not bf.is_file():
                 raise FileNotFoundError(f"missing backend archive: {bf}")

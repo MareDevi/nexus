@@ -10,7 +10,7 @@ on:
       vsmlrt_version:
         description: "Pinned AmusementClub/vs-mlrt release tag"
         required: true
-        default: "v15.11"
+        default: "v15.16"
         type: string
       publish_latest:
         description: "Also update ai-packs-latest release"
@@ -22,69 +22,349 @@ permissions:
   contents: write
 
 jobs:
-  assemble-linux:
-    runs-on: ubuntu-latest
+  extract-models:
+    name: Extract RIFE ONNX Models
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - name: Assemble Linux x86_64 vs-mlrt packs
+      - name: Install p7zip
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends p7zip-full
+
+      - name: Download and extract RIFE 4.22-lite and 4.26 ONNX models
         env:
           VSMLRT_VER: ${{ inputs.vsmlrt_version }}
         run: |
-          mkdir -p dist/ai-packs/linux-x86_64 stage/runtime/plugins stage/models
-          curl -fsSL "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/${VSMLRT_VER}/scripts/vsmlrt.py" \
-            -o stage/runtime/vsmlrt.py
-          tar -czf dist/ai-packs/linux-x86_64/vs-runtime-linux-x86_64.tar.gz -C stage/runtime .
+          mkdir -p dist/ai-packs raw-models stage-lite stage-hq
+          curl -fSL "https://github.com/AmusementClub/vs-mlrt/releases/download/${VSMLRT_VER}/models.${VSMLRT_VER}.7z" \
+            -o models.7z
+          7z x models.7z -oraw-models '*rife_v4.22_lite*' '*rife_v4.26.onnx' -y
 
-          for backend in vstrt vsncnn vsov vsort-dml; do
-            mkdir -p "stage/backend-${backend}"
-            printf '%s\n' "${VSMLRT_VER}" > "stage/backend-${backend}/VERSION"
-            tar -czf "dist/ai-packs/linux-x86_64/backend-${backend}-linux-x86_64.tar.gz" \
-              -C "stage/backend-${backend}" .
+          find raw-models -type f -name '*rife_v4.22_lite*' | while read -r f; do
+            sub="$(basename "$(dirname "$f")")"
+            mkdir -p "stage-lite/${sub}"
+            cp -v "$f" "stage-lite/${sub}/"
+          done
+          find raw-models -type f -name 'rife_v4.26.onnx' | while read -r f; do
+            sub="$(basename "$(dirname "$f")")"
+            mkdir -p "stage-hq/${sub}"
+            cp -v "$f" "stage-hq/${sub}/"
           done
 
-          for model in rife-v4.22-lite rife-v4.26; do
-            mkdir -p "stage/models/${model}"
-            printf '%s\n' "${model}" > "stage/models/${model}/MODEL"
-            tar -czf "dist/ai-packs/models-${model}.tar.gz" -C "stage/models/${model}" .
-          done
+          test "$(find stage-lite -name '*.onnx' | wc -l)" -ge 1 || { echo "No lite ONNX extracted"; exit 1; }
+          test "$(find stage-hq -name '*.onnx' | wc -l)" -ge 1 || { echo "No hq ONNX extracted"; exit 1; }
+
+          tar -czf dist/ai-packs/models-rife-v4.22-lite.tar.gz -C stage-lite .
+          tar -czf dist/ai-packs/models-rife-v4.26.tar.gz -C stage-hq .
+          ls -lh dist/ai-packs/
+
       - uses: actions/upload-artifact@v4
         with:
-          name: ai-packs-linux
+          name: ai-packs-models
+          path: dist/ai-packs
+
+  assemble-linux-runtime:
+    name: Assemble Linux Runtime (vsmlrt.py)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download vsmlrt.py
+        env:
+          VSMLRT_VER: ${{ inputs.vsmlrt_version }}
+        run: |
+          mkdir -p dist/ai-packs/linux-x86_64 stage/runtime/plugins
+          curl -fSL "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/${VSMLRT_VER}/scripts/vsmlrt.py" \
+            -o stage/runtime/vsmlrt.py
+          tar -czf dist/ai-packs/linux-x86_64/vs-runtime-linux-x86_64.tar.gz -C stage/runtime .
+          ls -lh dist/ai-packs/linux-x86_64/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-packs-linux-runtime
+          path: dist/ai-packs
+
+  build-linux-vstrt:
+    name: Build Linux vstrt (TensorRT FP16)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout AmusementClub/vs-mlrt
+        uses: actions/checkout@v4
+        with:
+          repository: AmusementClub/vs-mlrt
+          ref: ${{ inputs.vsmlrt_version }}
+          fetch-depth: 0
+          path: vs-mlrt
+
+      - name: Install CUDA, TensorRT, Ninja, and patchelf
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build patchelf unzip wget
+          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update
+          export TRT_VER=10.13.2.6-1+cuda13.0
+          sudo apt-get install -y --no-install-recommends \
+            cuda-nvcc-13-0 cuda-cudart-dev-13-0 \
+            libnvinfer-dev=${TRT_VER} \
+            libnvinfer-headers-dev=${TRT_VER} \
+            libnvinfer10=${TRT_VER} \
+            libnvinfer-bin=${TRT_VER}
+          echo "PATH=/usr/local/cuda/bin:${PATH}" >> "$GITHUB_ENV"
+          echo "CUDA_PATH=/usr/local/cuda" >> "$GITHUB_ENV"
+
+      - name: Build libvstrt.so and bundle TensorRT runtime
+        run: |
+          cd vs-mlrt/vstrt
+          wget -q -O vs.zip https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R57.zip
+          unzip -q vs.zip && mv vapoursynth*/ vapoursynth
+
+          cmake -S . -B build -G Ninja \
+            -D CMAKE_BUILD_TYPE=Release \
+            -D VAPOURSYNTH_INCLUDE_DIRECTORY="$PWD/vapoursynth/include" \
+            -D CMAKE_CXX_FLAGS="-Wall -ffast-math -march=x86-64-v3"
+          cmake --build build
+          cmake --install build --prefix install
+
+          mkdir -p "$GITHUB_WORKSPACE/stage-vstrt" "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64"
+          cp -v install/lib/*.so "$GITHUB_WORKSPACE/stage-vstrt/"
+          cp -v /usr/src/tensorrt/bin/trtexec "$GITHUB_WORKSPACE/stage-vstrt/trtexec"
+          cp -a /usr/lib/x86_64-linux-gnu/libnvinfer.so* "$GITHUB_WORKSPACE/stage-vstrt/"
+          cp -a /usr/lib/x86_64-linux-gnu/libnvinfer_builder_resource.so* "$GITHUB_WORKSPACE/stage-vstrt/" || true
+          cp -a /usr/local/cuda/lib64/libcudart.so* "$GITHUB_WORKSPACE/stage-vstrt/"
+
+          patchelf --set-rpath '$ORIGIN' "$GITHUB_WORKSPACE/stage-vstrt/libvstrt.so"
+          patchelf --set-rpath '$ORIGIN' "$GITHUB_WORKSPACE/stage-vstrt/trtexec"
+          tar -czf "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/backend-vstrt-linux-x86_64.tar.gz" \
+            -C "$GITHUB_WORKSPACE/stage-vstrt" .
+          ls -lh "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-packs-linux-vstrt
+          path: dist/ai-packs
+
+  build-linux-vsncnn:
+    name: Build Linux vsncnn (Vulkan)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout AmusementClub/vs-mlrt
+        uses: actions/checkout@v4
+        with:
+          repository: AmusementClub/vs-mlrt
+          ref: ${{ inputs.vsmlrt_version }}
+          fetch-depth: 0
+          path: vs-mlrt
+
+      - name: Setup Ninja
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build unzip wget
+
+      - name: Cache protobuf and onnx for vsncnn
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            vs-mlrt/vsncnn/protobuf/install
+            vs-mlrt/vsncnn/onnx/install
+          key: linux-vsncnn-deps-v1
+
+      - name: Checkout and build protobuf + onnx
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: |
+          cd vs-mlrt/vsncnn
+          git clone --depth 1 --branch v3.21.12 https://github.com/protocolbuffers/protobuf.git protobuf
+          cmake -S protobuf/cmake -B protobuf/build_rel -G Ninja \
+            -D CMAKE_BUILD_TYPE=Release \
+            -D CMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -D protobuf_BUILD_SHARED_LIBS=OFF \
+            -D protobuf_BUILD_TESTS=OFF
+          cmake --build protobuf/build_rel
+          cmake --install protobuf/build_rel --prefix protobuf/install
+
+          git clone https://github.com/onnx/onnx.git onnx
+          git -C onnx checkout b86cc54efce19530fb953e4b21f57e6b3888534c
+          cmake -S onnx -B onnx/build -G Ninja \
+            -D CMAKE_BUILD_TYPE=Release \
+            -D CMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -D Protobuf_PROTOC_EXECUTABLE="$PWD/protobuf/install/bin/protoc" \
+            -D Protobuf_LITE_LIBRARY="$PWD/protobuf/install/lib" \
+            -D Protobuf_LIBRARIES="$PWD/protobuf/install/lib" \
+            -D ONNX_USE_LITE_PROTO=ON \
+            -D ONNX_USE_PROTOBUF_SHARED_LIBS=OFF \
+            -D ONNX_GEN_PB_TYPE_STUBS=OFF \
+            -D ONNX_ML=0
+          cmake --build onnx/build
+          cmake --install onnx/build --prefix onnx/install
+
+      - name: Build libvsncnn.so
+        run: |
+          cd vs-mlrt/vsncnn
+          wget -q -O vs.zip https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R57.zip
+          unzip -q vs.zip && mv vapoursynth*/ vapoursynth
+          curl -fSL -o ncnn.zip https://github.com/Tencent/ncnn/releases/download/20250503/ncnn-20250503-ubuntu-2404.zip
+          unzip -q ncnn.zip
+
+          cmake -S . -B build -G Ninja \
+            -D CMAKE_BUILD_TYPE=Release \
+            -D VAPOURSYNTH_INCLUDE_DIRECTORY="$PWD/vapoursynth/include" \
+            -D protobuf_DIR="$PWD/protobuf/install/lib/cmake/protobuf" \
+            -D ONNX_DIR="$PWD/onnx/install/lib/cmake/ONNX" \
+            -D ncnn_DIR="$PWD/ncnn-20250503-ubuntu-2404/lib/cmake/ncnn" \
+            -D CMAKE_CXX_STANDARD=20
+          cmake --build build
+          cmake --install build --prefix install
+
+          mkdir -p "$GITHUB_WORKSPACE/stage-vsncnn" "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64"
+          cp -v install/lib/*.so "$GITHUB_WORKSPACE/stage-vsncnn/"
+          tar -czf "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/backend-vsncnn-linux-x86_64.tar.gz" \
+            -C "$GITHUB_WORKSPACE/stage-vsncnn" .
+          ls -lh "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-packs-linux-vsncnn
+          path: dist/ai-packs
+
+  build-linux-vsov:
+    name: Build Linux vsov (OpenVINO)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout AmusementClub/vs-mlrt
+        uses: actions/checkout@v4
+        with:
+          repository: AmusementClub/vs-mlrt
+          ref: ${{ inputs.vsmlrt_version }}
+          fetch-depth: 0
+          path: vs-mlrt
+
+      - name: Setup Ninja and patchelf
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build patchelf unzip wget
+
+      - name: Cache protobuf and onnx for vsov
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            vs-mlrt/vsov/protobuf/install
+            vs-mlrt/vsov/onnx/install
+          key: linux-vsov-deps-v1
+
+      - name: Checkout and build protobuf + onnx
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: |
+          cd vs-mlrt/vsov
+          git clone https://github.com/protocolbuffers/protobuf.git protobuf
+          git -C protobuf checkout f0dc78d7e6e331b8c6bb2d5283e06aa26883ca7c
+          cmake -S protobuf/cmake -B protobuf/build_rel -G Ninja \
+            -D CMAKE_BUILD_TYPE=Release \
+            -D CMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -D protobuf_BUILD_SHARED_LIBS=OFF \
+            -D protobuf_BUILD_TESTS=OFF
+          cmake --build protobuf/build_rel
+          cmake --install protobuf/build_rel --prefix protobuf/install
+
+          git clone https://github.com/onnx/onnx.git onnx
+          git -C onnx checkout b8baa8446686496da4cc8fda09f2b6fe65c2a02c
+          cmake -S onnx -B onnx/build -G Ninja \
+            -D CMAKE_BUILD_TYPE=Release \
+            -D CMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -D Protobuf_PROTOC_EXECUTABLE="$PWD/protobuf/install/bin/protoc" \
+            -D Protobuf_LITE_LIBRARY="$PWD/protobuf/install/lib" \
+            -D Protobuf_LIBRARIES="$PWD/protobuf/install/lib" \
+            -D ONNX_USE_LITE_PROTO=ON \
+            -D ONNX_USE_PROTOBUF_SHARED_LIBS=OFF \
+            -D ONNX_GEN_PB_TYPE_STUBS=OFF \
+            -D ONNX_ML=0
+          cmake --build onnx/build
+          cmake --install onnx/build --prefix onnx/install
+
+      - name: Build libvsov.so and bundle OpenVINO runtime
+        run: |
+          cd vs-mlrt/vsov
+          wget -q -O vs.zip https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R57.zip
+          unzip -q vs.zip && mv vapoursynth*/ vapoursynth
+          curl -fSL -o ov.tgz https://storage.openvinotoolkit.org/repositories/openvino/packages/2024.6/linux/l_openvino_toolkit_ubuntu24_2024.6.0.17404.4c0f47d2335_x86_64.tgz
+          tar -xf ov.tgz && mv l_openvino_* openvino
+
+          cmake -S . -B build -G Ninja \
+            -D CMAKE_BUILD_TYPE=Release \
+            -D CMAKE_CXX_FLAGS="-Wall -ffast-math -march=x86-64-v3" \
+            -D VAPOURSYNTH_INCLUDE_DIRECTORY="$PWD/vapoursynth/include" \
+            -D OpenVINO_DIR="$PWD/openvino/runtime/cmake" \
+            -D protobuf_DIR="$PWD/protobuf/install/lib/cmake/protobuf" \
+            -D ONNX_DIR="$PWD/onnx/install/lib/cmake/ONNX"
+          cmake --build build
+          cmake --install build --prefix install
+
+          mkdir -p "$GITHUB_WORKSPACE/stage-vsov" "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64"
+          cp -v install/lib/*.so "$GITHUB_WORKSPACE/stage-vsov/"
+          cp -a openvino/runtime/lib/intel64/*.so* "$GITHUB_WORKSPACE/stage-vsov/"
+          cp -a openvino/runtime/lib/intel64/plugins.xml "$GITHUB_WORKSPACE/stage-vsov/" || true
+          cp -a openvino/runtime/3rdparty/tbb/lib/*.so* "$GITHUB_WORKSPACE/stage-vsov/" || true
+          patchelf --set-rpath '$ORIGIN' "$GITHUB_WORKSPACE/stage-vsov/libvsov.so"
+          tar -czf "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/backend-vsov-linux-x86_64.tar.gz" \
+            -C "$GITHUB_WORKSPACE/stage-vsov" .
+          ls -lh "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-packs-linux-vsov
           path: dist/ai-packs
 
   assemble-windows:
+    name: Assemble Windows x64 Prebuilt Backends
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Assemble Windows x64 vs-mlrt packs
+      - name: Download and repack prebuilt vs-mlrt Windows x64 plugins
         shell: pwsh
         env:
           VSMLRT_VER: ${{ inputs.vsmlrt_version }}
         run: |
-          New-Item -ItemType Directory -Force -Path dist/ai-packs/windows-x64, stage/runtime/plugins | Out-Null
-          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/$env:VSMLRT_VER/scripts/vsmlrt.py" `
+          $base = "https://github.com/AmusementClub/vs-mlrt/releases/download/$env:VSMLRT_VER"
+          New-Item -ItemType Directory -Force -Path dist/ai-packs/windows-x64, stage/runtime/plugins, dl | Out-Null
+
+          Invoke-WebRequest -UseBasicParsing `
+            -Uri "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/$env:VSMLRT_VER/scripts/vsmlrt.py" `
             -OutFile stage/runtime/vsmlrt.py
           tar -czf dist/ai-packs/windows-x64/vs-runtime-windows-x64.tar.gz -C stage/runtime .
-          foreach ($backend in @("vstrt", "vsncnn", "vsov", "vsort-dml")) {
-            New-Item -ItemType Directory -Force -Path "stage/backend-$backend" | Out-Null
-            Set-Content -Path "stage/backend-$backend/VERSION" -Value $env:VSMLRT_VER
-            tar -czf "dist/ai-packs/windows-x64/backend-$backend-windows-x64.tar.gz" -C "stage/backend-$backend" .
+
+          $packs = @(
+            @{ name = "vsncnn";    asset = "VSNCNN-Windows-x64.$env:VSMLRT_VER.7z" },
+            @{ name = "vsort-dml"; asset = "VSORT-Windows-x64.$env:VSMLRT_VER.7z" },
+            @{ name = "vsov";      asset = "VSOV-Windows-x64.$env:VSMLRT_VER.7z" },
+            @{ name = "vstrt";     asset = "VSTRT-Windows-x64.$env:VSMLRT_VER.7z" }
+          )
+          foreach ($p in $packs) {
+            $outDir = "stage/backend-$($p.name)"
+            New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+            $arch = "dl/$($p.asset)"
+            Invoke-WebRequest -UseBasicParsing -Uri "$base/$($p.asset)" -OutFile $arch
+            & 7z x $arch "-o$outDir" -y | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "7z extract failed for $($p.asset)" }
+            tar -czf "dist/ai-packs/windows-x64/backend-$($p.name)-windows-x64.tar.gz" -C $outDir .
           }
+          Get-ChildItem dist/ai-packs/windows-x64
+
       - uses: actions/upload-artifact@v4
         with:
           name: ai-packs-windows
           path: dist/ai-packs
 
   publish:
-    needs: [assemble-linux, assemble-windows]
-    runs-on: ubuntu-latest
+    name: Build Manifest & Publish Release
+    needs:
+      - extract-models
+      - assemble-linux-runtime
+      - build-linux-vstrt
+      - build-linux-vsncnn
+      - build-linux-vsov
+      - assemble-windows
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: dist/ai-packs
           pattern: ai-packs-*
           merge-multiple: true
+
       - name: Build and verify manifest.json
         env:
           PACK_VERSION: ${{ inputs.pack_version }}
@@ -104,12 +384,14 @@ jobs:
           mkdir -p release-assets
           find dist/ai-packs -type f \( -name '*.tar.gz' -o -name 'manifest.json' \) -exec cp {} release-assets/ \;
           ls -lh release-assets
+
       - name: Create versioned GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ai-packs-v${{ inputs.pack_version }}
           name: "AI Interpolation Packs v${{ inputs.pack_version }}"
           files: release-assets/*
+
       - name: Update ai-packs-latest release
         if: ${{ inputs.publish_latest }}
         uses: softprops/action-gh-release@v2
