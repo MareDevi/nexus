@@ -433,6 +433,7 @@ fn run_install_pipeline(
     Ok(())
 }
 
+/// Managed AI frame-interpolation pack downloader, verifier, and cache lifecycle manager.
 #[module]
 pub struct AiPackManager;
 
