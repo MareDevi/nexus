@@ -222,6 +222,7 @@ def patch_vsncnn(root: Path) -> None:
 def patch_vsov(root: Path) -> None:
     cpp_path = root / "vsov/vs_openvino.cpp"
     text = apply_common_api4_transforms(cpp_path.read_text(encoding="utf-8"))
+    text = text.replace('": (" + type + ")"', '": (" + std::to_string(type) + ")"')
     text = re.sub(r"static void VS_CC vsOvInit\([\s\S]*?\n\}\n", "", text, count=1)
     text = patch_create_filter_to_api4(text, "vsOvGetFrame", "vsOvFree")
     text = patch_plugin_init_to_api4(text, "vsov")
