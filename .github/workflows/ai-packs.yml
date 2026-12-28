@@ -36,7 +36,7 @@ jobs:
           mkdir -p dist/ai-packs raw-models stage-lite stage-hq
           curl -fSL "https://github.com/AmusementClub/vs-mlrt/releases/download/${VSMLRT_VER}/models.${VSMLRT_VER}.7z" \
             -o models.7z
-          7z x models.7z -oraw-models '*rife_v4.22_lite*' '*rife_v4.26.onnx' -y
+          7z x models.7z -oraw-models -r '*rife_v4.22_lite*' '*rife_v4.26.onnx' -y
 
           find raw-models -type f -name '*rife_v4.22_lite*' | while read -r f; do
             sub="$(basename "$(dirname "$f")")"
@@ -99,13 +99,12 @@ jobs:
           wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
           sudo dpkg -i cuda-keyring_1.1-1_all.deb
           sudo apt-get update
-          export TRT_VER=10.13.2.6-1+cuda13.0
           sudo apt-get install -y --no-install-recommends \
-            cuda-nvcc-13-0 cuda-cudart-dev-13-0 \
-            libnvinfer-dev=${TRT_VER} \
-            libnvinfer-headers-dev=${TRT_VER} \
-            libnvinfer10=${TRT_VER} \
-            libnvinfer-bin=${TRT_VER}
+            cuda-nvcc-13-2 cuda-cudart-dev-13-2 \
+            libnvinfer-dev \
+            libnvinfer-headers-dev \
+            libnvinfer10 \
+            libnvinfer-bin
           echo "PATH=/usr/local/cuda/bin:${PATH}" >> "$GITHUB_ENV"
           echo "CUDA_PATH=/usr/local/cuda" >> "$GITHUB_ENV"
 
@@ -125,8 +124,8 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/stage-vstrt" "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64"
           cp -v install/lib/*.so "$GITHUB_WORKSPACE/stage-vstrt/"
           cp -v /usr/src/tensorrt/bin/trtexec "$GITHUB_WORKSPACE/stage-vstrt/trtexec"
-          cp -a /usr/lib/x86_64-linux-gnu/libnvinfer.so* "$GITHUB_WORKSPACE/stage-vstrt/"
-          cp -a /usr/lib/x86_64-linux-gnu/libnvinfer_builder_resource.so* "$GITHUB_WORKSPACE/stage-vstrt/" || true
+          cp -a /usr/lib/x86_64-linux-gnu/libnvinfer*.so* "$GITHUB_WORKSPACE/stage-vstrt/"
+          cp -a /usr/lib/x86_64-linux-gnu/libnvonnxparsers*.so* "$GITHUB_WORKSPACE/stage-vstrt/" || true
           cp -a /usr/local/cuda/lib64/libcudart.so* "$GITHUB_WORKSPACE/stage-vstrt/"
 
           patchelf --set-rpath '$ORIGIN' "$GITHUB_WORKSPACE/stage-vstrt/libvstrt.so"
