@@ -25,7 +25,6 @@ import {
 } from "../player/shaders";
 import {
   refreshRifeCapabilities,
-  RIFE_BACKENDS,
   rifeCapabilities,
   rifePrefs,
   shouldWarnRifeHeavyShader,
@@ -638,7 +637,7 @@ export function ShaderSettingsSection() {
 
         <Separator />
 
-        {/* RIFE Frame Interpolation (vs-mlrt) */}
+        {/* RIFE Frame Interpolation (vs-rife-vulkan) */}
         <View class="gap-2.5">
           <View class="flex-row items-center justify-between gap-2 flex-wrap">
             <View class="flex-1 min-w-0 gap-0.5">
@@ -656,14 +655,11 @@ export function ShaderSettingsSection() {
           {(() => {
             const caps = rifeCapabilities() ?? {
               mpvVapourSynthSupported: false,
-              vsmlrtAvailable: false,
-              availableBackends: [],
+              rifePluginAvailable: false,
               rifeDataDir: "",
-              modelsDir: "",
-              detectedModels: [],
             };
             const prefs = rifePrefs();
-            const canEnable = caps.mpvVapourSynthSupported;
+            const canEnable = caps.mpvVapourSynthSupported && caps.rifePluginAvailable;
             const activeShaders = resolveActiveShaderPreset(playbackShaders()).shaders;
             const heavyWarn = shouldWarnRifeHeavyShader(prefs.enabled, activeShaders);
             return (
@@ -674,11 +670,10 @@ export function ShaderSettingsSection() {
                       label={caps.mpvVapourSynthSupported ? t("rife.mpvSupported") : t("rife.mpvUnsupported")}
                       variant={caps.mpvVapourSynthSupported ? "secondary" : "destructive"}
                     />
-                    <Text class="text-xs text-muted-foreground">
-                      {caps.availableBackends.length > 0
-                        ? t("rife.backendsDetected", { list: caps.availableBackends.join(", ") })
-                        : t("rife.backendsNone")}
-                    </Text>
+                    <Badge
+                      label={caps.rifePluginAvailable ? t("rife.pluginReady") : t("rife.pluginMissing")}
+                      variant={caps.rifePluginAvailable ? "secondary" : "outline"}
+                    />
                   </View>
                   <Button
                     label={prefs.enabled ? t("rife.enabled") : t("rife.disabled")}
@@ -700,24 +695,16 @@ export function ShaderSettingsSection() {
                       onPress={() => updateRifePrefs({ mode: m })}
                     />
                   ))}
-                  <Text class="text-xs text-muted-foreground">{t("rife.backend")}</Text>
-                  {RIFE_BACKENDS.map((b) => (
-                    <Button
-                      label={b}
-                      size="xs"
-                      variant={prefs.backend === b ? "secondary" : "outline"}
-                      disabled={!canEnable}
-                      onPress={() => updateRifePrefs({ backend: b })}
-                    />
-                  ))}
+                  <Button
+                    label={t("rife.bypass4k")}
+                    size="xs"
+                    variant={prefs.bypassAbove1080p ? "secondary" : "outline"}
+                    disabled={!canEnable}
+                    onPress={() => updateRifePrefs({ bypassAbove1080p: !prefs.bypassAbove1080p })}
+                  />
                 </View>
 
                 <Text class="text-xs text-muted-foreground">{t("rife.copyBackNotice")}</Text>
-                {caps.mpvVapourSynthSupported && prefs.backend !== "vs-rife-vulkan" && !caps.vsmlrtAvailable ? (
-                  <Text class="text-xs text-destructive">
-                    {t("rife.vsmlrtMissing", { dir: caps.rifeDataDir || "~/.local/share/nexus/rife" })}
-                  </Text>
-                ) : null}
                 {heavyWarn ? (
                   <Text class="text-xs text-destructive">{t("rife.heavyShaderHint")}</Text>
                 ) : null}

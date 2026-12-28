@@ -1,27 +1,10 @@
 import { signal } from "nsh";
 import { MpvInfo } from "nexus-mpv";
 
-export type RifeBackend =
-  | "vs-rife-vulkan"
-  | "vsncnn-vk"
-  | "vstrt"
-  | "vsort-cuda"
-  | "vsov"
-  | "vsort-cpu";
 export type RifeMode = "2x" | "60fps";
-
-export const RIFE_BACKENDS: RifeBackend[] = [
-  "vs-rife-vulkan",
-  "vsncnn-vk",
-  "vstrt",
-  "vsort-cuda",
-  "vsov",
-  "vsort-cpu",
-];
 
 export interface RifePreferences {
   enabled: boolean;
-  backend: RifeBackend;
   mode: RifeMode;
   sceneThreshold: number;
   bypassAbove1080p: boolean;
@@ -29,16 +12,12 @@ export interface RifePreferences {
 
 export interface RifeCapabilities {
   mpvVapourSynthSupported: boolean;
-  vsmlrtAvailable: boolean;
-  availableBackends: RifeBackend[];
+  rifePluginAvailable: boolean;
   rifeDataDir: string;
-  modelsDir: string;
-  detectedModels: string[];
 }
 
 export const DEFAULT_RIFE_PREFS: RifePreferences = {
   enabled: false,
-  backend: "vs-rife-vulkan",
   mode: "2x",
   sceneThreshold: 0.15,
   bypassAbove1080p: true,
@@ -54,30 +33,16 @@ export function updateRifePrefs(patch: Partial<RifePreferences>): void {
 export function parseRifeCapabilities(rawJson: string): RifeCapabilities {
   try {
     const obj = JSON.parse(rawJson) as Record<string, unknown>;
-    const backends = Array.isArray(obj.availableBackends)
-      ? obj.availableBackends.filter((b): b is RifeBackend =>
-          typeof b === "string" && (RIFE_BACKENDS as string[]).includes(b),
-        )
-      : [];
-    const detectedModels = Array.isArray(obj.detectedModels)
-      ? obj.detectedModels.filter((m): m is string => typeof m === "string")
-      : [];
     return {
       mpvVapourSynthSupported: Boolean(obj.mpvVapourSynthSupported),
-      vsmlrtAvailable: Boolean(obj.vsmlrtAvailable),
-      availableBackends: backends,
+      rifePluginAvailable: Boolean(obj.rifePluginAvailable),
       rifeDataDir: typeof obj.rifeDataDir === "string" ? obj.rifeDataDir : "",
-      modelsDir: typeof obj.modelsDir === "string" ? obj.modelsDir : "",
-      detectedModels,
     };
   } catch {
     return {
       mpvVapourSynthSupported: false,
-      vsmlrtAvailable: false,
-      availableBackends: [],
+      rifePluginAvailable: false,
       rifeDataDir: "",
-      modelsDir: "",
-      detectedModels: [],
     };
   }
 }
@@ -90,11 +55,8 @@ export function refreshRifeCapabilities(): RifeCapabilities {
   } catch {
     const fallback: RifeCapabilities = {
       mpvVapourSynthSupported: false,
-      vsmlrtAvailable: false,
-      availableBackends: [],
+      rifePluginAvailable: false,
       rifeDataDir: "",
-      modelsDir: "",
-      detectedModels: [],
     };
     rifeCapabilities.set(fallback);
     return fallback;

@@ -753,19 +753,17 @@
     "searchAction": "Search"
   },
   "rife": {
-    "title": "RIFE Frame Interpolation (vs-mlrt)",
-    "desc": "Real-time frame interpolation via VapourSynth and vs-mlrt.",
+    "title": "RIFE Frame Interpolation (Vulkan)",
+    "desc": "Real-time frame interpolation via VapourSynth and rife-ncnn-vulkan.",
     "probe": "Re-probe Host",
     "mpvSupported": "libmpv VapourSynth supported",
     "mpvUnsupported": "Linked libmpv was built without VapourSynth support",
-    "backendsDetected": "Detected backends: %{list}",
-    "backendsNone": "No compatible API 4 vs-mlrt plugins detected (install vsort-cuda / vsncnn-vk / vstrt)",
-    "vsmlrtMissing": "vsmlrt.py not found: place it in %{dir}",
+    "pluginReady": "vs-rife-vulkan ready",
+    "pluginMissing": "vs-rife-vulkan plugin not detected",
     "enable": "Enable RIFE",
     "enabled": "Enabled",
     "disabled": "Off",
     "mode": "Target Mode",
-    "backend": "Inference Backend",
     "bypass4k": "Auto-bypass above 1080p",
     "copyBackNotice": "Performance note: Enabling RIFE switches hwdec to auto-copy (exiting decode zero-copy) and restores your previous hwdec when disabled.",
     "heavyShaderHint": "Notice: Combining RIFE with heavy neural shaders significantly increases GPU load."

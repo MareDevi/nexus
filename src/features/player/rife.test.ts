@@ -1,25 +1,21 @@
 import { expect, test } from "nsh/test";
 import { parseRifeCapabilities, shouldWarnRifeHeavyShader } from "./rife";
 
-test("parseRifeCapabilities validates host VapourSynth support and vs-mlrt backends", () => {
+test("parseRifeCapabilities validates host VapourSynth and vs-rife-vulkan plugin state", () => {
   const caps = parseRifeCapabilities(
     JSON.stringify({
       mpvVapourSynthSupported: true,
-      vsmlrtAvailable: true,
-      availableBackends: ["vs-rife-vulkan", "vsncnn-vk", "vstrt", "unknown-backend"],
+      rifePluginAvailable: true,
       rifeDataDir: "/home/user/.local/share/nexus/rife",
-      modelsDir: "/home/user/.local/share/nexus/rife/models",
-      detectedModels: ["rife_v4.25_lite.onnx"],
     }),
   );
   expect(caps.mpvVapourSynthSupported).toBe(true);
-  expect(caps.vsmlrtAvailable).toBe(true);
-  expect(caps.availableBackends).toEqual(["vs-rife-vulkan", "vsncnn-vk", "vstrt"]);
-  expect(caps.detectedModels).toEqual(["rife_v4.25_lite.onnx"]);
+  expect(caps.rifePluginAvailable).toBe(true);
+  expect(caps.rifeDataDir).toBe("/home/user/.local/share/nexus/rife");
 
   const invalid = parseRifeCapabilities("{broken");
   expect(invalid.mpvVapourSynthSupported).toBe(false);
-  expect(invalid.availableBackends).toEqual([]);
+  expect(invalid.rifePluginAvailable).toBe(false);
 });
 
 test("shouldWarnRifeHeavyShader flags heavy neural shaders only when RIFE is enabled", () => {
