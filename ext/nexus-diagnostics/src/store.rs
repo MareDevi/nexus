@@ -63,14 +63,35 @@ fn directory() -> Option<PathBuf> {
     Some(root.join("nexus").join("logs"))
 }
 
-fn remove_db_files(file: &Path) {
-    let _ = fs::remove_file(file);
-    let mut wal = file.as_os_str().to_os_string();
-    wal.push("-wal");
-    let _ = fs::remove_file(PathBuf::from(wal));
-    let mut shm = file.as_os_str().to_os_string();
-    shm.push("-shm");
-    let _ = fs::remove_file(PathBuf::from(shm));
+fn remove_db_files(file: &Path) -> std::io::Result<()> {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let target = if suffix.is_empty() {
+            file.to_path_buf()
+        } else {
+            let mut s = file.as_os_str().to_os_string();
+            s.push(suffix);
+            PathBuf::from(s)
+        };
+        if let Err(err) = fs::remove_file(&target) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                return Err(err);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn has_required_columns(db: &Connection) -> bool {
+    let Ok(mut stmt) = db.prepare("PRAGMA table_info(events)") else {
+        return false;
+    };
+    let Ok(cols) = stmt.query_map([], |r| r.get::<_, String>(1)) else {
+        return false;
+    };
+    let names: Vec<String> = cols.filter_map(|c| c.ok()).collect();
+    ["message", "error", "location", "stack", "context"]
+        .iter()
+        .all(|req| names.iter().any(|n| n == req))
 }
 
 fn open_at_path(file: &Path) -> Result<Connection> {
@@ -87,27 +108,40 @@ fn open_at_path(file: &Path) -> Result<Connection> {
         Ok(db)
     };
 
-    let db = open()?;
-    let version: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    let has_events: bool = db
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='events')",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(false);
+    let needs_rebuild = match open() {
+        Ok(db) => {
+            let version = db.query_row("PRAGMA user_version", [], |r| r.get::<_, i32>(0));
+            let has_events = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='events')",
+                [],
+                |r| r.get::<_, bool>(0),
+            );
+            match (version, has_events) {
+                (Ok(v), Ok(false)) if v == 0 => {
+                    init(&db)?;
+                    return Ok(db);
+                }
+                (Ok(v), Ok(true)) if v == SCHEMA_VERSION && has_required_columns(&db) => {
+                    init(&db)?;
+                    return Ok(db);
+                }
+                _ => {
+                    drop(db);
+                    true
+                }
+            }
+        }
+        Err(_) => true,
+    };
 
-    if has_events && version != SCHEMA_VERSION {
-        // Directly rebuild incompatible legacy database instead of migrating old schema.
-        drop(db);
-        remove_db_files(file);
+    if needs_rebuild {
+        remove_db_files(file).map_err(|_| rusqlite::Error::InvalidPath(file.to_path_buf()))?;
         let fresh = open()?;
         init(&fresh)?;
         return Ok(fresh);
     }
 
-    init(&db)?;
-    Ok(db)
+    unreachable!()
 }
 
 fn open_database() -> Result<Connection> {
@@ -374,6 +408,10 @@ fn level_counts(db: &Connection, sid: &str) -> Result<Value> {
 }
 
 fn read(db: &Connection, f: &Filter) -> Result<Value> {
+    if f.counts_only {
+        let counts = level_counts(db, &f.sid)?;
+        return Ok(json!({"counts": counts}));
+    }
     if f.sessions {
         let mut s = db.prepare_cached(
             "SELECT sid,kind,started,last,rowid FROM sessions
@@ -510,7 +548,23 @@ mod tests {
         assert_eq!(result["rows"][0]["context"]["shader"], "Anime4K.glsl");
 
         drop(fresh);
-        remove_db_files(&path);
+        let _ = remove_db_files(&path);
+        Ok(())
+    }
+
+    #[test]
+    fn rebuilds_corrupt_database_file_automatically() -> Result<()> {
+        let path = std::env::temp_dir().join(format!(
+            "nexus-corrupt-{}-{}.sqlite3",
+            std::process::id(),
+            now()
+        ));
+        fs::write(&path, b"not a valid sqlite database file at all").unwrap();
+        let fresh = open_at_path(&path)?;
+        let counts = read(&fresh, &Filter { counts_only: true, ..Filter::default() })?;
+        assert_eq!(counts["counts"]["total"], 0);
+        drop(fresh);
+        let _ = remove_db_files(&path);
         Ok(())
     }
 

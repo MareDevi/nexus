@@ -324,6 +324,7 @@ struct Filter {
     since: i64,
     sessions: bool,
     export: bool,
+    counts_only: bool,
     runtime: bool,
     clear: bool,
     quit: bool,
