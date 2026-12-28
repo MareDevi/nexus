@@ -509,7 +509,7 @@ export function hydrateTrackerSettings(prefs?: Partial<TrackerGlobalSettings> | 
 export function hydrateTrackerPreferences(prefs?: Partial<TrackerPreferences> | null): boolean {
   hydrateTrackerSettings(prefs);
   resetDetailTrackers();
-  bindingOwners = { ...(prefs?.bindingOwners ?? {}) };
+  bindingOwners = { ...prefs?.bindingOwners };
   trackerBindings.set(prefs?.bindings ? { ...prefs.bindings } : {});
   trackerRetryQueue.set(Array.isArray(prefs?.retryQueue) ? [...prefs.retryQueue] : []);
   return false;

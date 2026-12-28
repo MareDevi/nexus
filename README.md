@@ -81,7 +81,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 ## Development & Build
 
-Nexus uses [mise](https://mise.jdx.dev) to manage its development toolchain (`nsh`, `rust`, `node`, `pnpm`) and tasks.
+Nexus uses [mise](https://mise.jdx.dev) to manage its development toolchain (`nsh`, `rust`, `oxlint`) and tasks.
 
 ### 1. Install system build dependencies
 

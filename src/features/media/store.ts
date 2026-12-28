@@ -619,7 +619,7 @@ export async function toggleDetailFavorite(): Promise<FavoriteToggleResult> {
 
   detailItem.set({
     ...current,
-    UserData: { ...(current.UserData ?? {}), IsFavorite: nextFav },
+    UserData: { ...current.UserData, IsFavorite: nextFav },
   });
 
   const setFavorite = catalog.setFavorite;
@@ -635,7 +635,7 @@ export async function toggleDetailFavorite(): Promise<FavoriteToggleResult> {
           ...existing.data,
           item: {
             ...existing.data.item,
-            UserData: { ...(existing.data.item.UserData ?? {}), IsFavorite: target },
+            UserData: { ...existing.data.item.UserData, IsFavorite: target },
           },
         });
       }
@@ -651,7 +651,7 @@ export async function toggleDetailFavorite(): Promise<FavoriteToggleResult> {
       if (liveDetail?.Id === itemId) {
         detailItem.set({
           ...liveDetail,
-          UserData: { ...(liveDetail.UserData ?? {}), IsFavorite: confirmed },
+          UserData: { ...liveDetail.UserData, IsFavorite: confirmed },
         });
         toast(err instanceof Error ? err.message : t("library.favoriteFailed"));
       }
@@ -671,7 +671,7 @@ export async function toggleDetailPlayed(): Promise<void> {
   const nextPlayed = !prevPlayed;
   const updated = {
     ...current,
-    UserData: { ...(current.UserData ?? {}), Played: nextPlayed },
+    UserData: { ...current.UserData, Played: nextPlayed },
   };
   detailItem.set(updated);
 
@@ -692,7 +692,7 @@ export async function toggleDetailPlayed(): Promise<void> {
     if (detailItem() !== updated || activeServer() !== srv) return;
     detailItem.set({
       ...current,
-      UserData: { ...(current.UserData ?? {}), Played: prevPlayed },
+      UserData: { ...current.UserData, Played: prevPlayed },
     });
     toast(err instanceof Error ? err.message : t("library.playedFailed"));
   }
@@ -759,7 +759,7 @@ export async function toggleCardPlayed(itemId: string, played: boolean): Promise
   const patchList = (list: EmbyMediaItem[]) =>
     list.map((item) =>
       item.Id === itemId
-        ? { ...item, UserData: { ...(item.UserData ?? {}), Played: played } }
+        ? { ...item, UserData: { ...item.UserData, Played: played } }
         : item,
     );
 
@@ -817,7 +817,7 @@ export async function toggleCardFavorite(itemId: string, favorite: boolean): Pro
   const patchList = (list: EmbyMediaItem[]) =>
     list.map((item) =>
       item.Id === itemId
-        ? { ...item, UserData: { ...(item.UserData ?? {}), IsFavorite: favorite } }
+        ? { ...item, UserData: { ...item.UserData, IsFavorite: favorite } }
         : item,
     );
 
@@ -879,7 +879,7 @@ export async function toggleResumeItemFavorite(itemId: string, favorite: boolean
   resumeItems.set(
     previous.map((item) =>
       item.Id === itemId
-        ? { ...item, UserData: { ...(item.UserData ?? {}), IsFavorite: favorite } }
+        ? { ...item, UserData: { ...item.UserData, IsFavorite: favorite } }
         : item,
     ),
   );

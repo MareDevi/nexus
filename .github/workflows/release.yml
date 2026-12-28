@@ -134,7 +134,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-fedora41-release-
 
-      - name: Install Rust (rustup) and mise tools (node, pnpm, nsh)
+      - name: Install Rust (rustup) and mise tools (nsh, oxlint)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -152,7 +152,7 @@ jobs:
           export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
 
           mise trust
-          mise install node pnpm nsh
+          mise install nsh oxlint
 
       - name: Package .tar.gz
         run: |
@@ -254,7 +254,7 @@ jobs:
             ${{ runner.os }}-fedora41-flatpak-
             ${{ runner.os }}-fedora41-release-
 
-      - name: Install Rust (rustup) and mise tools (node, pnpm, nsh)
+      - name: Install Rust (rustup) and mise tools (nsh, oxlint)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -272,7 +272,7 @@ jobs:
           export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
 
           mise trust
-          mise install node pnpm nsh
+          mise install nsh oxlint
 
       - name: Package Flatpak bundle or manifest
         run: |

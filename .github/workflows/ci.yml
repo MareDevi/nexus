@@ -69,7 +69,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-fedora41-ci-
 
-      - name: Install Rust (rustup) and mise tools (node, pnpm, nsh)
+      - name: Install Rust (rustup) and mise tools (nsh, oxlint)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -87,7 +87,7 @@ jobs:
           export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$PATH"
 
           mise trust
-          mise install node pnpm nsh
+          mise install nsh oxlint
 
           rustc --version
           cargo --version

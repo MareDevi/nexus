@@ -81,7 +81,7 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 
 ## 本地开发与构建
 
-项目使用 [mise](https://mise.jdx.dev) 统一管理开发工具链（`nsh`、`rust`、`node`、`pnpm`）与常用任务。
+项目使用 [mise](https://mise.jdx.dev) 统一管理开发工具链（`nsh`、`rust`、`oxlint`）与常用任务。
 
 ### 1. 安装系统编译依赖
 

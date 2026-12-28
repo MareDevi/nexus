@@ -317,7 +317,7 @@ export function buildNshTheme(preset: ThemePreset, radiusPx: number): Theme {
   return {
     cssVars: {
       theme: {
-        ...(preset.cssVars.theme ?? {}),
+        ...preset.cssVars.theme,
         radius: `${scale.base}px`,
         "radius-xs": `${scale.xs}px`,
         "radius-sm": `${scale.sm}px`,

@@ -6,7 +6,6 @@ import { signal } from "nsh";
 import { LanDiscovery } from "nexus-native";
 import {
   activeServer,
-  activeServerId,
   activeServerRef,
   deviceIdSignal,
   deviceNameSignal,
