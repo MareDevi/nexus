@@ -385,9 +385,15 @@ pub(crate) fn apply_load_request_raw(
     // START_FILE can arrive before the command returns. Associate the playlist
     // entry while the consumer waits, so a late END_FILE keeps the old id.
     let mut sessions_guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
-    record(Event::new("mpv.load", req.diagnostic_id));
+    record(Event::new("mpv.load", req.diagnostic_id).with_message("mpv 开始加载媒体"));
     if let Err(err) = unsafe { mpv::run_command(handle, &["loadfile", &req.url, "replace"]) } {
-        record(Event::new("mpv.error", req.diagnostic_id));
+        record(
+            Event::new("mpv.error", req.diagnostic_id)
+                .with_message("mpv loadfile 执行失败")
+                .with_error(&err)
+                .with_location(concat!(file!(), ":", line!()))
+                .with_context(json!({ "url": &req.url })),
+        );
         drop(sessions_guard);
         ctx.emit("error", json!({ "code": "loadFailed", "detail": err }));
     } else if let Some(id) = unsafe { mpv::get_property_str(handle, "playlist/0/id") }
@@ -448,9 +454,6 @@ pub(crate) fn run_mpv_event_loop(
                 if !msg.level.is_null() {
                     let level = unsafe { CStr::from_ptr(msg.level) }.to_string_lossy();
                     let is_err = matches!(level.as_ref(), "error" | "fatal");
-                    if is_err {
-                        record(Event::new("mpv.backend_error", diagnostic_id));
-                    }
                     if !msg.text.is_null() {
                         let prefix = if msg.prefix.is_null() {
                             std::borrow::Cow::Borrowed("mpv")
@@ -464,8 +467,25 @@ pub(crate) fn run_mpv_event_loop(
                                 || prefix.contains("libmpv"));
                         if is_err || is_render_warn {
                             let text = unsafe { CStr::from_ptr(msg.text) }.to_string_lossy();
-                            nexus_diagnostics::dev_mpv_log(&level, &prefix, &text);
+                            let trimmed = text.trim();
+                            if !trimmed.is_empty() {
+                                let lvl = if is_err { "error" } else { "warn" };
+                                record(
+                                    Event::log("mpv", lvl, format!("[{prefix}] {trimmed}"))
+                                        .with_code("mpv.backend_error")
+                                        .with_sid(diagnostic_id)
+                                        .with_error(trimmed)
+                                        .with_location(format!("mpv/{prefix}")),
+                                );
+                            }
                         }
+                    } else if is_err {
+                        record(
+                            Event::new("mpv.backend_error", diagnostic_id)
+                                .with_level("error")
+                                .with_message("mpv 后端报告错误（无正文）")
+                                .with_location(concat!(file!(), ":", line!())),
+                        );
                     }
                 }
             }
@@ -526,23 +546,25 @@ pub(crate) fn run_mpv_event_loop(
                         .ok()
                         .and_then(|mut map| map.remove(&end.playlist_entry_id))
                         .unwrap_or(0);
-                    record(Event::new(
-                        if end.error < 0 {
-                            "mpv.error"
-                        } else {
-                            "mpv.end"
-                        },
-                        ended,
-                    ));
+                    if end.error < 0 {
+                        let detail = mpv::error_message(end.error);
+                        record(
+                            Event::new("mpv.error", ended)
+                                .with_message(format!("mpv 播放中断: {detail}"))
+                                .with_error(&detail)
+                                .with_location(concat!(file!(), ":", line!()))
+                                .with_context(json!({ "mpvErrorCode": end.error })),
+                        );
+                        ctx.emit(
+                            "error",
+                            json!({ "code": "playbackInterrupted", "detail": detail }),
+                        );
+                    } else {
+                        record(Event::new("mpv.end", ended));
+                    }
                     if current == Some(end.playlist_entry_id) {
                         loaded = false;
                         diagnostic_id = 0;
-                    }
-                    if end.error < 0 {
-                        ctx.emit(
-                            "error",
-                            json!({ "code": "playbackInterrupted", "detail": mpv::error_message(end.error) }),
-                        );
                     }
                 }
             }

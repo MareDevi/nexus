@@ -243,10 +243,16 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     area.make_current();
     if let Some(err) = area.error() {
         let sid = inner.borrow().pending_load.as_ref().map_or(0, |req| req.diagnostic_id);
-        record(Event::new("mpv.error", sid));
+        let detail = format!("{err}");
+        record(
+            Event::new("mpv.error", sid)
+                .with_message("GTK GLArea 上下文创建失败")
+                .with_error(&detail)
+                .with_location(concat!(file!(), ":", line!())),
+        );
         inner.borrow().ctx.emit(
             "error",
-            json!({ "code": "glContextFailed", "detail": format!("{err}") }),
+            json!({ "code": "glContextFailed", "detail": detail }),
         );
         return;
     }
@@ -270,7 +276,11 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     // SAFETY: Creating and initializing libmpv handle on the GTK main thread.
     let handle = unsafe { mpv::mpv_create() };
     if handle.is_null() {
-        record(Event::new("mpv.error", pending_load.as_ref().map_or(0, |req| req.diagnostic_id)));
+        record(
+            Event::new("mpv.error", pending_load.as_ref().map_or(0, |req| req.diagnostic_id))
+                .with_message("mpv_create() 返回空指针")
+                .with_location(concat!(file!(), ":", line!())),
+        );
         ctx.emit("error", json!({ "code": "createPlayerFailed" }));
         return;
     }
@@ -281,7 +291,12 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         Ok(external) => inner.borrow_mut().external_config_active = external,
         Err(msg) => {
             unsafe { mpv::mpv_terminate_destroy(handle) };
-            record(Event::new("mpv.error", pending_load.as_ref().map_or(0, |req| req.diagnostic_id)));
+            record(
+                Event::new("mpv.error", pending_load.as_ref().map_or(0, |req| req.diagnostic_id))
+                    .with_message("libmpv 初始化失败")
+                    .with_error(&msg)
+                    .with_location(concat!(file!(), ":", line!())),
+            );
             ctx.emit("error", json!({ "code": "initFailed", "detail": msg }));
             return;
         }
@@ -315,7 +330,13 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     if rc < 0 || render_ctx.is_null() {
         let msg = mpv::error_message(rc);
         unsafe { mpv::mpv_terminate_destroy(handle) };
-        record(Event::new("mpv.error", pending_load.as_ref().map_or(0, |req| req.diagnostic_id)));
+        record(
+            Event::new("mpv.error", pending_load.as_ref().map_or(0, |req| req.diagnostic_id))
+                .with_message("mpv OpenGL 渲染上下文创建失败")
+                .with_error(&msg)
+                .with_location(concat!(file!(), ":", line!()))
+                .with_context(json!({ "rc": rc })),
+        );
         ctx.emit(
             "error",
             json!({ "code": "renderContextFailed", "detail": msg }),
