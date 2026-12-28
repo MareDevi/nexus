@@ -327,6 +327,9 @@ pub(crate) fn playback_command(h: *mut mpv_handle, name: &str, args: &JsonValue)
         "clearPreload" => {
             clear_trailing_playlist(h);
         }
+        "setRife" => {
+            let _ = unsafe { mpv::apply_rife_command(h, args) };
+        }
         "stop" => {
             let _ = unsafe { mpv::run_command(h, &["stop"]) };
         }

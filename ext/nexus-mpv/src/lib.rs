@@ -34,6 +34,11 @@ impl MpvInfo {
     pub fn is_supported() -> bool {
         cfg!(any(target_os = "linux", windows))
     }
+
+    /// Probes host libmpv VapourSynth support and available vs-mlrt backends/models (JSON).
+    pub fn probe_rife_capabilities() -> String {
+        mpv::probe_rife_capabilities_json()
+    }
 }
 
 #[native_components(linux)]
