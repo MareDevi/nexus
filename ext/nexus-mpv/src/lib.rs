@@ -6,6 +6,7 @@
 //! - `platform::linux`: Wayland DMA-BUF/HDR subsurface (`gpu-next` + `wl-proxy`) and GTK4 GL fallback
 //! - `platform::windows`: D3D11 + DirectComposition surface with HDR10 and Dolby Vision mapping
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) mod danmaku;
 mod mpv;
 #[cfg(any(target_os = "linux", windows))]

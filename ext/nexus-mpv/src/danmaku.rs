@@ -454,10 +454,36 @@ mod tests {
         let mut clk = MonotonicClock::default();
         let t0 = Instant::now();
         clk.sync(10.0, false, 1.5, t0);
+        assert!(!clk.is_paused());
         assert!((clk.now_sec(t0 + Duration::from_secs(2)) - 13.0).abs() < 1e-6);
 
         clk.sync(13.0, true, 1.5, t0 + Duration::from_secs(2));
+        assert!(clk.is_paused());
         assert!((clk.now_sec(t0 + Duration::from_secs(10)) - 13.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn engine_applies_display_settings_and_clears_visible_comments() {
+        let mut engine = DanmakuEngine::default();
+        engine.config.apply_json(&json!({"opacity": 0.5, "fontScale": 1.5}));
+        engine.load_json(&json!([
+            {"time": 1.0, "text": "Test", "color": 0xff0000, "fontSize": 20}
+        ]));
+        assert!(engine.has_items());
+        let now = Instant::now();
+        engine.clock.sync(1.2, false, 1.0, now);
+        let frame = engine.step(1280.0, 720.0, now);
+        assert_eq!(frame.len(), 1);
+        let comment = &frame[0];
+        assert_eq!(comment.id, 1);
+        assert_eq!(comment.color_rgb, 0xff0000);
+        assert_eq!(comment.font_size, 30.0);
+        assert_eq!(comment.opacity, 0.5);
+        assert!((0.0..1280.0).contains(&comment.x));
+
+        engine.clear();
+        assert!(!engine.has_items());
+        assert!(engine.step(1280.0, 720.0, now).is_empty());
     }
 
     #[test]

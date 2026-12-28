@@ -26,9 +26,9 @@ pub(super) fn resolve_config_dir() -> PathBuf {
     }
     #[cfg(target_os = "windows")]
     {
-        return env_non_empty("APPDATA")
+        env_non_empty("APPDATA")
             .unwrap_or_else(|| user_home_dir().join("AppData").join("Roaming"))
-            .join("nexus");
+            .join("nexus")
     }
     #[cfg(target_os = "macos")]
     {
@@ -49,10 +49,10 @@ pub(super) fn resolve_data_dir() -> PathBuf {
     }
     #[cfg(target_os = "windows")]
     {
-        return env_non_empty("LOCALAPPDATA")
+        env_non_empty("LOCALAPPDATA")
             .or_else(|| env_non_empty("APPDATA"))
             .unwrap_or_else(|| user_home_dir().join("AppData").join("Local"))
-            .join("nexus");
+            .join("nexus")
     }
     #[cfg(target_os = "macos")]
     {
@@ -73,10 +73,10 @@ pub(super) fn resolve_cache_dir() -> PathBuf {
     }
     #[cfg(target_os = "windows")]
     {
-        return env_non_empty("LOCALAPPDATA")
+        env_non_empty("LOCALAPPDATA")
             .unwrap_or_else(|| user_home_dir().join("AppData").join("Local"))
             .join("nexus")
-            .join("cache");
+            .join("cache")
     }
     #[cfg(target_os = "macos")]
     {
@@ -89,15 +89,13 @@ pub(super) fn resolve_cache_dir() -> PathBuf {
 }
 
 pub(super) fn ensure_private_dir(dir: &Path) -> bool {
-    if fs::create_dir_all(dir).is_err() {
-        return false;
-    }
+    let created = fs::create_dir_all(dir).is_ok();
     #[cfg(unix)]
-    {
+    if created {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
     }
-    true
+    created
 }
 
 pub(super) fn replace_file(tmp: &Path, target: &Path) -> bool {

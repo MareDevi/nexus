@@ -80,10 +80,11 @@ impl SecretStore {
         if key.trim().is_empty() {
             return false;
         }
-        if !isolated_secrets() {
-            if !clear_via_os_keyring(&key) && (cfg!(windows) || lookup_via_os_keyring(&key).is_some()) {
-                return false;
-            }
+        if !isolated_secrets()
+            && !clear_via_os_keyring(&key)
+            && (cfg!(windows) || lookup_via_os_keyring(&key).is_some())
+        {
+            return false;
         }
         delete_from_fallback_file(&resolve_data_dir(), &key)
     }

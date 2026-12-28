@@ -72,10 +72,10 @@ fn remove_db_files(file: &Path) -> std::io::Result<()> {
             s.push(suffix);
             PathBuf::from(s)
         };
-        if let Err(err) = fs::remove_file(&target) {
-            if err.kind() != std::io::ErrorKind::NotFound {
-                return Err(err);
-            }
+        if let Err(err) = fs::remove_file(&target)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(err);
         }
     }
     Ok(())
@@ -117,7 +117,7 @@ fn open_at_path(file: &Path) -> Result<Connection> {
                 |r| r.get::<_, bool>(0),
             );
             match (version, has_events) {
-                (Ok(v), Ok(false)) if v == 0 => {
+                (Ok(0), Ok(false)) => {
                     init(&db)?;
                     return Ok(db);
                 }

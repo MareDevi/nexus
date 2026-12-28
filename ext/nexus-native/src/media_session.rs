@@ -78,6 +78,7 @@ impl Default for MediaSnapshot {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 impl MediaSnapshot {
     pub(crate) fn effective_position_us(&self, now: Instant) -> i64 {
         let base = self.position_us.max(0);
@@ -141,6 +142,10 @@ fn default_volume() -> f64 {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "Only MPRIS currently produces the full command set")
+)]
 pub(crate) enum MediaCommand {
     Play,
     Pause,
@@ -187,6 +192,7 @@ impl SharedMediaState {
         }
     }
 
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) fn push_command(&self, cmd: MediaCommand) {
         if let Ok(mut guard) = self.commands.lock() {
             if guard.items.len() >= 64 {
@@ -242,7 +248,6 @@ pub(crate) struct SnapshotDiff {
 }
 
 impl SnapshotDiff {
-    #[cfg(target_os = "linux")]
     fn any(self) -> bool {
         self.playback_status || self.metadata || self.volume || self.rate || self.capabilities
     }
@@ -306,6 +311,7 @@ pub(crate) fn apply_state_json(
     Some(diff)
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Debug)]
 enum BackendSignal {
     PropertiesChanged(SnapshotDiff),
@@ -350,14 +356,11 @@ impl SystemMedia {
         else {
             return false;
         };
-        #[cfg(target_os = "linux")]
-        {
-            if diff.any() {
-                linux_mpris::notify(&MEDIA_RUNTIME, BackendSignal::PropertiesChanged(diff));
-            }
+        if !diff.any() {
+            return true;
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = diff;
+        #[cfg(target_os = "linux")]
+        linux_mpris::notify(&MEDIA_RUNTIME, BackendSignal::PropertiesChanged(diff));
         true
     }
 

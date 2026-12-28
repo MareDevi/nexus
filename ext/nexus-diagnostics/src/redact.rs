@@ -50,7 +50,7 @@ fn redact_url_userinfo(segment: &str) -> String {
     };
     let authority_start = scheme_end + 3;
     let authority_end = segment[authority_start..]
-        .find(|c: char| matches!(c, '/' | '?' | '#'))
+        .find(['/', '?', '#'])
         .map_or(segment.len(), |off| authority_start + off);
     let authority = &segment[authority_start..authority_end];
     if let Some(at_pos) = authority.rfind('@') {

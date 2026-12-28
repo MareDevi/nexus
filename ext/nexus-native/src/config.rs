@@ -69,10 +69,8 @@ fn format_zenity_initial_dir(initial_dir: &str) -> Option<String> {
     let path = Path::new(trimmed);
     let target = if path.is_dir() {
         path
-    } else if let Some(parent) = path.parent().filter(|p| p.is_dir()) {
-        parent
     } else {
-        return None;
+        path.parent().filter(|p| p.is_dir())?
     };
     let mut s = target.to_string_lossy().into_owned();
     if !s.ends_with('/') {

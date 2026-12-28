@@ -130,10 +130,10 @@ pub(crate) fn format_terminal(row: &Record, ansi: bool) -> String {
     if !at_parts.is_empty() {
         details.push(("at", at_parts.join(" ")));
     }
-    if let Some(err) = &e.error {
-        if err != &summary {
-            details.push(("cause", err.clone()));
-        }
+    if let Some(err) = &e.error
+        && err != &summary
+    {
+        details.push(("cause", err.clone()));
     }
     let ctx = compact_context(e);
     if !ctx.is_empty() {
@@ -204,7 +204,7 @@ pub(super) fn tail() -> String {
             .into_iter()
             .rev()
             .take(300)
-            .map(|line| redact::redact_text(line))
+            .map(redact::redact_text)
             .collect();
         Ok(json!({"state":"file","rows":rows,"size":size}).to_string())
     };

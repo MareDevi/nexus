@@ -653,11 +653,11 @@ pub(crate) fn run_mpv_event_loop(
                     "track-list" => {
                         emit_tracks(handle.0, &ctx);
                     }
-                    "hwdec-current" | "frame-drop-count" => {
-                        if last_stats_emit.elapsed() >= Duration::from_millis(800) {
-                            emit_stats(handle.0, &ctx);
-                            last_stats_emit = Instant::now();
-                        }
+                    "hwdec-current" | "frame-drop-count"
+                        if last_stats_emit.elapsed() >= Duration::from_millis(800) =>
+                    {
+                        emit_stats(handle.0, &ctx);
+                        last_stats_emit = Instant::now();
                     }
                     _ => {}
                 }

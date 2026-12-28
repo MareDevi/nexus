@@ -237,7 +237,7 @@ fn create_swap_chain() -> Result<(ID3D11Device, IDXGISwapChain1)> {
         let device = device.ok_or("D3D11 device unavailable")?;
         // D3D11VA hardware decode and mpv's render thread share this device concurrently.
         if let Ok(multithread) = device.cast::<ID3D11Multithread>() {
-            multithread.SetMultithreadProtected(true);
+            let _ = multithread.SetMultithreadProtected(true);
         }
         let factory: IDXGIFactory2 = CreateDXGIFactory2(Default::default())?;
         let desc = DXGI_SWAP_CHAIN_DESC1 {
