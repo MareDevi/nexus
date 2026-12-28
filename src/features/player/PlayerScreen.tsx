@@ -413,7 +413,9 @@ export function PlayerScreen(props: PlayerScreenProps) {
   );
 
   return (
+    // Ghost buttons inherit this foreground over the dark video scrim, even in light mode.
     <View
+      class="text-white dark:text-foreground"
       ref={(node) => {
         rootRef = node as { focus: () => void } | null;
         if (rootRef) {
