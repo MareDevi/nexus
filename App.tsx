@@ -106,19 +106,19 @@ function App() {
 
   effect(() => {
     const unbindSearchCmd = keymap.bind("cmd+k", () => {
-      if (shaderShortcutRecording() || screen() === "player" || screen() === "connect") return;
+      if (shaderShortcutRecording() || addServerOpen() || screen() === "player" || screen() === "connect") return;
       openSearchScreen();
     }, { when: "always", overFocused: true });
     const unbindSearchCtrl = keymap.bind("ctrl+k", () => {
-      if (shaderShortcutRecording() || screen() === "player" || screen() === "connect") return;
+      if (shaderShortcutRecording() || addServerOpen() || screen() === "player" || screen() === "connect") return;
       openSearchScreen();
     }, { when: "always", overFocused: true });
     const unbindSettingsCmd = keymap.bind("cmd+,", () => {
-      if (shaderShortcutRecording() || screen() === "player") return;
+      if (shaderShortcutRecording() || addServerOpen() || screen() === "player") return;
       openSettingsScreen();
     }, { when: "always", overFocused: true });
     const unbindSettingsCtrl = keymap.bind("ctrl+,", () => {
-      if (shaderShortcutRecording() || screen() === "player") return;
+      if (shaderShortcutRecording() || addServerOpen() || screen() === "player") return;
       openSettingsScreen();
     }, { when: "always", overFocused: true });
     const unbindEsc = keymap.bind("escape", () => {
