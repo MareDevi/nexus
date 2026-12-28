@@ -22,7 +22,9 @@ export interface RifePreferences {
 
 export interface RifeCapabilities {
   mpvVapourSynthSupported: boolean;
+  vsmlrtAvailable: boolean;
   availableBackends: RifeBackend[];
+  rifeDataDir: string;
   modelsDir: string;
   detectedModels: string[];
 }
@@ -55,14 +57,18 @@ export function parseRifeCapabilities(rawJson: string): RifeCapabilities {
       : [];
     return {
       mpvVapourSynthSupported: Boolean(obj.mpvVapourSynthSupported),
+      vsmlrtAvailable: Boolean(obj.vsmlrtAvailable),
       availableBackends: backends,
+      rifeDataDir: typeof obj.rifeDataDir === "string" ? obj.rifeDataDir : "",
       modelsDir: typeof obj.modelsDir === "string" ? obj.modelsDir : "",
       detectedModels,
     };
   } catch {
     return {
       mpvVapourSynthSupported: false,
+      vsmlrtAvailable: false,
       availableBackends: [],
+      rifeDataDir: "",
       modelsDir: "",
       detectedModels: [],
     };
@@ -77,7 +83,9 @@ export function refreshRifeCapabilities(): RifeCapabilities {
   } catch {
     const fallback: RifeCapabilities = {
       mpvVapourSynthSupported: false,
+      vsmlrtAvailable: false,
       availableBackends: [],
+      rifeDataDir: "",
       modelsDir: "",
       detectedModels: [],
     };

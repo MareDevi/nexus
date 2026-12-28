@@ -5,12 +5,15 @@ test("parseRifeCapabilities validates host VapourSynth support and vs-mlrt backe
   const caps = parseRifeCapabilities(
     JSON.stringify({
       mpvVapourSynthSupported: true,
+      vsmlrtAvailable: true,
       availableBackends: ["vsncnn-vk", "vstrt", "unknown-backend"],
+      rifeDataDir: "/home/user/.local/share/nexus/rife",
       modelsDir: "/home/user/.local/share/nexus/rife/models",
       detectedModels: ["rife_v4.25_lite.onnx"],
     }),
   );
   expect(caps.mpvVapourSynthSupported).toBe(true);
+  expect(caps.vsmlrtAvailable).toBe(true);
   expect(caps.availableBackends).toEqual(["vsncnn-vk", "vstrt"]);
   expect(caps.detectedModels).toEqual(["rife_v4.25_lite.onnx"]);
 
