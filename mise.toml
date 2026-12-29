@@ -1,5 +1,5 @@
 [tools]
-nsh = "latest"
+nsh = "0.11.1"
 oxlint = "latest"
 rust = { version = "latest", mr_boxington = true }
 
