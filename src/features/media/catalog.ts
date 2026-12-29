@@ -7,7 +7,16 @@ import { resolveActiveRouteUrl } from "../../lib/mediabrowser/routes";
 import { sources } from "../../sources";
 import type { SourceIdentity } from "../../sources/catalog";
 import {
-  libraryItems, favoriteItems, resumeItems, latestItems, nextUpItems, homeShelves, detailSimilar, detailSource,
+  aggregatedHomeCards,
+  aggregatedLibraryCards,
+  libraryItems,
+  favoriteItems,
+  resumeItems,
+  latestItems,
+  nextUpItems,
+  homeShelves,
+  detailSimilar,
+  detailSource,
 } from "./store";
 
 function activeSource() {
@@ -36,6 +45,7 @@ export const collections = computed(() => {
 });
 
 export const shelves = computed(() => {
+  if (aggregatedHomeCards() !== null) return [];
   const { url, source, identity } = activeSource();
   const hidden = activeHiddenHomeLibraryIds();
   return homeShelves()
@@ -64,15 +74,15 @@ function detailCardSource() {
   return { url, source: sources[kind], identity };
 }
 
-export const libraryCards = computed(() => cards(libraryItems()));
+export const libraryCards = computed(() => aggregatedLibraryCards() ?? cards(libraryItems()));
 export const favoriteCards = computed(() => cards(favoriteItems()));
 export const similarCards = computed(() => {
   const { url, source, identity } = detailCardSource();
   return detailSimilar().map(item => source.card(url, item, identity));
 });
-export const resumeCards = computed(() => cards(resumeItems()));
-export const latestCards = computed(() => cards(latestItems()));
-export const nextUpCards = computed(() => cards(nextUpItems()));
+export const resumeCards = computed(() => aggregatedHomeCards()?.resume ?? cards(resumeItems()));
+export const latestCards = computed(() => aggregatedHomeCards()?.latest ?? cards(latestItems()));
+export const nextUpCards = computed(() => aggregatedHomeCards()?.nextUp ?? cards(nextUpItems()));
 
 export function featuredItem(id: string) {
   return resumeItems().find(item => item.Id === id) ?? latestItems().find(item => item.Id === id);

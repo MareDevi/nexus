@@ -76,6 +76,8 @@
     "discardChanges": "Discard",
     "keepEditing": "Keep editing",
     "switchMenuLabel": "Switch server",
+    "allSources": "All Sources",
+    "allSourcesHint": "Browse across all connected servers",
     "wrongServerType": "Server type mismatch: target looks like a %{actual} server. Switch the server type and try again."
   },
   "library": {
@@ -157,7 +159,11 @@
     "searchClear": "Clear search",
     "searchFilterAll": "All",
     "searchRetry": "Retry search",
-    "markUnplayed": "Mark as unwatched"
+    "markUnplayed": "Mark as unwatched",
+    "multiServerBrowseTitle": "Cross-server browsing",
+    "multiServerBrowseHint": "Merge Continue watching, Up next, Recently added, and Library across all connected servers.",
+    "partialServersFailed": "Some servers could not be reached: %{servers}",
+    "retryFailedServers": "Retry failed"
   },
   "diagnostics": {
     "all": "All modules",

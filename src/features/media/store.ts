@@ -43,7 +43,29 @@ import {
 import { LruSwrCache, parseJsonSafe } from "./cache";
 import { FavoriteWriteQueue, type FavoriteToggleResult } from "./favoriteQueue";
 import { homeSnapshotCacheTtl, loadShelvesInBatches, splitShelfBatches } from "./homeBatch";
-import { activeHiddenHomeLibraryIds } from "../../lib/config";
+import {
+  activeHiddenHomeLibraryIds,
+  multiServerBrowseEnabled,
+  onMultiServerBrowseToggle,
+} from "../../lib/config";
+import {
+  browseScopeGeneration,
+  effectiveBrowseScope,
+  type ServerFetchStatus,
+} from "./browseScope";
+import {
+  DEFAULT_PER_SERVER_TIMEOUT_MS,
+  mergeLatestCards,
+  mergeNextUpCards,
+  mergeResumeCards,
+  runPerServerBudgeted,
+} from "./aggregateHome";
+import {
+  createPaginatorState,
+  fetchNextAggregatedPage,
+  retryFailedServers,
+  type MultiServerPaginatorState,
+} from "./aggregateCatalog";
 
 export type { FavoriteToggleResult };
 
@@ -84,6 +106,15 @@ export const libraryTotalCount = signal<number | undefined>(undefined);
 export const selectedLibraryId = signal<string>("");
 export const librarySortBy = signal<LibrarySortKey>("DateCreated");
 export const libraryUnwatchedOnly = signal<boolean>(false);
+
+export const homeServerStatuses = signal<ServerFetchStatus[]>([]);
+export const libraryServerStatuses = signal<ServerFetchStatus[]>([]);
+export const aggregatedHomeCards = signal<{
+  resume: MediaCard[];
+  nextUp: MediaCard[];
+  latest: MediaCard[];
+} | null>(null);
+export const aggregatedLibraryCards = signal<MediaCard[] | null>(null);
 
 export const favoriteItems = signal<EmbyMediaItem[]>([]);
 export const detailActions = signal({ favorite: false, played: false });
@@ -159,6 +190,135 @@ const detailCache = new LruSwrCache<DetailSnapshot>(60, 30_000);
 let homeRequest = 0;
 const requests = { library: 0, favorites: 0 };
 
+interface ServerHomeBatch {
+  target: ServerSearchTarget;
+  resume: MediaCard[];
+  nextUp: MediaCard[];
+  latest: MediaCard[];
+}
+
+let aggregatedHomeTargets: ServerSearchTarget[] = [];
+let aggregatedHomeResults: Record<string, ServerHomeBatch> = {};
+let aggregatedHomeStatuses: Record<string, ServerFetchStatus> = {};
+let aggregatedHomeAttemptId = 0;
+let libraryPaginator: MultiServerPaginatorState | null = null;
+let libraryPaginatorTargets: ServerSearchTarget[] = [];
+
+function clearAggregatedBrowseState(): void {
+  aggregatedHomeTargets = [];
+  aggregatedHomeResults = {};
+  aggregatedHomeStatuses = {};
+  libraryPaginator = null;
+  libraryPaginatorTargets = [];
+  homeServerStatuses.set([]);
+  libraryServerStatuses.set([]);
+  aggregatedHomeCards.set(null);
+  aggregatedLibraryCards.set(null);
+}
+
+onMultiServerBrowseToggle(() => {
+  homeRequest++;
+  requests.library++;
+  clearAggregatedBrowseState();
+  showHomeSkeleton.set(false);
+  showLibrarySkeleton.set(false);
+  pages.library.set(initialPage);
+});
+
+function getAuthenticatedTargets(): ServerSearchTarget[] {
+  return savedServers()
+    .filter((s) => Boolean(serverToken(s)))
+    .map((s) => ({
+      sourceId: s.id,
+      sourceName: s.name,
+      serverKind: resolveServerKind(s),
+      userId: s.userId,
+    }));
+}
+
+function isMultiServerAllBrowse(): boolean {
+  return (
+    multiServerBrowseEnabled() &&
+    effectiveBrowseScope().mode === "all" &&
+    getAuthenticatedTargets().length > 1
+  );
+}
+
+async function fetchServerHomeBatch(target: ServerSearchTarget): Promise<ServerHomeBatch> {
+  const resolved = resolveSourceSession({
+    sourceId: target.sourceId,
+    userId: target.userId,
+  });
+  const catalog = resolved ? catalogOpener(resolved) : null;
+  if (!resolved || !catalog) {
+    throw new Error(t("source.failed"));
+  }
+  const home = await catalog.home([]);
+  const adapter = sourceAdapters[target.serverKind];
+  const toCards = (items: EmbyMediaItem[]) =>
+    items.map((item) => adapter.card(resolved.routeUrl, item, resolved.identity));
+  return {
+    target,
+    resume: toCards(home.resume),
+    nextUp: toCards(home.nextUp),
+    latest: toCards(home.latest),
+  };
+}
+
+function applyAggregatedHomeSnapshot(
+  targets: ServerSearchTarget[],
+  results: Record<string, ServerHomeBatch>,
+  statuses: Record<string, ServerFetchStatus>,
+  activeId: string | null,
+): void {
+  const resumeBatches: Array<{ target: ServerSearchTarget; items: MediaCard[] }> = [];
+  const nextUpBatches: Array<{ target: ServerSearchTarget; items: MediaCard[] }> = [];
+  const latestBatches: Array<{ target: ServerSearchTarget; items: MediaCard[] }> = [];
+
+  for (const target of targets) {
+    const batch = results[target.sourceId];
+    if (!batch) continue;
+    resumeBatches.push({ target, items: batch.resume });
+    nextUpBatches.push({ target, items: batch.nextUp });
+    latestBatches.push({ target, items: batch.latest });
+  }
+
+  const resume = mergeResumeCards(resumeBatches, { activeServerId: activeId });
+  const nextUp = mergeNextUpCards(nextUpBatches, resume, activeId);
+  const latest = mergeLatestCards(latestBatches, activeId);
+  aggregatedHomeCards.set({ resume, nextUp, latest });
+  homeServerStatuses.set(
+    targets
+      .map((t) => statuses[t.sourceId])
+      .filter((st): st is ServerFetchStatus => Boolean(st)),
+  );
+}
+
+async function fetchServerLibraryPage(
+  target: ServerSearchTarget,
+  cursor: string | null,
+): Promise<CatalogPage<MediaCard>> {
+  const resolved = resolveSourceSession({
+    sourceId: target.sourceId,
+    userId: target.userId,
+  });
+  const catalog = resolved ? catalogOpener(resolved) : null;
+  if (!resolved || !catalog) {
+    throw new Error(t("source.failed"));
+  }
+  const page = await catalog.list({
+    sortBy: librarySortBy(),
+    unwatchedOnly: libraryUnwatchedOnly(),
+    cursor: cursor ?? undefined,
+  });
+  const adapter = sourceAdapters[target.serverKind];
+  return {
+    items: page.items.map((item) => adapter.card(resolved.routeUrl, item, resolved.identity)),
+    totalCount: page.totalCount,
+    nextCursor: page.nextCursor,
+  };
+}
+
 function resetPages(): void {
   for (const feed of ["library", "favorites"] as const) {
     requests[feed]++;
@@ -184,6 +344,7 @@ export function resetMediaCaches(): void {
   favoriteQueue.clear();
   homeRequest++;
   resetPages();
+  clearAggregatedBrowseState();
   detailRequest++;
   cancelGlobalSearch();
   resetDetailTrackers();
@@ -271,6 +432,65 @@ function writeSnapshot<T>(key: string, data: T): void {
 }
 
 export async function loadHomeFeed(force = false): Promise<void> {
+  if (isMultiServerAllBrowse()) {
+    const targets = getAuthenticatedTargets();
+    const activeId = activeServer()?.id ?? null;
+    const scopeGen = browseScopeGeneration();
+    const request = ++homeRequest;
+    const current = () =>
+      request === homeRequest &&
+      scopeGen === browseScopeGeneration() &&
+      multiServerBrowseEnabled() &&
+      effectiveBrowseScope().mode === "all";
+
+    showHomeSkeleton.set(false);
+    aggregatedHomeTargets = targets;
+    aggregatedHomeResults = {};
+    aggregatedHomeStatuses = {};
+    aggregatedHomeAttemptId += 1;
+
+    const hasExisting = aggregatedHomeCards() !== null;
+    homeServerStatuses.set(
+      targets.map((target) => ({
+        sourceId: target.sourceId,
+        sourceName: target.sourceName,
+        serverKind: target.serverKind,
+        status: "loading",
+        attemptId: aggregatedHomeAttemptId,
+      })),
+    );
+
+    const sid = nextSession();
+    const begin = Date.now();
+    await withDelayedSkeleton(showHomeSkeleton, !hasExisting, current, async () => {
+      const finalSnap = await runPerServerBudgeted(
+        targets,
+        (target) => fetchServerHomeBatch(target),
+        {
+          timeoutMs: DEFAULT_PER_SERVER_TIMEOUT_MS,
+          attemptId: aggregatedHomeAttemptId,
+          isCurrent: current,
+          onServerSettled: (_target, _status, snap) => {
+            if (!current()) return;
+            aggregatedHomeResults = snap.results;
+            aggregatedHomeStatuses = snap.statuses;
+            applyAggregatedHomeSnapshot(targets, snap.results, snap.statuses, activeId);
+            showHomeSkeleton.set(false);
+          },
+        },
+      );
+      if (!current()) return;
+      aggregatedHomeResults = finalSnap.results;
+      aggregatedHomeStatuses = finalSnap.statuses;
+      applyAggregatedHomeSnapshot(targets, finalSnap.results, finalSnap.statuses, activeId);
+      record("library.refresh", sid, { ms: Date.now() - begin });
+    });
+    return;
+  }
+
+  aggregatedHomeCards.set(null);
+  homeServerStatuses.set([]);
+
   const srv = activeServer();
   const request = ++homeRequest;
   const current = () => request === homeRequest && activeServer() === srv;
@@ -360,6 +580,99 @@ export async function loadHomeFeed(force = false): Promise<void> {
   }
 }
 
+export async function retryFailedHomeServers(): Promise<void> {
+  if (!isMultiServerAllBrowse()) return;
+  const failedIds = homeServerStatuses()
+    .filter((st) => st.status === "failed" || st.status === "timeout")
+    .map((st) => st.sourceId);
+  if (failedIds.length === 0) return;
+
+  const targets =
+    aggregatedHomeTargets.length > 0 ? aggregatedHomeTargets : getAuthenticatedTargets();
+  const activeId = activeServer()?.id ?? null;
+  const scopeGen = browseScopeGeneration();
+  const request = ++homeRequest;
+  const current = () =>
+    request === homeRequest &&
+    scopeGen === browseScopeGeneration() &&
+    multiServerBrowseEnabled() &&
+    effectiveBrowseScope().mode === "all";
+
+  aggregatedHomeAttemptId += 1;
+  const nextStatuses: Record<string, ServerFetchStatus> = { ...aggregatedHomeStatuses };
+  for (const id of failedIds) {
+    const existing = nextStatuses[id];
+    if (existing) {
+      nextStatuses[id] = {
+        ...existing,
+        status: "loading",
+        attemptId: aggregatedHomeAttemptId,
+        error: undefined,
+      };
+    }
+  }
+  homeServerStatuses.set(
+    targets
+      .map((t) => nextStatuses[t.sourceId])
+      .filter((st): st is ServerFetchStatus => Boolean(st)),
+  );
+
+  const finalSnap = await runPerServerBudgeted(
+    targets,
+    (target) => fetchServerHomeBatch(target),
+    {
+      timeoutMs: DEFAULT_PER_SERVER_TIMEOUT_MS,
+      attemptId: aggregatedHomeAttemptId,
+      isCurrent: current,
+      previousResults: aggregatedHomeResults,
+      previousStatuses: aggregatedHomeStatuses,
+      onlySourceIds: failedIds,
+      onServerSettled: (_target, _status, snap) => {
+        if (!current()) return;
+        aggregatedHomeResults = snap.results;
+        aggregatedHomeStatuses = snap.statuses;
+        applyAggregatedHomeSnapshot(targets, snap.results, snap.statuses, activeId);
+      },
+    },
+  );
+  if (!current()) return;
+  aggregatedHomeResults = finalSnap.results;
+  aggregatedHomeStatuses = finalSnap.statuses;
+  applyAggregatedHomeSnapshot(targets, finalSnap.results, finalSnap.statuses, activeId);
+}
+
+export async function retryFailedLibraryServers(): Promise<void> {
+  if (!isMultiServerAllBrowse() || !libraryPaginator) return;
+  const scopeGen = browseScopeGeneration();
+  const request = ++requests.library;
+  const current = () =>
+    request === requests.library &&
+    scopeGen === browseScopeGeneration() &&
+    multiServerBrowseEnabled() &&
+    effectiveBrowseScope().mode === "all";
+
+  const activeId = activeServer()?.id ?? null;
+  pages.library.set({ cursor: pages.library().cursor, status: "loading" });
+
+  const res = await retryFailedServers(
+    libraryPaginator,
+    libraryPaginatorTargets,
+    (target, cur) => fetchServerLibraryPage(target, cur),
+    60,
+    {
+      timeoutMs: DEFAULT_PER_SERVER_TIMEOUT_MS,
+      activeServerId: activeId,
+      isCurrent: current,
+    },
+  );
+  if (!current()) return;
+  if (res.items.length > 0) {
+    aggregatedLibraryCards.set([...(aggregatedLibraryCards() ?? []), ...res.items]);
+  }
+  libraryServerStatuses.set(res.statuses);
+  pages.library.set({ cursor: res.hasMore ? "more" : null, status: "idle" });
+}
+
 export function loadLibraryFeed(parentId?: string, force = false): Promise<void> {
   const parent = parentId ?? (selectedLibraryId() || activeLibraryViews()[0]?.Id || "");
   if (parent !== selectedLibraryId()) selectedLibraryId.set(parent);
@@ -377,11 +690,76 @@ export async function loadMore(feed: Feed): Promise<void> {
 }
 
 async function loadPage(feed: Feed, force: boolean, cursor: string | null = null): Promise<void> {
+  const library = feed === "library";
+  if (library && isMultiServerAllBrowse()) {
+    const scopeGen = browseScopeGeneration();
+    const request = ++requests.library;
+    const current = () =>
+      request === requests.library &&
+      scopeGen === browseScopeGeneration() &&
+      multiServerBrowseEnabled() &&
+      effectiveBrowseScope().mode === "all";
+
+    showLibrarySkeleton.set(false);
+    const targets = getAuthenticatedTargets();
+    const sortBy = librarySortBy();
+    const activeId = activeServer()?.id ?? null;
+
+    if (!cursor || !libraryPaginator || libraryPaginator.sortBy !== sortBy) {
+      libraryPaginatorTargets = targets;
+      libraryPaginator = createPaginatorState(targets, sortBy);
+      aggregatedLibraryCards.set([]);
+      libraryTotalCount.set(undefined);
+      libraryServerStatuses.set(Object.values(libraryPaginator.serverStatuses));
+    }
+
+    pages.library.set({ cursor, status: "loading" });
+    const sid = nextSession();
+    const begin = Date.now();
+    try {
+      await withDelayedSkeleton(
+        showLibrarySkeleton,
+        (aggregatedLibraryCards()?.length ?? 0) === 0,
+        current,
+        async () => {
+          const res = await fetchNextAggregatedPage(
+            libraryPaginator!,
+            libraryPaginatorTargets,
+            (target, cur) => fetchServerLibraryPage(target, cur),
+            60,
+            {
+              timeoutMs: DEFAULT_PER_SERVER_TIMEOUT_MS,
+              activeServerId: activeId,
+              isCurrent: current,
+            },
+          );
+          if (!current()) return;
+          aggregatedLibraryCards.set(
+            cursor ? [...(aggregatedLibraryCards() ?? []), ...res.items] : res.items,
+          );
+          libraryServerStatuses.set(res.statuses);
+          pages.library.set({ cursor: res.hasMore ? "more" : null, status: "idle" });
+          record("library.refresh", sid, { ms: Date.now() - begin, count: res.items.length });
+        },
+      );
+    } catch {
+      if (!current()) return;
+      pages.library.set({ cursor, status: "failed" });
+      record("library.failed", sid, { ms: Date.now() - begin });
+    }
+    return;
+  }
+
+  if (library) {
+    aggregatedLibraryCards.set(null);
+    libraryServerStatuses.set([]);
+    libraryPaginator = null;
+  }
+
   const srv = activeServer();
   const request = ++requests[feed];
   const current = () => request === requests[feed] && activeServer() === srv;
   const state = pages[feed];
-  const library = feed === "library";
   const items = library ? libraryItems : favoriteItems;
   const cache = library ? libraryCache : favoritesCache;
   if (library) showLibrarySkeleton.set(false);

@@ -50,6 +50,7 @@ export interface MediaUserData {
   IsFavorite?: boolean;
   PlaybackPositionTicks?: number;
   PlayedPercentage?: number;
+  LastPlayedDate?: string;
 }
 
 export interface MediaChapterInfo {
@@ -195,7 +196,7 @@ export async function fetchResumeItems(
   const params = new URLSearchParams({
     Limit: String(limit),
     Recursive: "true",
-    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres,MediaSources",
+    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres,MediaSources,ProviderIds,DateCreated",
     MediaTypes: "Video",
   });
   const res = await fetcher(
@@ -217,7 +218,7 @@ export async function fetchLatestItems(
   const flavor = sessionFlavor(session);
   const params = new URLSearchParams({
     Limit: String(limit),
-    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres,BackdropImageTags",
+    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres,BackdropImageTags,ProviderIds,DateCreated",
   });
   if (parentId) {
     params.set("ParentId", parentId);
@@ -242,7 +243,7 @@ export async function fetchNextUpItems(
   const params = new URLSearchParams({
     UserId: session.userId,
     Limit: String(limit),
-    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,BackdropImageTags",
+    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,BackdropImageTags,ProviderIds,DateCreated",
   });
   const res = await fetcher(
     `${baseUrl}${flavor.pathPrefix}/Shows/NextUp?${params.toString()}`,
@@ -280,7 +281,7 @@ export async function fetchLibraryItems(
     SortOrder: sortOrder,
     Limit: String(limit),
     StartIndex: String(offset),
-    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres",
+    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres,ProviderIds,DateCreated",
   });
   if (options.parentId) {
     params.set("ParentId", options.parentId);

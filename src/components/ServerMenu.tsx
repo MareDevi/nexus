@@ -5,6 +5,8 @@ import { t } from "nsh/i18n";
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Badge, Button, PopoverContent, Separator, toast } from "nsh-shadcn";
 import { activateSavedServer, isServerActive, savedServers } from "../lib/emby/store";
+import { multiServerBrowseEnabled } from "../lib/config";
+import { effectiveBrowseScope, setBrowseScope } from "../features/media/browseScope";
 import { resolveServerKind, type MediaServerKind } from "../lib/emby/types";
 
 export interface ServerMenuProps {
@@ -16,17 +18,34 @@ export interface ServerMenuProps {
 export function ServerMenu(props: ServerMenuProps) {
   const open = signal(false);
   const switchingKey = signal<string | null>(null);
+  const showAllSources = () => multiServerBrowseEnabled() && savedServers().length > 1;
+  const isAllScopeActive = () => showAllSources() && effectiveBrowseScope().mode === "all";
+  const triggerLabel = () => (isAllScopeActive() ? t("source.allSources") : props.serverName);
 
   const unsubscribeScroll = subscribePageScroll(() => {
     if (open()) open.set(false);
   });
   cleanup(() => unsubscribeScroll());
 
-  async function handleSelect(serverId: string, kind: MediaServerKind) {
+  function handleSelectAll() {
+    if (switchingKey()) return;
+    setBrowseScope({ mode: "all" });
+    open.set(false);
+    props.onSwitched();
+  }
+
+  async function handleSelect(serverId: string, kind: MediaServerKind, userId: string) {
     const key = `${kind}:${serverId}`;
     if (switchingKey()) return;
+    const wasAllScope = isAllScopeActive();
+    if (showAllSources()) {
+      setBrowseScope({ mode: "source", sourceId: serverId, userId });
+    }
     if (isServerActive({ id: serverId, kind })) {
       open.set(false);
+      if (wasAllScope) {
+        props.onSwitched();
+      }
       return;
     }
     switchingKey.set(key);
@@ -53,7 +72,7 @@ export function ServerMenu(props: ServerMenuProps) {
         <View style={{ maxWidth: uiLayout.serverMenu.triggerMaxWidth }} class="min-w-0">
           <Button
             style={transition()}
-            label={props.serverName}
+            label={triggerLabel()}
             icon="chevron-down"
             variant="ghost"
             size="sm"
@@ -67,15 +86,39 @@ export function ServerMenu(props: ServerMenuProps) {
         <View class="gap-1">
           <Scroll style={{ maxHeight: uiLayout.serverMenu.maxListHeight }} smoothWheel>
             <View class="gap-0.5">
+              {showAllSources() ? (
+                <View
+                  focusable
+                  onPress={handleSelectAll}
+                  class={
+                    isAllScopeActive()
+                      ? "flex-row items-center justify-between gap-2 rounded-md px-2.5 py-2 bg-secondary"
+                      : "flex-row items-center justify-between gap-2 rounded-md px-2.5 py-2 hover:bg-accent"
+                  }
+                  style={transition("background-color")}
+                >
+                  <View class="flex-1 min-w-0 gap-0.5">
+                    <Text class="text-sm font-medium text-popover-foreground line-clamp-1">
+                      {t("source.allSources")}
+                    </Text>
+                    <Text class="text-xs text-muted-foreground line-clamp-1">
+                      {t("source.allSourcesHint")}
+                    </Text>
+                  </View>
+                  {isAllScopeActive() ? (
+                    <Text class="text-primary font-semibold text-sm shrink-0">✓</Text>
+                  ) : null}
+                </View>
+              ) : null}
               {savedServers().map((srv) => {
                 const srvKind = resolveServerKind(srv);
                 const srvKey = `${srvKind}:${srv.id}`;
-                const isCurrent = () => isServerActive(srv);
+                const isCurrent = () => !isAllScopeActive() && isServerActive(srv);
                 const isBusy = () => switchingKey() === srvKey;
                 return (
                   <View
                     focusable
-                    onPress={() => void handleSelect(srv.id, srvKind)}
+                    onPress={() => void handleSelect(srv.id, srvKind, srv.userId)}
                     class={
                       isCurrent()
                         ? "flex-row items-center justify-between gap-2 rounded-md px-2.5 py-2 bg-secondary"

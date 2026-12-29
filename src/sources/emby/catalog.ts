@@ -76,6 +76,9 @@ export function toMediaBrowserCard(
     resumeSeconds: seconds(item.UserData?.PlaybackPositionTicks),
     isFavorite: Boolean(item.UserData?.IsFavorite),
     isPlayed: Boolean(item.UserData?.Played),
+    lastPlayedDate: item.UserData?.LastPlayedDate,
+    dateCreated: item.DateCreated,
+    isSpecial: item.Type === "Episode" && item.ParentIndexNumber === 0,
     ...(source
       ? {
           sourceId: source.sourceId,

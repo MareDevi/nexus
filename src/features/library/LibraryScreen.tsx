@@ -8,15 +8,18 @@ import { PosterTile, type PosterNavigation } from "../../components/media/Poster
 import { duplicateItemIds } from "../../components/media/posterMotion";
 import { autoLoadThreshold, shouldAutoLoadMore } from "./scrollPagination";
 import type { LibrarySortKey } from "../../sources/catalog";
+import { multiServerBrowseEnabled } from "../../lib/config";
 import { collections, favoriteCards, libraryCards } from "../media/catalog";
 import {
   browsePosition,
+  libraryServerStatuses,
   librarySortBy,
   libraryTotalCount,
   libraryUnwatchedOnly,
   loadLibraryFeed,
   loadMore,
   pages,
+  retryFailedLibraryServers,
   selectedLibraryId,
   showLibrarySkeleton,
 } from "../media/store";
@@ -293,6 +296,26 @@ export function LibraryScreen(props: LibraryScreenProps) {
               </View>
             </View>
             <Separator />
+            {multiServerBrowseEnabled() &&
+            libraryServerStatuses().some((s) => s.status === "failed" || s.status === "timeout") ? (
+              <View class="rounded-md border border-border bg-card px-4 py-2.5 flex-row items-center justify-between gap-3">
+                <Text class="text-muted-foreground text-xs flex-1 min-w-0 line-clamp-1">
+                  {t("library.partialServersFailed", {
+                    servers: libraryServerStatuses()
+                      .filter((s) => s.status === "failed" || s.status === "timeout")
+                      .map((s) => s.sourceName)
+                      .join(", "),
+                  })}
+                </Text>
+                <Button
+                  style={transition()}
+                  label={t("library.retryFailedServers")}
+                  variant="outline"
+                  size="sm"
+                  onPress={() => void retryFailedLibraryServers()}
+                />
+              </View>
+            ) : null}
           </View>
         ) : (
           <View class="w-full gap-3">

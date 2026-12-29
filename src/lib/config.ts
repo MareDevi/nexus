@@ -44,6 +44,7 @@ export const SETTINGS_NS = {
   trackersConfig: "trackers.config",
   deviceIdentity: "device.identity",
   activeSource: "ui.active_source",
+  multiServerBrowse: "library.multi_server_browse",
 } as const;
 
 export const SOURCE_SETTINGS_NS = {
@@ -63,6 +64,32 @@ export const hiddenHomeLibraries = signal<Record<string, string[]>>({});
 export const deviceIdSignal = signal<string>("");
 export const deviceNameSignal = signal<string>(DeviceInfo.deviceName());
 export const hostPlatformSignal = signal<string>(DeviceInfo.platform());
+export const multiServerBrowseEnabled = signal<boolean>(false);
+
+type MultiServerBrowseToggleHook = (enabled: boolean) => void;
+const multiServerBrowseToggleHooks = new Set<MultiServerBrowseToggleHook>();
+
+export function onMultiServerBrowseToggle(hook: MultiServerBrowseToggleHook): () => void {
+  multiServerBrowseToggleHooks.add(hook);
+  return () => {
+    multiServerBrowseToggleHooks.delete(hook);
+  };
+}
+
+export function setMultiServerBrowseEnabled(enabled: boolean): boolean {
+  if (!writeJsonSetting("global", SETTINGS_NS.multiServerBrowse, enabled)) {
+    toast(t("config.saveFailed"));
+    return false;
+  }
+  const changed = multiServerBrowseEnabled() !== enabled;
+  multiServerBrowseEnabled.set(enabled);
+  if (changed) {
+    for (const hook of multiServerBrowseToggleHooks) {
+      hook(enabled);
+    }
+  }
+  return true;
+}
 
 function readJsonSetting<T>(scope: SyncScope, namespace: string): T | null {
   const raw = StateStore.getSetting(scope, namespace);
@@ -247,6 +274,7 @@ export function persistAppConfig(): boolean {
     writeJsonSetting("global", SETTINGS_NS.playbackCommon, snapshotCommonPlaybackPreferences()) &&
     writeJsonSetting("device", SETTINGS_NS.playbackLocal, snapshotLocalPlaybackPreferences()) &&
     writeJsonSetting("global", SETTINGS_NS.trackersConfig, snapshotTrackerSettings()) &&
+    writeJsonSetting("global", SETTINGS_NS.multiServerBrowse, multiServerBrowseEnabled()) &&
     writeJsonSetting("device", SETTINGS_NS.deviceIdentity, { deviceId });
   if (!ok) {
     toast(t("config.saveFailed"));
@@ -309,10 +337,17 @@ export function bootstrapAppState(): void {
     );
     hydrateTrackerSettings(trackerSettings);
     hydrateTrackerSourceState(resolvedActive?.id ?? null);
+
+    const savedMultiServerBrowse = readJsonSetting<boolean>(
+      "global",
+      SETTINGS_NS.multiServerBrowse,
+    );
+    multiServerBrowseEnabled.set(savedMultiServerBrowse === true);
   } catch {
     savedSources.set([]);
     savedServers.set([]);
     setActiveServerRef(null);
+    multiServerBrowseEnabled.set(false);
     hydrateThemePreferences(null);
     hydratePlaybackPreferences(null, null);
     hydrateTrackerSettings(null);

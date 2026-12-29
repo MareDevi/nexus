@@ -5,18 +5,25 @@ import { mediaLayout } from "../../theme/media";
 import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
 import { Button, PopoverContent, Skeleton, Switch } from "nsh-shadcn";
 import { MotionPopover } from "../../components/MotionPopover";
-import { activeHiddenHomeLibraryIds, setHomeLibraryVisible, showAllHomeLibraries } from "../../lib/config";
+import {
+  activeHiddenHomeLibraryIds,
+  multiServerBrowseEnabled,
+  setHomeLibraryVisible,
+  showAllHomeLibraries,
+} from "../../lib/config";
 import { HorizontalShelf } from "../../components/media/HorizontalShelf";
 import { MediaTitleLogo } from "../../components/media/MediaTitleLogo";
 import { PosterContextMenu } from "../../components/media/PosterContextMenu";
 import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
 import { duplicateItemIds } from "../../components/media/posterMotion";
-import type { MediaCard } from "../../sources/catalog";
+import type { MediaCard, SourceIdentity } from "../../sources/catalog";
 import { collections, shelves, latestCards, resumeCards, nextUpCards } from "../media/catalog";
 import {
   browsePosition,
+  homeServerStatuses,
   homeShelves,
   loadHomeFeed,
+  retryFailedHomeServers,
   showHomeSkeleton,
 } from "../media/store";
 import { formatPlaybackClock } from "../player/store";
@@ -32,7 +39,7 @@ function runtimeLabel(seconds?: number): string {
 
 export interface HomeScreenProps extends PosterNavigation {
   onSelectLibrary: (libraryId?: string) => void;
-  onPlayItem: (id: string) => void;
+  onPlayItem: (id: string, targetSource?: SourceIdentity) => void;
   onScrolledChange?: (scrolled: boolean) => void;
 }
 
@@ -246,14 +253,14 @@ export function HomeScreen(props: HomeScreenProps) {
                                 : t("library.play")
                             }
                             variant="default"
-                            onPress={() => props.onPlayItem(item.id)}
+                            onPress={() => props.onPlayItem(item.id, item.sourceRef)}
                           />
                           <Button
                             style={transition()}
                             label={t("library.details")}
                             icon="info"
                             variant="secondary"
-                            onPress={() => props.onOpenDetail(item.id)}
+                            onPress={() => props.onOpenDetail(item.id, undefined, undefined, undefined, item.sourceRef)}
                           />
                         </View>
                       </View>
@@ -314,6 +321,29 @@ export function HomeScreen(props: HomeScreenProps) {
                 </Text>
               </View>
             )}
+
+            {multiServerBrowseEnabled() &&
+            homeServerStatuses().some((s) => s.status === "failed" || s.status === "timeout") ? (
+              <View class="px-8">
+                <View class="rounded-md border border-border bg-card px-4 py-2.5 flex-row items-center justify-between gap-3">
+                  <Text class="text-muted-foreground text-xs flex-1 min-w-0 line-clamp-1">
+                    {t("library.partialServersFailed", {
+                      servers: homeServerStatuses()
+                        .filter((s) => s.status === "failed" || s.status === "timeout")
+                        .map((s) => s.sourceName)
+                        .join(", "),
+                    })}
+                  </Text>
+                  <Button
+                    style={transition()}
+                    label={t("library.retryFailedServers")}
+                    variant="outline"
+                    size="sm"
+                    onPress={() => void retryFailedHomeServers()}
+                  />
+                </View>
+              </View>
+            ) : null}
 
             {resumeCards().length > 0 ? (
               <HorizontalShelf {...shelfPosition("resume")} title={t("library.resume")} cardWidth={mediaLayout.poster.landscape}>

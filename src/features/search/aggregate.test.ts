@@ -2,6 +2,8 @@ import { expect, test } from "nsh/test";
 import type { MediaCard } from "../../sources/catalog";
 import {
   computeWorkMergeKey,
+  hasConflictingProviderIds,
+  isWeakMergeKey,
   mergeAggregatedCards,
   runAggregatedSearch,
   type ServerSearchTarget,
@@ -143,4 +145,98 @@ test("runAggregatedSearch isolates slow/failing servers and emits incremental re
     itemId: "f-1",
   });
   expect(snapshots.length).toBe(2);
+});
+
+test("hasConflictingProviderIds prevents merging cards that disagree on same-kind external IDs", () => {
+  expect(
+    hasConflictingProviderIds({ Tmdb: "100", Imdb: "tt0001" }, { Tmdb: "200", Imdb: "tt0001" }),
+  ).toBe(true);
+  expect(
+    hasConflictingProviderIds({ Tmdb: "100", Bangumi: "123" }, { Tmdb: "100", AniList: "456" }),
+  ).toBe(false);
+
+  const srvA: ServerSearchTarget = {
+    sourceId: "srv-a",
+    sourceName: "NAS A",
+    serverKind: "emby",
+    userId: "u-a",
+  };
+  const srvB: ServerSearchTarget = {
+    sourceId: "srv-b",
+    sourceName: "Jellyfin B",
+    serverKind: "jellyfin",
+    userId: "u-b",
+  };
+
+  // Share the same IMDb fallback key (when TMDB differs) or same title+year fallback key with conflicting TMDB
+  const merged = mergeAggregatedCards([
+    {
+      target: srvA,
+      items: [
+        makeCard({
+          id: "a-1",
+          title: "Solaris",
+          year: 2002,
+          providerIds: { Imdb: "tt0307479", Bangumi: "111" },
+        }),
+      ],
+    },
+    {
+      target: srvB,
+      items: [
+        makeCard({
+          id: "b-1",
+          title: "Solaris",
+          year: 2002,
+          providerIds: { Imdb: "tt0307479", Bangumi: "222" },
+        }),
+      ],
+    },
+  ]);
+
+  expect(merged.length).toBe(2);
+  expect(merged[0]?.id).toBe("a-1");
+  expect(merged[1]?.id).toBe("b-1");
+});
+
+test("missing season/episode never collides with Special (S00E00) and isWeakMergeKey flags weak keys", () => {
+  const special = makeCard({
+    id: "sp-0",
+    title: "Special",
+    kind: "episode",
+    series: "Frieren",
+    season: 0,
+    episode: 0,
+    isSpecial: true,
+    providerIds: { Tmdb: "209867" },
+  });
+  const missingBothA = makeCard({
+    id: "ep-unknown-a",
+    title: "Special",
+    kind: "episode",
+    series: "Frieren",
+    sourceId: "srv-a",
+    userId: "u-a",
+    providerIds: { Tmdb: "209867" },
+  });
+  const missingBothB = makeCard({
+    id: "ep-unknown-b",
+    title: "Special",
+    kind: "episode",
+    series: "Frieren",
+    sourceId: "srv-b",
+    userId: "u-b",
+    providerIds: { Tmdb: "209867" },
+  });
+
+  const specialKey = computeWorkMergeKey(special);
+  const unknownKeyA = computeWorkMergeKey(missingBothA);
+  const unknownKeyB = computeWorkMergeKey(missingBothB);
+
+  expect(specialKey).toBe("tmdb:episode:209867:s0e0");
+  expect(unknownKeyA).not.toBe(specialKey);
+  expect(unknownKeyA).not.toBe(unknownKeyB);
+  expect(isWeakMergeKey(specialKey)).toBe(false);
+  expect(isWeakMergeKey(unknownKeyA)).toBe(true);
+  expect(isWeakMergeKey(computeWorkMergeKey(makeCard({ id: "m1", title: "Dune", year: 2021 })))).toBe(true);
 });

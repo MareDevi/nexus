@@ -76,6 +76,8 @@
     "discardChanges": "放弃修改",
     "keepEditing": "继续编辑",
     "switchMenuLabel": "切换服务器",
+    "allSources": "全部媒体源",
+    "allSourcesHint": "跨服务器聚合浏览",
     "wrongServerType": "服务器类型不匹配：目标地址看起来是 %{actual} 服务器，请切换类型后重试"
   },
   "library": {
@@ -157,7 +159,11 @@
     "searchClear": "清空搜索",
     "searchFilterAll": "全部",
     "searchRetry": "重新搜索",
-    "markUnplayed": "标记为未看过"
+    "markUnplayed": "标记为未看过",
+    "multiServerBrowseTitle": "跨服务器聚合浏览",
+    "multiServerBrowseHint": "将多个已连接服务器的继续观看、下一集、最近入库与媒体库合并浏览。",
+    "partialServersFailed": "部分服务器暂时无法连接：%{servers}",
+    "retryFailedServers": "重试失败项"
   },
   "diagnostics": {
     "all": "全部模块",

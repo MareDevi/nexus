@@ -56,6 +56,9 @@ export interface MediaCard {
   durationSeconds?: number;
   isFavorite?: boolean;
   isPlayed?: boolean;
+  lastPlayedDate?: string;
+  dateCreated?: string;
+  isSpecial?: boolean;
   sourceId?: string;
   sourceName?: string;
   serverKind?: "emby" | "jellyfin";

@@ -3,7 +3,9 @@ import { t } from "nsh/i18n";
 import { Button, Switch } from "nsh-shadcn";
 import {
   activeHiddenHomeLibraryIds,
+  multiServerBrowseEnabled,
   setHomeLibraryVisible,
+  setMultiServerBrowseEnabled,
   showAllHomeLibraries,
 } from "../../../lib/config";
 import { collections } from "../../media/catalog";
@@ -28,6 +30,29 @@ export function LibrarySection() {
             }}
           />
         ) : null}
+      </View>
+
+      <View class="border-t border-border/70 pt-5 gap-3">
+        <View class="flex-row items-center justify-between gap-4">
+          <View class="flex-1 min-w-0 gap-0.5">
+            <Text class="text-foreground font-semibold text-sm">
+              {t("library.multiServerBrowseTitle")}
+            </Text>
+            <Text class="text-muted-foreground text-xs">
+              {t("library.multiServerBrowseHint")}
+            </Text>
+          </View>
+          <Switch
+            checked={multiServerBrowseEnabled()}
+            size="sm"
+            accessibilityLabel={t("library.multiServerBrowseTitle")}
+            onCheckedChange={(e) => {
+              if (setMultiServerBrowseEnabled(e.checked)) {
+                void loadHomeFeed(true);
+              }
+            }}
+          />
+        </View>
       </View>
 
       <View class="border-t border-border/70 pt-5 gap-3">

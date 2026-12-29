@@ -18,9 +18,17 @@ export interface ServerSearchBatch {
   items: MediaCard[];
 }
 
+const PROVIDER_ID_FAMILIES: ReadonlyArray<readonly string[]> = [
+  ["tmdb", "tmdbid"],
+  ["imdb", "imdbid"],
+  ["tvdb", "tvdbid"],
+  ["bangumi", "bgm", "bgmid", "bangumiid"],
+  ["anilist", "anilistid"],
+];
+
 function lookupProviderId(
   providerIds: Record<string, string> | undefined,
-  keys: string[],
+  keys: readonly string[],
 ): string | null {
   if (!providerIds) return null;
   const lowered = new Map<string, string>();
@@ -36,6 +44,33 @@ function lookupProviderId(
   return null;
 }
 
+/**
+ * Returns true if two provider ID maps disagree on any same-kind external ID
+ * (TMDB, IMDb, TVDB, Bangumi, AniList). Conflicting candidates must never merge.
+ */
+export function hasConflictingProviderIds(
+  a?: Record<string, string>,
+  b?: Record<string, string>,
+): boolean {
+  if (!a || !b) return false;
+  for (const keys of PROVIDER_ID_FAMILIES) {
+    const valA = lookupProviderId(a, keys)?.toLowerCase();
+    const valB = lookupProviderId(b, keys)?.toLowerCase();
+    if (valA && valB && valA !== valB) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true for fallback title keys or episode keys with missing season/episode numbers.
+ */
+export function isWeakMergeKey(key: string): boolean {
+  if (key.startsWith("title:")) return true;
+  return /:s(?:u|\d+)eu(?::|$)|:sue(?:\d+|u)(?::|$)/.test(key);
+}
+
 function normalizeTitle(raw: string): string {
   return raw
     .trim()
@@ -46,12 +81,23 @@ function normalizeTitle(raw: string): string {
 /**
  * Computes a deterministic cross-server merge key for a work.
  * Priority: TMDB > IMDb > TVDB > normalized title + year (+ season/episode for episodes).
+ * Missing season/episode numbers are encoded with explicit `u` markers plus an item-unique suffix
+ * so they never collide with specials (S00E00) or other unnumbered episodes.
  */
 export function computeWorkMergeKey(card: MediaCard): string {
-  const episodeSuffix =
-    card.kind === "episode"
-      ? `:s${card.season ?? 0}e${card.episode ?? 0}`
-      : "";
+  let episodeSuffix = "";
+  if (card.kind === "episode") {
+    const hasSeason = typeof card.season === "number" && Number.isFinite(card.season);
+    const hasEpisode = typeof card.episode === "number" && Number.isFinite(card.episode);
+    if (hasSeason && hasEpisode) {
+      episodeSuffix = `:s${card.season}e${card.episode}`;
+    } else {
+      const sPart = hasSeason ? String(card.season) : "u";
+      const ePart = hasEpisode ? String(card.episode) : "u";
+      const itemUnique = `${card.sourceId ?? ""}:${card.userId ?? ""}:${card.id}`;
+      episodeSuffix = `:s${sPart}e${ePart}:item:${itemUnique}`;
+    }
+  }
 
   const tmdb = lookupProviderId(card.providerIds, ["tmdb", "tmdbid"]);
   if (tmdb) return `tmdb:${card.kind}:${tmdb.toLowerCase()}${episodeSuffix}`;
@@ -90,12 +136,13 @@ export function mergeAggregatedCards(
   interface Group {
     primary: MediaCard;
     primaryScore: number;
+    cards: MediaCard[];
     sources: MergedWorkSource[];
     seenSourceItem: Set<string>;
   }
 
-  const groups = new Map<string, Group>();
-  const order: string[] = [];
+  const groupsByKey = new Map<string, Group[]>();
+  const allGroups: Group[] = [];
 
   for (const batch of batches) {
     const { sourceId, sourceName, serverKind, userId } = batch.target;
@@ -126,30 +173,42 @@ export function mergeAggregatedCards(
       const dedupToken = sourceItemKey(sourceEntry);
       const score = cardRichnessScore(tagged, activeServerId);
 
-      const existing = groups.get(key);
-      if (!existing) {
-        order.push(key);
-        groups.set(key, {
+      const candidates = groupsByKey.get(key) ?? [];
+      const compatible = candidates.find(
+        (g) =>
+          (tagged.kind !== "episode" ||
+            Boolean(g.primary.isSpecial) === Boolean(tagged.isSpecial)) &&
+          !g.cards.some((existingCard) =>
+            hasConflictingProviderIds(existingCard.providerIds, tagged.providerIds),
+          ),
+      );
+
+      if (!compatible) {
+        const created: Group = {
           primary: tagged,
           primaryScore: score,
+          cards: [tagged],
           sources: [sourceEntry],
           seenSourceItem: new Set([dedupToken]),
-        });
+        };
+        candidates.push(created);
+        groupsByKey.set(key, candidates);
+        allGroups.push(created);
       } else {
-        if (!existing.seenSourceItem.has(dedupToken)) {
-          existing.seenSourceItem.add(dedupToken);
-          existing.sources.push(sourceEntry);
+        compatible.cards.push(tagged);
+        if (!compatible.seenSourceItem.has(dedupToken)) {
+          compatible.seenSourceItem.add(dedupToken);
+          compatible.sources.push(sourceEntry);
         }
-        if (score > existing.primaryScore) {
-          existing.primary = tagged;
-          existing.primaryScore = score;
+        if (score > compatible.primaryScore) {
+          compatible.primary = tagged;
+          compatible.primaryScore = score;
         }
       }
     }
   }
 
-  return order.map((key) => {
-    const g = groups.get(key)!;
+  return allGroups.map((g) => {
     const sortedSources = [...g.sources].sort((a, b) => {
       if (activeServerId) {
         if (a.sourceId === activeServerId && b.sourceId !== activeServerId) return -1;
