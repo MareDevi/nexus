@@ -5,6 +5,10 @@ import {
   sanitizeShaderPreferences,
   type ShaderPreferences,
 } from "./shaders";
+import {
+  isVersionSelectionMode,
+  type VersionSelectionMode,
+} from "../detail/versionDecision";
 
 export type HwdecMode =
   | "auto-safe"
@@ -66,6 +70,7 @@ export function sanitizeHwdecForPlatform(
 
 export interface CommonPlaybackPreferences {
   shaders?: ShaderPreferences;
+  defaultVersionMode?: VersionSelectionMode;
   autoPlayNext: boolean;
   skipIntroEnabled: boolean;
   autoSkipIntro: boolean;
@@ -101,6 +106,7 @@ export const playbackSkipIntroEnabled = signal<boolean>(true);
 export const playbackAutoSkipIntro = signal<boolean>(false);
 export const playbackNoticeSeconds = signal<number>(15);
 export const playbackCountdownSeconds = signal<number>(10);
+export const playbackVersionMode = signal<VersionSelectionMode>("balanced");
 
 export function snapshotCommonPlaybackPreferences(): CommonPlaybackPreferences {
   const shaders = playbackShaders();
@@ -110,6 +116,7 @@ export function snapshotCommonPlaybackPreferences(): CommonPlaybackPreferences {
     shaders.customPresets.length === 0;
   return {
     ...(isDefaultShaders ? {} : { shaders }),
+    ...(playbackVersionMode() === "balanced" ? {} : { defaultVersionMode: playbackVersionMode() }),
     autoPlayNext: playbackAutoPlayNext(),
     skipIntroEnabled: playbackSkipIntroEnabled(),
     autoSkipIntro: playbackAutoSkipIntro(),
@@ -150,11 +157,15 @@ export function hydratePlaybackPreferences(
 
   if (!common) {
     playbackShaders.set(defaultShaderPreferences());
+    playbackVersionMode.set("balanced");
     playbackAutoPlayNext.set(true);
     playbackSkipIntroEnabled.set(true);
     playbackAutoSkipIntro.set(false);
   } else {
     playbackShaders.set(sanitizeShaderPreferences(common.shaders));
+    playbackVersionMode.set(
+      isVersionSelectionMode(common.defaultVersionMode) ? common.defaultVersionMode : "balanced",
+    );
     playbackAutoPlayNext.set(typeof common.autoPlayNext === "boolean" ? common.autoPlayNext : true);
     playbackSkipIntroEnabled.set(
       typeof common.skipIntroEnabled === "boolean" ? common.skipIntroEnabled : true,

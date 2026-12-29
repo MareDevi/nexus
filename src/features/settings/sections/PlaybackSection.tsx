@@ -13,14 +13,35 @@ import {
   playbackNoticeSeconds,
   playbackSkipIntroEnabled,
   playbackSubFontsDir,
+  playbackVersionMode,
   type HwdecMode,
 } from "../../player/preferences";
+import type { VersionSelectionMode } from "../../detail/versionDecision";
+
+const VERSION_MODE_OPTIONS: ReadonlyArray<{
+  value: VersionSelectionMode;
+  labelKey:
+    | "settings.versionModeBalanced"
+    | "settings.versionModeQuality"
+    | "settings.versionModeAudio"
+    | "settings.versionModeAsk";
+}> = [
+  { value: "balanced", labelKey: "settings.versionModeBalanced" },
+  { value: "quality", labelKey: "settings.versionModeQuality" },
+  { value: "audio", labelKey: "settings.versionModeAudio" },
+  { value: "ask", labelKey: "settings.versionModeAsk" },
+];
 
 export function PlaybackSection() {
   const pickingDir = signal<"mpv" | "fonts" | null>(null);
 
   function handleHwdec(mode: HwdecMode) {
     playbackHwdec.set(mode);
+    persistAppConfig();
+  }
+
+  function handleVersionMode(mode: VersionSelectionMode) {
+    playbackVersionMode.set(mode);
     persistAppConfig();
   }
 
@@ -72,6 +93,23 @@ export function PlaybackSection() {
               size="sm"
               variant={playbackHwdec() === opt.value ? "default" : "outline"}
               onPress={() => handleHwdec(opt.value)}
+            />
+          ))}
+        </View>
+      </View>
+
+      <View class="border-t border-border/70 pt-5 gap-3">
+        <View class="gap-0.5">
+          <Text class="text-foreground font-medium text-sm">{t("settings.defaultVersionMode")}</Text>
+          <Text class="text-muted-foreground text-xs">{t("settings.defaultVersionModeHint")}</Text>
+        </View>
+        <View class="flex-row flex-wrap gap-2">
+          {VERSION_MODE_OPTIONS.map((opt) => (
+            <Button
+              label={t(opt.labelKey)}
+              size="sm"
+              variant={playbackVersionMode() === opt.value ? "default" : "outline"}
+              onPress={() => handleVersionMode(opt.value)}
             />
           ))}
         </View>

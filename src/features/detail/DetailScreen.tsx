@@ -30,9 +30,31 @@ import {
   type EmbyMediaItem,
 } from "../../lib/emby/media";
 import { activeServer } from "../../lib/emby/store";
+import { multiServerBrowseEnabled, savedServers } from "../../lib/config";
 import { resolveServerForSource } from "../../lib/emby/sourceSession";
 import { resolveServerKind } from "../../lib/emby/types";
-import { resolveActiveRouteUrl } from "../../lib/mediabrowser/routes";
+import {
+  getRouteMetrics,
+  resolveActiveRoute,
+  resolveActiveRouteUrl,
+} from "../../lib/mediabrowser/routes";
+import { computeWorkMergeKey, isWeakMergeKey } from "../search/aggregate";
+import { playbackVersionMode } from "../player/preferences";
+import { playerCurrentItem, playerSourceUnavailable } from "../player/store";
+import {
+  buildCandidatesFromItem,
+  evaluateVersionDecision,
+  versionCandidateKey,
+  type BandwidthStatus,
+  type ThroughputSample,
+  type VersionSelectionOrigin,
+} from "./versionDecision";
+import {
+  clearPinnedWorkVersion,
+  getLastPlayedItemVersion,
+  getPinnedWorkVersion,
+  setPinnedWorkVersion,
+} from "./versionPreferences";
 import {
   getTrackerAdapter,
   TRACKER_ORDER,
@@ -94,6 +116,7 @@ export function DetailScreen(props: DetailScreenProps) {
   const selectedSubIdx = signal<string | null>(null);
   const selectedSeason = signal<number | null>(null);
   const selectedEpisodeId = signal<string | null>(null);
+  const compareExpanded = signal<boolean | null>(null);
   const edit = signal<ReturnType<typeof beginTrackerEdit>>(null);
   const binding = signal<{ id: TrackerId; context: ReturnType<typeof detailTrackerContext> } | null>(null);
   let searchVersion = 0;
@@ -214,9 +237,91 @@ export function DetailScreen(props: DetailScreenProps) {
                 : null;
             const playableTarget = activeEpisode ?? item;
 
+            const fallbackServer = activeServer();
+            const effectiveSource: SourceIdentity = currentDetailSource ?? {
+              sourceId: fallbackServer?.id ?? "unknown",
+              sourceName: fallbackServer?.name ?? "",
+              serverKind,
+              userId: fallbackServer?.userId ?? "",
+            };
+
+            const workKey = computeWorkMergeKey({
+              id: playableTarget.Id,
+              title: playableTarget.Name,
+              kind:
+                playableTarget.Type === "Episode"
+                  ? "episode"
+                  : playableTarget.Type === "Series"
+                    ? "series"
+                    : playableTarget.Type === "Movie"
+                      ? "movie"
+                      : "other",
+              series: playableTarget.SeriesName ?? (activeEpisode ? item.Name : undefined),
+              season: activeEpisode ? playableTarget.ParentIndexNumber : undefined,
+              episode: activeEpisode ? playableTarget.IndexNumber : undefined,
+              year: playableTarget.ProductionYear ?? item.ProductionYear,
+              sourceId: effectiveSource.sourceId,
+              userId: effectiveSource.userId,
+              providerIds: playableTarget.ProviderIds ?? item.ProviderIds,
+              image: () => null,
+            });
+            const canPinWork = !isWeakMergeKey(workKey);
+            const pinnedRef = canPinWork ? getPinnedWorkVersion(workKey) : null;
+            const lastPlayedRef = getLastPlayedItemVersion({
+              sourceId: effectiveSource.sourceId,
+              userId: effectiveSource.userId,
+              itemId: playableTarget.Id,
+            });
+
+            const throughputMbpsBySource: Record<string, ThroughputSample> = {};
+            for (const srv of savedServers()) {
+              const route = resolveActiveRoute(srv);
+              const metrics = getRouteMetrics(srv.id, route.id);
+              if (metrics?.throughputMbps && metrics.lastCheckedAt) {
+                throughputMbpsBySource[srv.id] = {
+                  mbps: metrics.throughputMbps,
+                  sampledAt: metrics.lastCheckedAt,
+                };
+              }
+            }
+
+            const rawCandidates = buildCandidatesFromItem(effectiveSource, playableTarget);
+            const explicitKey =
+              selectedSourceId() && rawCandidates.some((c) => c.mediaSourceId === selectedSourceId())
+                ? versionCandidateKey(
+                    { ...effectiveSource, itemId: playableTarget.Id },
+                    selectedSourceId()!,
+                  )
+                : null;
+            const sourceOrder = savedServers().map((s) => s.id);
+            const resumeTicks = playableTarget.UserData?.PlaybackPositionTicks ?? 0;
+
+            const decision = evaluateVersionDecision(rawCandidates, {
+              mode: playbackVersionMode(),
+              intent: resumeTicks > 0 ? "resume" : "fromStart",
+              explicitKey,
+              pinnedRef,
+              lastPlayedRef,
+              sourceOrder,
+              throughputMbpsBySource,
+            });
+            const fromStartDecision =
+              resumeTicks > 0
+                ? evaluateVersionDecision(rawCandidates, {
+                    mode: playbackVersionMode(),
+                    intent: "fromStart",
+                    explicitKey,
+                    pinnedRef,
+                    lastPlayedRef,
+                    sourceOrder,
+                    throughputMbpsBySource,
+                  })
+                : decision;
+
             const sources = playableTarget.MediaSources ?? [];
-            const activeSource =
-              sources.find((s) => s.Id === selectedSourceId()) ?? sources[0] ?? null;
+            const activeSource = decision.selected
+              ? (sources.find((s) => s.Id === decision.selected!.candidate.mediaSourceId) ?? null)
+              : null;
             const streams = activeSource?.MediaStreams ?? [];
             const videoStream = streams.find((s) => s.Type === "Video");
             const audioStreams = streams.filter((s) => s.Type === "Audio");
@@ -239,6 +344,15 @@ export function DetailScreen(props: DetailScreenProps) {
               })),
             ];
 
+            const defaultAudioVal =
+              decision.selected?.recommendedAudioIndex !== undefined
+                ? String(decision.selected.recommendedAudioIndex)
+                : (audioOptions[0]?.value ?? null);
+            const defaultSubVal =
+              decision.selected?.recommendedSubtitleIndex !== undefined
+                ? String(decision.selected.recommendedSubtitleIndex)
+                : (subOptions[1]?.value ?? "off");
+
             const actors = (item.People ?? []).filter((p) => p.Type === "Actor").slice(0, 18);
             const directors = (item.People ?? [])
               .filter((p) => p.Type === "Director")
@@ -248,7 +362,6 @@ export function DetailScreen(props: DetailScreenProps) {
             const studios = (item.Studios ?? []).map((s) => s.Name).slice(0, 4);
             const externalLinks = item.ExternalUrls ?? [];
 
-            const resumeTicks = playableTarget.UserData?.PlaybackPositionTicks ?? 0;
             const isFav = Boolean(item.UserData?.IsFavorite);
             const isPlayed = Boolean(item.UserData?.Played);
 
@@ -264,18 +377,49 @@ export function DetailScreen(props: DetailScreenProps) {
             if (runtime) metaItems.push(runtime);
             if (item.OfficialRating) metaItems.push(item.OfficialRating);
 
-            const buildPlaySelection = (fromStart: boolean) => ({
-              sourceId: activeSource?.Id,
-              audioIndex: selectedAudioIdx() ? Number(selectedAudioIdx()) : undefined,
-              subtitleIndex:
-                selectedSubIdx() === "off"
-                  ? ("off" as const)
-                  : selectedSubIdx()
-                    ? Number(selectedSubIdx())
-                    : undefined,
-              fromStart,
-              targetSource: currentDetailSource ?? undefined,
-            });
+            const buildPlaySelection = (fromStart: boolean) => {
+              const targetDecision = fromStart ? fromStartDecision : decision;
+              const targetSelected = targetDecision.selected;
+              return {
+                sourceId: targetSelected?.candidate.mediaSourceId ?? activeSource?.Id,
+                audioIndex: selectedAudioIdx()
+                  ? Number(selectedAudioIdx())
+                  : targetSelected?.recommendedAudioIndex,
+                subtitleIndex:
+                  selectedSubIdx() === "off"
+                    ? ("off" as const)
+                    : selectedSubIdx()
+                      ? Number(selectedSubIdx())
+                      : targetSelected?.recommendedSubtitleIndex,
+                fromStart,
+                targetSource: currentDetailSource ?? undefined,
+              };
+            };
+
+            const bandwidthLabel = (status: BandwidthStatus): string => {
+              if (status === "sufficient") return t("detail.bandwidthSufficient");
+              if (status === "risk") return t("detail.bandwidthRisk");
+              return t("detail.bandwidthUnknown");
+            };
+
+            const originLabel = (origin: VersionSelectionOrigin): string => {
+              if (origin === "pinned") return t("detail.versionPinned");
+              if (origin === "resume-last-played") return t("detail.versionLastPlayed");
+              if (origin === "explicit") return t("detail.versionExplicit");
+              if (origin === "recommended") return t("detail.versionRecommended");
+              return "";
+            };
+
+            const unavailableInfo = playerSourceUnavailable();
+            const showUnavailableNotice = Boolean(
+              unavailableInfo &&
+                (!playerCurrentItem() || playerCurrentItem()?.Id === playableTarget.Id),
+            );
+            const showCompareToggle =
+              decision.candidates.length > 1 ||
+              (multiServerBrowseEnabled() && detailMergedSources().length > 1);
+            const isCompareOpen =
+              compareExpanded() !== null ? compareExpanded()! : decision.shouldPromptCompare;
 
             return (
               <View style={{ width: "100%", gap: 36 }}>
@@ -459,14 +603,63 @@ export function DetailScreen(props: DetailScreenProps) {
 
                     {sources.length > 0 ? (
                       <View style={{ gap: 8, maxWidth: 960 }}>
-                        {activeEpisode ? (
-                          <Text class="text-foreground/75" style={{ fontSize: 12 }}>
-                            {t("detail.currentEpisode", {
-                              episode: activeEpTag ? `${activeEpTag} · ` : "",
-                              name: activeEpisode.Name,
-                            })}
-                          </Text>
+                        {showUnavailableNotice ? (
+                          <View class="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2">
+                            <Text class="text-xs text-destructive">
+                              {t("detail.sourceUnavailableNotice")}
+                            </Text>
+                          </View>
                         ) : null}
+
+                        {decision.status === "conflict" ? (
+                          <View class="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2">
+                            <Text class="text-xs text-destructive">
+                              {t("detail.versionConflictNotice", {
+                                reasons: decision.conflicts.join(", "),
+                              })}
+                            </Text>
+                          </View>
+                        ) : null}
+
+                        <View class="flex-row items-center justify-between gap-3">
+                          {activeEpisode ? (
+                            <Text class="text-xs text-foreground/75">
+                              {t("detail.currentEpisode", {
+                                episode: activeEpTag ? `${activeEpTag} · ` : "",
+                                name: activeEpisode.Name,
+                              })}
+                            </Text>
+                          ) : (
+                            <View />
+                          )}
+                          <View class="flex-row items-center gap-2">
+                            {decision.selected ? (
+                              <Text class="text-xs text-foreground/70">
+                                {[
+                                  originLabel(decision.selectionOrigin),
+                                  bandwidthLabel(decision.selected.bandwidthStatus),
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </Text>
+                            ) : null}
+                            {showCompareToggle ? (
+                              <Button
+                                label={
+                                  isCompareOpen
+                                    ? t("detail.hideCompareVersions")
+                                    : t("detail.compareVersions", {
+                                        count: decision.candidates.length,
+                                      })
+                                }
+                                size="sm"
+                                variant="outline"
+                                onPress={() => compareExpanded.set(!isCompareOpen)}
+                              />
+                            ) : null}
+                          </View>
+                        </View>
+
                         <View style={{ flexDirection: "row", gap: 16 }}>
                           <View style={{ flex: 1, gap: 5 }}>
                             <Text class="text-foreground/65" style={{ fontSize: 11 }}>
@@ -490,7 +683,7 @@ export function DetailScreen(props: DetailScreenProps) {
                             </Text>
                             <Select
                               items={audioOptions}
-                              value={selectedAudioIdx() ?? (audioOptions[0]?.value ?? null)}
+                              value={selectedAudioIdx() ?? defaultAudioVal}
                               size="sm"
                               placeholder={t("detail.defaultAudioTrack")}
                               onValueChange={(e) => selectedAudioIdx.set(e.value)}
@@ -502,13 +695,139 @@ export function DetailScreen(props: DetailScreenProps) {
                             </Text>
                             <Select
                               items={subOptions}
-                              value={selectedSubIdx() ?? (subOptions[1]?.value ?? "off")}
+                              value={selectedSubIdx() ?? defaultSubVal}
                               size="sm"
                               placeholder={t("detail.defaultSubtitleTrack")}
                               onValueChange={(e) => selectedSubIdx.set(e.value)}
                             />
                           </View>
                         </View>
+
+                        {showCompareToggle && isCompareOpen ? (
+                          <View class="rounded-md border border-border bg-card/80 p-3 gap-2">
+                            {decision.candidates.map((ev) => {
+                              const cand = ev.candidate;
+                              const isSelected = decision.selected?.candidate.key === cand.key;
+                              const isPinned = Boolean(
+                                pinnedRef &&
+                                  pinnedRef.sourceId === cand.source.sourceId &&
+                                  pinnedRef.userId === cand.source.userId &&
+                                  pinnedRef.itemId === cand.itemId &&
+                                  pinnedRef.mediaSourceId === cand.mediaSourceId,
+                              );
+                              const videoSpec = [
+                                cand.video?.height ? `${cand.video.height}p` : "",
+                                cand.video?.dolbyVisionProfile
+                                  ? `DV ${cand.video.dolbyVisionProfile}`
+                                  : (cand.video?.videoRange ?? ""),
+                                cand.video?.codec?.toUpperCase() ?? "",
+                              ]
+                                .filter(Boolean)
+                                .join(" · ");
+                              const primaryCandAudio =
+                                cand.audioTracks.find((a) => a.isDefault) ?? cand.audioTracks[0];
+                              const audioSpec = primaryCandAudio
+                                ? [
+                                    primaryCandAudio.codec?.toUpperCase() ?? "",
+                                    primaryCandAudio.channels
+                                      ? `${primaryCandAudio.channels}ch`
+                                      : "",
+                                    primaryCandAudio.language ?? "",
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" ")
+                                : "";
+                              const bitrateText = cand.totalBitrateMbps
+                                ? `${cand.totalBitrateMbps.toFixed(1)} Mbps`
+                                : "";
+
+                              return (
+                                <View
+                                  class={
+                                    isSelected
+                                      ? "rounded-md border border-primary bg-muted/40 p-2.5 gap-1.5"
+                                      : "rounded-md border border-border/60 p-2.5 gap-1.5"
+                                  }
+                                >
+                                  <View class="flex-row items-center justify-between gap-2">
+                                    <View class="flex-1 min-w-0 gap-0.5">
+                                      <Text class="text-xs font-medium text-foreground line-clamp-1">
+                                        {[cand.source.sourceName, cand.label]
+                                          .filter(Boolean)
+                                          .join(" · ")}
+                                      </Text>
+                                      <Text class="text-xs text-muted-foreground line-clamp-1">
+                                        {[
+                                          videoSpec,
+                                          audioSpec,
+                                          bitrateText,
+                                          bandwidthLabel(ev.bandwidthStatus),
+                                        ]
+                                          .filter(Boolean)
+                                          .join(" · ")}
+                                      </Text>
+                                      {ev.constraintFailures.length > 0 ? (
+                                        <Text class="text-xs text-destructive">
+                                          {ev.constraintFailures.join(", ")}
+                                        </Text>
+                                      ) : null}
+                                    </View>
+                                    <View class="flex-row items-center gap-1.5">
+                                      <Button
+                                        label={
+                                          isSelected
+                                            ? t("detail.selectedVersion")
+                                            : t("detail.selectVersion")
+                                        }
+                                        size="sm"
+                                        variant={isSelected ? "secondary" : "outline"}
+                                        disabled={!ev.eligible || isSelected}
+                                        onPress={() => {
+                                          selectedSourceId.set(cand.mediaSourceId);
+                                          selectedAudioIdx.set(null);
+                                          selectedSubIdx.set(null);
+                                        }}
+                                      />
+                                      <Button
+                                        label={
+                                          isPinned
+                                            ? t("detail.unpinVersion")
+                                            : t("detail.pinVersion")
+                                        }
+                                        size="sm"
+                                        variant={isPinned ? "default" : "ghost"}
+                                        disabled={!canPinWork}
+                                        onPress={() => {
+                                          if (isPinned) {
+                                            if (clearPinnedWorkVersion(workKey)) {
+                                              toast(t("detail.versionUnpinnedToast"));
+                                            }
+                                          } else {
+                                            const ok = setPinnedWorkVersion(workKey, {
+                                              sourceId: cand.source.sourceId,
+                                              userId: cand.source.userId,
+                                              serverKind: cand.source.serverKind,
+                                              itemId: cand.itemId,
+                                              mediaSourceId: cand.mediaSourceId,
+                                            });
+                                            if (ok) {
+                                              toast(t("detail.versionPinnedToast"));
+                                            }
+                                          }
+                                        }}
+                                      />
+                                    </View>
+                                  </View>
+                                </View>
+                              );
+                            })}
+                            {!canPinWork ? (
+                              <Text class="text-xs text-muted-foreground">
+                                {t("detail.versionPinWeakHint")}
+                              </Text>
+                            ) : null}
+                          </View>
+                        ) : null}
                       </View>
                     ) : null}
                   </View>
@@ -531,7 +850,13 @@ export function DetailScreen(props: DetailScreenProps) {
                                   label={num === 0 ? t("detail.specials") : t("detail.seasonNumber", { number: num })}
                                   size="sm"
                                   variant={activeSeason === num ? "secondary" : "ghost"}
-                                  onPress={() => selectedSeason.set(num)}
+                                  onPress={() => {
+                                    selectedSeason.set(num);
+                                    selectedEpisodeId.set(null);
+                                    selectedSourceId.set(null);
+                                    selectedAudioIdx.set(null);
+                                    selectedSubIdx.set(null);
+                                  }}
                                 />
                               ))}
                             </View>

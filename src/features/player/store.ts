@@ -63,6 +63,7 @@ import {
   playbackNoticeSeconds,
   playbackSkipIntroEnabled,
 } from "./preferences";
+import { recordLastPlayedItemVersion } from "../detail/versionPreferences";
 
 export const SPEED_PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as const;
 
@@ -713,6 +714,17 @@ export async function startPlaybackSession(
 
     endingSession = false;
     playerPlan.set(plan);
+    recordLastPlayedItemVersion({
+      sourceId: task.sourceRef.sourceId,
+      userId: task.sourceRef.userId,
+      itemId: task.sourceRef.itemId,
+      mediaSourceId: plan.mediaSourceId,
+      audioIndex: plan.initialAudioEmbyIndex ?? undefined,
+      subtitleIndex:
+        plan.initialSubtitleMpvId === "no"
+          ? "off"
+          : (plan.initialSubtitleEmbyIndex ?? undefined),
+    });
     playerSkipSegments.set(
       preloaded && preloaded.skipSegments.length > 0
         ? preloaded.skipSegments

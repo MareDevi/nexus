@@ -55,6 +55,7 @@ import {
   setActiveRouteForServer,
 } from "../mediabrowser/routes";
 import { shouldReauthenticateOnEdit } from "../../features/servers/serverEdit";
+import { purgeVersionSelectionsForAccount } from "../../features/detail/versionPreferences";
 
 export const activeLibraryViews = signal<EmbyLibraryView[]>([]);
 export const discoveredServers = signal<DiscoveredEmbyServer[]>([]);
@@ -375,6 +376,7 @@ export function removeSavedServer(serverId: string, kind?: MediaServerKind): voi
     return;
   }
   invalidateAccountGeneration(removed.id, removed.userId);
+  purgeVersionSelectionsForAccount(removed.id, removed.userId);
   if (wasActive) {
     endSourceSession?.();
     changeTrackerSource(null);

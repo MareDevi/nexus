@@ -38,6 +38,12 @@ import {
   snapshotClassificationOverrides,
   type ClassificationOverridesSnapshot,
 } from "../features/media/catalogIndex";
+import {
+  hydrateVersionSelections,
+  snapshotVersionSelections,
+  VERSION_SELECTIONS_SETTING_KEY,
+  type VersionSelectionsSnapshot,
+} from "../features/detail/versionPreferences";
 
 type Language = "zh-CN" | "en" | null;
 export const language = signal<Language>(null);
@@ -53,6 +59,7 @@ export const SETTINGS_NS = {
   multiServerBrowse: "library.multi_server_browse",
   tmdbEnrichment: "metadata.tmdb_enabled",
   classificationOverrides: CLASSIFICATION_OVERRIDES_SETTING_KEY,
+  versionSelections: VERSION_SELECTIONS_SETTING_KEY,
 } as const;
 
 export const SOURCE_SETTINGS_NS = {
@@ -299,6 +306,11 @@ export function persistAppConfig(): boolean {
       SETTINGS_NS.classificationOverrides,
       snapshotClassificationOverrides(),
     ) &&
+    writeJsonSetting(
+      "global",
+      SETTINGS_NS.versionSelections,
+      snapshotVersionSelections(),
+    ) &&
     writeJsonSetting("device", SETTINGS_NS.deviceIdentity, { deviceId });
   if (!ok) {
     toast(t("config.saveFailed"));
@@ -378,6 +390,12 @@ export function bootstrapAppState(): void {
       Partial<ClassificationOverridesSnapshot>
     >("global", SETTINGS_NS.classificationOverrides);
     hydrateClassificationOverrides(savedClassificationOverrides);
+
+    const savedVersionSelections = readJsonSetting<Partial<VersionSelectionsSnapshot>>(
+      "global",
+      SETTINGS_NS.versionSelections,
+    );
+    hydrateVersionSelections(savedVersionSelections);
   } catch {
     savedSources.set([]);
     savedServers.set([]);
@@ -385,6 +403,7 @@ export function bootstrapAppState(): void {
     multiServerBrowseEnabled.set(false);
     tmdbEnrichmentEnabled.set(false);
     hydrateClassificationOverrides(null);
+    hydrateVersionSelections(null);
     hydrateThemePreferences(null);
     hydratePlaybackPreferences(null, null);
     hydrateTrackerSettings(null);
