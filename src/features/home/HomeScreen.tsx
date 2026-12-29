@@ -1,8 +1,17 @@
-import { cardFeedback, heroBackdropMask, heroDotStyle, heroMotion, transition } from "../../theme/motion";
-import { notifyPageScroll, uiLayout } from "../../theme/layout";
+import {
+  cardFeedback,
+  heroBackdropMask,
+  heroDotFillStyle,
+  heroDotStyle,
+  heroDotTrackStyle,
+  heroMotion,
+  transition,
+} from "../../theme/motion";
+import { heroBannerHeight, notifyPageScroll, uiLayout } from "../../theme/layout";
 import { t } from "nsh/i18n";
 import { mediaLayout } from "../../theme/media";
-import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
+import { Image, Scroll, Text, View, cleanup, effect, lifecycle, signal, windowSize } from "nsh";
+import { createHeroCarouselController } from "./heroCarousel";
 import { Button, PopoverContent, Skeleton, Switch } from "nsh-shadcn";
 import { MotionPopover } from "../../components/MotionPopover";
 import {
@@ -71,6 +80,7 @@ export function HomeScreen(props: HomeScreenProps) {
     heroDirection.set(direction);
     browsePosition.hero = index;
     heroIndex.set(index);
+    carousel.reset();
   }
 
   function shelfPosition(key: string) {
@@ -101,7 +111,7 @@ export function HomeScreen(props: HomeScreenProps) {
     ));
   }
 
-  const heroHeight = () => Math.max(580, Math.round(windowSize().height * 0.62));
+  const heroHeight = () => heroBannerHeight(windowSize().height);
 
   const featuredItems = (): MediaCard[] => {
     const pool = [...resumeCards(), ...latestCards()];
@@ -115,6 +125,27 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     return unique;
   };
+
+  const carousel = createHeroCarouselController({
+    onAdvance: () => {
+      const list = featuredItems();
+      if (list.length <= 1) return;
+      heroDirection.set(1);
+      const next = (heroIndex() + 1) % list.length;
+      browsePosition.hero = next;
+      heroIndex.set(next);
+    },
+  });
+
+  carousel.setScrolledAway(browsePosition.home > heroHeight() * uiLayout.heroBanner.scrollPauseRatio);
+  effect(() => {
+    carousel.setItemCount(featuredItems().length);
+  });
+  effect(() => {
+    carousel.setFocused(lifecycle() === "active");
+  });
+  const stopCarousel = carousel.start();
+  cleanup(stopCarousel);
 
   const activeHero = () => {
     const list = featuredItems();
@@ -136,6 +167,7 @@ export function HomeScreen(props: HomeScreenProps) {
       contentOffset={{ y: browsePosition.home }}
       onScroll={e => {
         browsePosition.home = e.offset.y;
+        carousel.setScrolledAway(e.offset.y > heroHeight() * uiLayout.heroBanner.scrollPauseRatio);
         notifyPageScroll();
         props.onScrolledChange?.(e.offset.y > uiLayout.scrollThreshold);
       }}
@@ -172,6 +204,8 @@ export function HomeScreen(props: HomeScreenProps) {
                 return (
                   <View
                     class="bg-background"
+                    onMouseEnter={() => carousel.setHovered(true)}
+                    onMouseLeave={() => carousel.setHovered(false)}
                     style={{
                       width: "100%",
                       height: heroHeight(),
@@ -294,15 +328,26 @@ export function HomeScreen(props: HomeScreenProps) {
                             {list.map((heroEntry, idx) => {
                               const currentIdx = heroIndex() % list.length;
                               const active = idx === currentIdx;
-                              return (
+                              return active ? (
+                                <View
+                                  focusable
+                                  accessibilityLabel={heroEntry.title}
+                                  class="bg-foreground/30"
+                                  style={heroDotTrackStyle(true)}
+                                  onPress={() => carousel.reset()}
+                                >
+                                  <View
+                                    class="bg-foreground"
+                                    style={heroDotFillStyle(carousel.progress())}
+                                  />
+                                </View>
+                              ) : (
                                 <View
                                   focusable
                                   accessibilityLabel={heroEntry.title}
                                   class="bg-foreground"
-                                  style={heroDotStyle(active)}
-                                  onPress={() => {
-                                    if (!active) selectHero(idx, idx > currentIdx ? 1 : -1);
-                                  }}
+                                  style={heroDotStyle(false)}
+                                  onPress={() => selectHero(idx, idx > currentIdx ? 1 : -1)}
                                 />
                               );
                             })}

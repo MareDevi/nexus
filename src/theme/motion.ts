@@ -265,13 +265,38 @@ export const heroBackdropMask =
 
 export function heroDotStyle(active: boolean) {
   return {
-    width: active ? 20 : 6,
-    height: 6,
+    width: active ? 24 : 6,
+    height: 4,
     borderRadius: 99,
     opacity: active ? 0.95 : 0.4,
+    overflow: "hidden" as const,
     transitionProperty: "width, opacity",
     transitionDuration: reducedMotion() ? 0 : duration.accent,
     transitionTimingFunction: "ease-out",
+  } as const;
+}
+
+export function heroDotTrackStyle(active: boolean) {
+  return {
+    width: active ? 24 : 6,
+    height: 4,
+    borderRadius: 99,
+    overflow: "hidden" as const,
+    transitionProperty: "width",
+    transitionDuration: reducedMotion() ? 0 : duration.accent,
+    transitionTimingFunction: "ease-out",
+  } as const;
+}
+
+export function heroDotFillStyle(progress: number) {
+  const clamped = Math.max(0, Math.min(1, progress));
+  return {
+    height: 4,
+    width: `${Math.round(clamped * 100)}%` as `${number}%`,
+    borderRadius: 99,
+    transitionProperty: "width",
+    transitionDuration: reducedMotion() ? 0 : 120,
+    transitionTimingFunction: "linear",
   } as const;
 }
 

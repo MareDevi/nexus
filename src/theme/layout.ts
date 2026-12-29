@@ -1,10 +1,19 @@
 export const uiLayout = {
+  heroBanner: {
+    minHeight: 580,
+    viewportRatio: 0.62,
+    scrollPauseRatio: 0.5,
+  },
   settingsPage: {
     sidebarWidth: 230,
-    contentMaxWidth: 720,
+    primaryColWidth: 160,
+    primaryColNarrowWidth: 136,
+    secondaryColWidth: 224,
+    secondaryColNarrowWidth: 184,
+    contentMaxWidth: 760,
     inspectorWidth: 380,
-    narrowBreakpoint: 900,
-    swatchDotSize: 16,
+    narrowBreakpoint: 860,
+    swatchDotSize: 14,
   },
   settingsModal: {
     maxWidth: 880,
@@ -54,4 +63,11 @@ export function subscribePageScroll(listener: () => void): () => void {
 
 export function notifyPageScroll(): void {
   for (const listener of pageScrollListeners) listener();
+}
+
+export function heroBannerHeight(viewportHeight: number): number {
+  return Math.max(
+    uiLayout.heroBanner.minHeight,
+    Math.round(viewportHeight * uiLayout.heroBanner.viewportRatio),
+  );
 }

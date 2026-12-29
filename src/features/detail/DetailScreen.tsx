@@ -1,5 +1,5 @@
 import { contentMotion, favoriteAccentMotion, staggeredReveal, transition } from "../../theme/motion";
-import { notifyPageScroll, uiLayout } from "../../theme/layout";
+import { heroBannerHeight, notifyPageScroll, uiLayout } from "../../theme/layout";
 import { MotionDialog } from "../../components/MotionDialog";
 import { MotionPopover } from "../../components/MotionPopover";
 import { t } from "nsh/i18n";
@@ -429,7 +429,7 @@ export function DetailScreen(props: DetailScreenProps) {
                   class="bg-background"
                   style={{
                     width: "100%",
-                    minHeight: 450,
+                    minHeight: heroBannerHeight(windowSize().height),
                     position: "relative",
                     justifyContent: "flex-end",
                     overflow: "hidden",
