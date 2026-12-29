@@ -1,4 +1,5 @@
 import { invalidateSnapshots } from "./snapshots";
+import { invalidateAccountGeneration } from "./sourceSession";
 import { traceConnection } from "../diagnostics";
 import { t } from "nsh/i18n";
 import { toast } from "nsh-shadcn";
@@ -195,6 +196,9 @@ export async function connectAndSaveServer(
       clearCredential(server);
       throw error;
     }
+    if (previous) {
+      invalidateAccountGeneration(previous.id, previous.userId);
+    }
     if (previous?.credentialId && previous.credentialId !== credentialId) {
       clearCredential(previous);
     }
@@ -284,6 +288,7 @@ export async function updateSavedServer(
       clearCredential(updated);
       throw error;
     }
+    invalidateAccountGeneration(existing.id, existing.userId);
     if (existing.credentialId && existing.credentialId !== credentialId) {
       clearCredential(existing);
     }
@@ -369,6 +374,7 @@ export function removeSavedServer(serverId: string, kind?: MediaServerKind): voi
     toast(t("emby.saveConfigFailed"));
     return;
   }
+  invalidateAccountGeneration(removed.id, removed.userId);
   if (wasActive) {
     endSourceSession?.();
     changeTrackerSource(null);

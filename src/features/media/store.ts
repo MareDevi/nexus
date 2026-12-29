@@ -538,23 +538,34 @@ export function runGlobalSearch(query: string): void {
           sourceId: s.id,
           sourceName: s.name,
           serverKind: resolveServerKind(s),
+          userId: s.userId,
         }));
         const res = await runAggregatedSearch(
           targets,
           trimmed,
           async (target, q) => {
-            const targetSrv = allServers.find((s) => s.id === target.sourceId);
+            const targetSrv = allServers.find(
+              (s) => s.id === target.sourceId && s.userId === target.userId,
+            );
             if (!targetSrv) return [];
             const token = serverToken(targetSrv);
             if (!token) return [];
             const adapter = sourceAdapters[target.serverKind];
-            const catalog = adapter.openCatalog({
-              url: resolveActiveRouteUrl(targetSrv),
-              userId: targetSrv.userId,
-              token,
-              deviceId: deviceIdSignal(),
-              deviceName: deviceNameSignal(),
-            });
+            const catalog = adapter.openCatalog(
+              {
+                url: resolveActiveRouteUrl(targetSrv),
+                userId: targetSrv.userId,
+                token,
+                deviceId: deviceIdSignal(),
+                deviceName: deviceNameSignal(),
+              },
+              {
+                sourceId: target.sourceId,
+                sourceName: target.sourceName,
+                serverKind: target.serverKind,
+                userId: target.userId,
+              },
+            );
             return catalog.search(q);
           },
           {

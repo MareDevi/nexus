@@ -1,10 +1,16 @@
 import type { MediaServerKind } from "../../lib/mediabrowser/types";
-import type { MediaCard, MergedWorkSource } from "../../sources/catalog";
+import {
+  sourceItemKey,
+  type MediaCard,
+  type MergedWorkSource,
+  type SourceItemRef,
+} from "../../sources/catalog";
 
 export interface ServerSearchTarget {
   sourceId: string;
   sourceName: string;
   serverKind: MediaServerKind;
+  userId: string;
 }
 
 export interface ServerSearchBatch {
@@ -92,21 +98,32 @@ export function mergeAggregatedCards(
   const order: string[] = [];
 
   for (const batch of batches) {
-    const { sourceId, sourceName, serverKind } = batch.target;
+    const { sourceId, sourceName, serverKind, userId } = batch.target;
     for (const rawCard of batch.items) {
+      const sourceRef: SourceItemRef = {
+        sourceId,
+        sourceName,
+        serverKind,
+        userId,
+        itemId: rawCard.id,
+      };
       const tagged: MediaCard = {
         ...rawCard,
         sourceId,
         sourceName,
+        serverKind,
+        userId,
+        sourceRef,
       };
       const key = computeWorkMergeKey(tagged);
       const sourceEntry: MergedWorkSource = {
         sourceId,
         sourceName,
         serverKind,
+        userId,
         itemId: rawCard.id,
       };
-      const dedupToken = `${sourceId}:${rawCard.id}`;
+      const dedupToken = sourceItemKey(sourceEntry);
       const score = cardRichnessScore(tagged, activeServerId);
 
       const existing = groups.get(key);

@@ -6,10 +6,37 @@ export interface CatalogPage<T> {
 
 export type LibrarySortKey = "DateCreated" | "CommunityRating" | "ProductionYear" | "SortName";
 
+export interface SourceIdentity {
+  sourceId: string;
+  sourceName: string;
+  serverKind: "emby" | "jellyfin";
+  userId: string;
+}
+
+export interface SourceItemRef extends SourceIdentity {
+  itemId: string;
+}
+
+export function sourceAccountKey(ref: Pick<SourceIdentity, "sourceId" | "userId">): string {
+  return JSON.stringify([ref.sourceId, ref.userId]);
+}
+
+export function sourceItemKey(ref: Pick<SourceItemRef, "sourceId" | "userId" | "itemId">): string {
+  return JSON.stringify([ref.sourceId, ref.userId, ref.itemId]);
+}
+
+export function sameSourceItem(
+  a: Pick<SourceItemRef, "sourceId" | "userId" | "itemId"> | null | undefined,
+  b: Pick<SourceItemRef, "sourceId" | "userId" | "itemId"> | null | undefined,
+): boolean {
+  return Boolean(a && b && a.sourceId === b.sourceId && a.userId === b.userId && a.itemId === b.itemId);
+}
+
 export interface MergedWorkSource {
   sourceId: string;
   sourceName: string;
   serverKind: "emby" | "jellyfin";
+  userId: string;
   itemId: string;
 }
 
@@ -31,6 +58,9 @@ export interface MediaCard {
   isPlayed?: boolean;
   sourceId?: string;
   sourceName?: string;
+  serverKind?: "emby" | "jellyfin";
+  userId?: string;
+  sourceRef?: SourceItemRef;
   providerIds?: Record<string, string>;
   mergedSources?: MergedWorkSource[];
   image: (size: "portrait" | "landscape" | "hero" | "logo") => string | null;
@@ -40,6 +70,10 @@ export interface Collection {
   id: string;
   title: string;
   cover: string | null;
+  sourceId?: string;
+  sourceName?: string;
+  serverKind?: "emby" | "jellyfin";
+  userId?: string;
 }
 
 export interface SourceAccount {

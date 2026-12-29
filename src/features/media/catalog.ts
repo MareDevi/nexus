@@ -2,7 +2,9 @@ import { computed } from "nsh";
 import { activeHiddenHomeLibraryIds } from "../../lib/config";
 import { activeLibraryViews, activeServer } from "../../lib/emby/store";
 import { resolveServerKind } from "../../lib/emby/types";
+import { resolveActiveRouteUrl } from "../../lib/mediabrowser/routes";
 import { sources } from "../../sources";
+import type { SourceIdentity } from "../../sources/catalog";
 import {
   libraryItems, favoriteItems, resumeItems, latestItems, nextUpItems, homeShelves, detailSimilar,
 } from "./store";
@@ -10,26 +12,35 @@ import {
 function activeSource() {
   const server = activeServer();
   const kind = resolveServerKind(server);
-  return { url: server?.url ?? "", source: sources[kind] };
+  const url = server ? resolveActiveRouteUrl(server) : "";
+  const identity: SourceIdentity | undefined = server
+    ? {
+        sourceId: server.id,
+        sourceName: server.name,
+        serverKind: kind,
+        userId: server.userId,
+      }
+    : undefined;
+  return { url, source: sources[kind], identity };
 }
 
 function cards(items: ReturnType<typeof libraryItems>) {
-  const { url, source } = activeSource();
-  return items.map(item => source.card(url, item));
+  const { url, source, identity } = activeSource();
+  return items.map(item => source.card(url, item, identity));
 }
 
 export const collections = computed(() => {
-  const { url, source } = activeSource();
-  return activeLibraryViews().map(view => source.collection(url, view));
+  const { url, source, identity } = activeSource();
+  return activeLibraryViews().map(view => source.collection(url, view, identity));
 });
 
 export const shelves = computed(() => {
-  const { url, source } = activeSource();
+  const { url, source, identity } = activeSource();
   const hidden = activeHiddenHomeLibraryIds();
   return homeShelves()
     .filter((shelf) => !hidden.has(shelf.view.Id))
     .map(shelf => ({
-      view: source.collection(url, shelf.view),
+      view: source.collection(url, shelf.view, identity),
       items: cards(shelf.items),
     }));
 });

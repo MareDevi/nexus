@@ -50,22 +50,32 @@ test("computeWorkMergeKey prioritizes TMDB > IMDb > TVDB > normalized title+year
 });
 
 test("mergeAggregatedCards deduplicates cross-server matches and prefers active server as primary", () => {
-  const srvA: ServerSearchTarget = { sourceId: "srv-a", sourceName: "NAS A", serverKind: "emby" };
-  const srvB: ServerSearchTarget = { sourceId: "srv-b", sourceName: "Jellyfin B", serverKind: "jellyfin" };
+  const srvA: ServerSearchTarget = {
+    sourceId: "srv-a",
+    sourceName: "NAS A",
+    serverKind: "emby",
+    userId: "u-a",
+  };
+  const srvB: ServerSearchTarget = {
+    sourceId: "srv-b",
+    sourceName: "Jellyfin B",
+    serverKind: "jellyfin",
+    userId: "u-b",
+  };
 
   const merged = mergeAggregatedCards(
     [
       {
         target: srvA,
         items: [
-          makeCard({ id: "a-1", title: "Dune: Part Two", year: 2024, providerIds: { Tmdb: "693134" } }),
+          makeCard({ id: "42", title: "Dune: Part Two", year: 2024, providerIds: { Tmdb: "693134" } }),
           makeCard({ id: "a-2", title: "Only on A", year: 2023 }),
         ],
       },
       {
         target: srvB,
         items: [
-          makeCard({ id: "b-9", title: "沙丘2", year: 2024, providerIds: { Tmdb: "693134" } }),
+          makeCard({ id: "42", title: "沙丘2", year: 2024, providerIds: { Tmdb: "693134" } }),
         ],
       },
     ],
@@ -75,17 +85,37 @@ test("mergeAggregatedCards deduplicates cross-server matches and prefers active 
   expect(merged.length).toBe(2);
   const dune = merged[0]!;
   expect(dune.sourceId).toBe("srv-b");
-  expect(dune.id).toBe("b-9");
-  expect(dune.mergedSources?.map((s) => `${s.sourceId}:${s.itemId}`)).toEqual([
-    "srv-b:b-9",
-    "srv-a:a-1",
+  expect(dune.userId).toBe("u-b");
+  expect(dune.serverKind).toBe("jellyfin");
+  expect(dune.id).toBe("42");
+  expect(dune.sourceRef).toEqual({
+    sourceId: "srv-b",
+    sourceName: "Jellyfin B",
+    serverKind: "jellyfin",
+    userId: "u-b",
+    itemId: "42",
+  });
+  expect(dune.mergedSources?.map((s) => `${s.sourceId}:${s.userId}:${s.itemId}`)).toEqual([
+    "srv-b:u-b:42",
+    "srv-a:u-a:42",
   ]);
   expect(merged[1]?.mergedSources?.length).toBe(1);
+  expect(merged[1]?.sourceRef?.userId).toBe("u-a");
 });
 
 test("runAggregatedSearch isolates slow/failing servers and emits incremental results", async () => {
-  const fast: ServerSearchTarget = { sourceId: "fast", sourceName: "Fast", serverKind: "emby" };
-  const failing: ServerSearchTarget = { sourceId: "fail", sourceName: "Fail", serverKind: "jellyfin" };
+  const fast: ServerSearchTarget = {
+    sourceId: "fast",
+    sourceName: "Fast",
+    serverKind: "emby",
+    userId: "u-fast",
+  };
+  const failing: ServerSearchTarget = {
+    sourceId: "fail",
+    sourceName: "Fail",
+    serverKind: "jellyfin",
+    userId: "u-fail",
+  };
   const snapshots: number[] = [];
 
   const res = await runAggregatedSearch(
@@ -105,5 +135,12 @@ test("runAggregatedSearch isolates slow/failing servers and emits incremental re
   expect(res.succeededCount).toBe(1);
   expect(res.failedCount).toBe(1);
   expect(res.items.length).toBe(1);
+  expect(res.items[0]?.sourceRef).toEqual({
+    sourceId: "fast",
+    sourceName: "Fast",
+    serverKind: "emby",
+    userId: "u-fast",
+    itemId: "f-1",
+  });
   expect(snapshots.length).toBe(2);
 });

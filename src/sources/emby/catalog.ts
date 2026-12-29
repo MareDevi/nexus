@@ -17,7 +17,7 @@ import {
   type MediaSessionAuth,
 } from "../../lib/mediabrowser/media";
 import type { MediaLibraryView, MediaServerKind } from "../../lib/mediabrowser/types";
-import type { Catalog, Collection, MediaCard } from "../catalog";
+import type { Catalog, Collection, MediaCard, SourceIdentity } from "../catalog";
 
 function seconds(ticks?: number): number | undefined {
   return ticks && ticks > 0 ? ticks / 10_000_000 : undefined;
@@ -27,12 +27,21 @@ export function toMediaBrowserCollection(
   kind: MediaServerKind,
   url: string,
   view: MediaLibraryView,
+  source?: SourceIdentity,
 ): Collection {
   const tag = view.ImageTags?.Primary;
   return {
     id: view.Id,
     title: view.Name,
     cover: url && tag ? buildImageUrl(url, view.Id, "Primary", tag, 640, kind) : null,
+    ...(source
+      ? {
+          sourceId: source.sourceId,
+          sourceName: source.sourceName,
+          serverKind: source.serverKind,
+          userId: source.userId,
+        }
+      : {}),
   };
 }
 
@@ -40,6 +49,7 @@ export function toMediaBrowserCard(
   kind: MediaServerKind,
   url: string,
   item: MediaItem,
+  source?: SourceIdentity,
 ): MediaCard {
   const primary = item.ImageTags?.Primary;
   const backdrop = item.BackdropImageTags?.[0];
@@ -66,6 +76,15 @@ export function toMediaBrowserCard(
     resumeSeconds: seconds(item.UserData?.PlaybackPositionTicks),
     isFavorite: Boolean(item.UserData?.IsFavorite),
     isPlayed: Boolean(item.UserData?.Played),
+    ...(source
+      ? {
+          sourceId: source.sourceId,
+          sourceName: source.sourceName,
+          serverKind: source.serverKind,
+          userId: source.userId,
+          sourceRef: { ...source, itemId: item.Id },
+        }
+      : {}),
     providerIds: item.ProviderIds,
     image(size) {
       if (!url) return null;
@@ -84,6 +103,7 @@ export function toMediaBrowserCard(
 export function openMediaBrowserCatalog(
   kind: MediaServerKind,
   session: MediaSessionAuth,
+  source?: SourceIdentity,
 ): Catalog<MediaItem, MediaLibraryView> {
   const typedSession: MediaSessionAuth = { ...session, kind };
   return {
@@ -121,19 +141,30 @@ export function openMediaBrowserCatalog(
     hideFromResume: (id) => hideItemFromResume(typedSession, id),
     async search(query) {
       const items = await searchMediaItems(typedSession, query, 16);
-      return items.map((item) => toMediaBrowserCard(kind, typedSession.url, item));
+      return items.map((item) => toMediaBrowserCard(kind, typedSession.url, item, source));
     },
   };
 }
 
-export function toCollection(url: string, view: MediaLibraryView): Collection {
-  return toMediaBrowserCollection("emby", url, view);
+export function toCollection(
+  url: string,
+  view: MediaLibraryView,
+  source?: SourceIdentity,
+): Collection {
+  return toMediaBrowserCollection("emby", url, view, source);
 }
 
-export function toMediaCard(url: string, item: MediaItem): MediaCard {
-  return toMediaBrowserCard("emby", url, item);
+export function toMediaCard(
+  url: string,
+  item: MediaItem,
+  source?: SourceIdentity,
+): MediaCard {
+  return toMediaBrowserCard("emby", url, item, source);
 }
 
-export function openEmbyCatalog(session: MediaSessionAuth): Catalog<MediaItem, MediaLibraryView> {
-  return openMediaBrowserCatalog("emby", session);
+export function openEmbyCatalog(
+  session: MediaSessionAuth,
+  source?: SourceIdentity,
+): Catalog<MediaItem, MediaLibraryView> {
+  return openMediaBrowserCatalog("emby", session, source);
 }

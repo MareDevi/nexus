@@ -1,20 +1,8 @@
-import { activeServer, deviceIdSignal, deviceNameSignal } from "../lib/config";
-import { serverToken } from "../lib/emby/store";
-import { resolveServerKind } from "../lib/emby/types";
-import { sources } from "../sources";
+import { activeServer } from "../lib/config";
+import { openCatalogForSource } from "../lib/emby/sourceSession";
 
 export function currentCatalog() {
   const server = activeServer();
   if (!server) return null;
-  const token = serverToken(server);
-  if (!token) return null;
-  const kind = resolveServerKind(server);
-  return sources[kind].openCatalog({
-    kind,
-    url: server.url,
-    userId: server.userId,
-    token,
-    deviceId: deviceIdSignal(),
-    deviceName: deviceNameSignal(),
-  });
+  return openCatalogForSource({ sourceId: server.id, userId: server.userId });
 }
