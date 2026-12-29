@@ -974,6 +974,17 @@
     "clearCache": "Clear Engine Cache (%{size})",
     "cacheCleared": "Cleared %{size} of engine cache",
     "uninstallPacks": "Uninstall AI Pack (%{size})",
-    "packsUninstalled": "Uninstalled AI pack and freed %{size}"
+    "packsUninstalled": "Uninstalled AI pack and freed %{size}",
+    "selfTestAction": "Run Self-Test",
+    "selfTesting": "Testing…",
+    "selfTestPassed": "Isolated inference self-test passed (%{ms} ms)",
+    "selfTestFailedTitle": "AI Interpolation Self-Test Failed",
+    "repairPacks": "Repair AI Pack",
+    "rollbackRuntime": "Rollback Runtime",
+    "rollbackDone": "Rolled back runtime to %{version}",
+    "rollbackUnavailable": "No previous runtime version available: %{detail}",
+    "upgradeTrtTitle": "Upgrade to TensorRT Acceleration",
+    "upgradeTrtDesc": "Currently using DirectML. Installing TensorRT unlocks dedicated NVIDIA acceleration.",
+    "upgradeTrtAction": "Install TensorRT"
   }
 }

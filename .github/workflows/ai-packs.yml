@@ -74,7 +74,7 @@ jobs:
           uv python install 3.12
           py="$(uv python find --managed-python 3.12)"
           cp -a "$(dirname "$py")/../." stage/runtime/
-          uv pip install --python stage/runtime/bin/python3 --only-binary :all: vapoursynth==83
+          uv pip install --python stage/runtime/bin/python3 --only-binary :all: vapoursynth==75
           stage/runtime/bin/python3 -I -c 'import vapoursynth as vs; print(vs.core)'
           curl -fSL "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/master/scripts/vsmlrt.py" \
             -o stage/runtime/vsmlrt.py
@@ -90,11 +90,6 @@ jobs:
     name: Build Linux vstrt (TensorRT FP16)
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout Nexus scripts
-        uses: actions/checkout@v4
-        with:
-          sparse-checkout: scripts
-
       - name: Checkout AmusementClub/vs-mlrt
         uses: actions/checkout@v4
         with:
@@ -119,9 +114,8 @@ jobs:
           echo "PATH=/usr/local/cuda/bin:${PATH}" >> "$GITHUB_ENV"
           echo "CUDA_PATH=/usr/local/cuda" >> "$GITHUB_ENV"
 
-      - name: Build libvstrt.so (API 4) and bundle TensorRT runtime
+      - name: Build libvstrt.so and bundle TensorRT runtime
         run: |
-          python3 scripts/patch-vsmlrt-api4.py vs-mlrt --targets vstrt
           cd vs-mlrt/vstrt
           wget -q -O vs.zip https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R70.zip
           unzip -q vs.zip && mv vapoursynth*/ vapoursynth
@@ -179,11 +173,6 @@ jobs:
     name: Build Linux vsncnn (Vulkan)
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout Nexus scripts
-        uses: actions/checkout@v4
-        with:
-          sparse-checkout: scripts
-
       - name: Checkout AmusementClub/vs-mlrt
         uses: actions/checkout@v4
         with:
@@ -232,9 +221,8 @@ jobs:
           cmake --build onnx/build
           cmake --install onnx/build --prefix onnx/install
 
-      - name: Build libvsncnn.so (API 4)
+      - name: Build libvsncnn.so
         run: |
-          python3 scripts/patch-vsmlrt-api4.py vs-mlrt --targets vsncnn
           cd vs-mlrt/vsncnn
           wget -q -O vs.zip https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R70.zip
           unzip -q vs.zip && mv vapoursynth*/ vapoursynth
@@ -266,11 +254,6 @@ jobs:
     name: Build Linux vsov (OpenVINO)
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout Nexus scripts
-        uses: actions/checkout@v4
-        with:
-          sparse-checkout: scripts
-
       - name: Checkout AmusementClub/vs-mlrt
         uses: actions/checkout@v4
         with:
@@ -320,9 +303,8 @@ jobs:
           cmake --build onnx/build
           cmake --install onnx/build --prefix onnx/install
 
-      - name: Build libvsov.so (API 4) and bundle OpenVINO runtime
+      - name: Build libvsov.so and bundle OpenVINO runtime
         run: |
-          python3 scripts/patch-vsmlrt-api4.py vs-mlrt --targets vsov
           cd vs-mlrt/vsov
           wget -q -O vs.zip https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R70.zip
           unzip -q vs.zip && mv vapoursynth*/ vapoursynth
@@ -448,20 +430,31 @@ jobs:
         env:
           PACK_VERSION: ${{ inputs.pack_version }}
           REPO: ${{ github.repository }}
+          AI_PACKS_ED25519_PRIVATE_KEY: ${{ secrets.AI_PACKS_ED25519_PRIVATE_KEY }}
         run: |
           TAG="ai-packs-v${PACK_VERSION}"
           BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+          SIGN_ARGS=()
+          VERIFY_ARGS=()
+          if [ -n "${AI_PACKS_ED25519_PRIVATE_KEY}" ]; then
+            python3 -m pip install --quiet cryptography
+            SIGN_ARGS=(--sign-key env:AI_PACKS_ED25519_PRIVATE_KEY)
+            PUB_HEX="$(python3 scripts/build-ai-pack-manifest.py --dist-dir dist/ai-packs --output dist/ai-packs/manifest.json --sign-key env:AI_PACKS_ED25519_PRIVATE_KEY --print-pub)"
+            VERIFY_ARGS=(--verify-pub "${PUB_HEX}")
+          fi
           python3 scripts/build-ai-pack-manifest.py \
             --dist-dir dist/ai-packs \
             --output dist/ai-packs/manifest.json \
             --version "${PACK_VERSION}" \
-            --base-url "${BASE_URL}"
+            --base-url "${BASE_URL}" \
+            "${SIGN_ARGS[@]}"
           python3 scripts/build-ai-pack-manifest.py \
             --dist-dir dist/ai-packs \
             --output dist/ai-packs/manifest.json \
-            --verify
+            --verify \
+            "${VERIFY_ARGS[@]}"
           mkdir -p release-assets
-          find dist/ai-packs -type f \( -name '*.tar.gz' -o -name 'manifest.json' \) -exec cp {} release-assets/ \;
+          find dist/ai-packs -type f \( -name '*.tar.gz' -o -name 'manifest.json' -o -name 'manifest.json.sig' \) -exec cp {} release-assets/ \;
           ls -lh release-assets
 
       - name: Create versioned GitHub Release

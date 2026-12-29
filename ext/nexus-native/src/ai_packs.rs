@@ -11,11 +11,12 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
 use nexus_diagnostics::{Event, record};
 use nsh_core::prelude::*;
+use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use sha2::{Digest, Sha256};
@@ -24,7 +25,44 @@ use tar::Archive;
 pub const DEFAULT_MANIFEST_URL: &str =
     "https://github.com/MareDevi/nexus/releases/download/ai-packs-latest/manifest.json";
 
+/// Optional built-in Ed25519 public key (64-char hex, 32 raw bytes) for verifying
+/// `manifest.json.sig`. Populate this with the public key matching the CI secret
+/// `AI_PACKS_ED25519_PRIVATE_KEY` to enforce signature verification for all installs.
+pub const DEFAULT_MANIFEST_PUBKEY_HEX: &str = "";
+
+const INSTALLED_SCHEMA_VERSION: u32 = 1;
 const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledEntry {
+    pub active: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledState {
+    pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<InstalledEntry>,
+    #[serde(default)]
+    pub backends: HashMap<String, InstalledEntry>,
+    #[serde(default)]
+    pub models: HashMap<String, InstalledEntry>,
+}
+
+impl Default for InstalledState {
+    fn default() -> Self {
+        Self {
+            schema_version: INSTALLED_SCHEMA_VERSION,
+            runtime: None,
+            backends: HashMap::new(),
+            models: HashMap::new(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,6 +161,143 @@ pub fn apply_mirror_prefix(url: &str, mirror_prefix: &str) -> String {
     format!("{normalized}/{url}")
 }
 
+pub fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || !trimmed.len().is_multiple_of(2) {
+        return Err("invalid hex length".to_owned());
+    }
+    let bytes = trimmed.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let hi = (pair[0] as char)
+            .to_digit(16)
+            .ok_or_else(|| "invalid hex character".to_owned())?;
+        let lo = (pair[1] as char)
+            .to_digit(16)
+            .ok_or_else(|| "invalid hex character".to_owned())?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Ok(out)
+}
+
+/// Verifies an Ed25519 detached signature (`sig_hex`, 64 bytes hex-encoded) over raw
+/// `manifest_bytes` using a 32-byte hex-encoded public key (`pubkey_hex`).
+pub fn verify_manifest_signature(
+    manifest_bytes: &[u8],
+    sig_hex: &str,
+    pubkey_hex: &str,
+) -> Result<(), String> {
+    let pubkey = decode_hex(pubkey_hex).map_err(|e| format!("invalid Ed25519 public key: {e}"))?;
+    if pubkey.len() != 32 {
+        return Err(format!(
+            "invalid Ed25519 public key length: expected 32 bytes, got {}",
+            pubkey.len()
+        ));
+    }
+    let sig = decode_hex(sig_hex).map_err(|e| format!("invalid Ed25519 signature: {e}"))?;
+    if sig.len() != 64 {
+        return Err(format!(
+            "invalid Ed25519 signature length: expected 64 bytes, got {}",
+            sig.len()
+        ));
+    }
+    UnparsedPublicKey::new(&ED25519, &pubkey)
+        .verify(manifest_bytes, &sig)
+        .map_err(|_| "manifest Ed25519 signature verification failed".to_owned())
+}
+
+fn resolve_effective_pubkey(override_pubkey: &str) -> String {
+    let trimmed = override_pubkey.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_owned();
+    }
+    if let Ok(env_key) = std::env::var("NEXUS_AI_PACKS_PUBKEY")
+        && !env_key.trim().is_empty()
+    {
+        return env_key.trim().to_owned();
+    }
+    DEFAULT_MANIFEST_PUBKEY_HEX.trim().to_owned()
+}
+
+pub fn sanitize_version_dir_name(raw: &str) -> String {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .collect();
+    if clean.is_empty() || clean == "." || clean == ".." {
+        "default".to_owned()
+    } else {
+        clean
+    }
+}
+
+pub fn load_installed_state(packs_dir: &Path) -> InstalledState {
+    let path = packs_dir.join("installed.json");
+    let Ok(raw) = fs::read_to_string(path) else {
+        return InstalledState::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+pub fn save_installed_state_atomic(
+    packs_dir: &Path,
+    state: &InstalledState,
+) -> Result<(), String> {
+    fs::create_dir_all(packs_dir).map_err(|e| format!("create ai-packs dir failed: {e}"))?;
+    let body = serde_json::to_string_pretty(state)
+        .map_err(|e| format!("serialize installed.json failed: {e}"))?;
+    let tmp_path = packs_dir.join("installed.json.tmp");
+    let final_path = packs_dir.join("installed.json");
+    {
+        let mut f = File::create(&tmp_path)
+            .map_err(|e| format!("create installed.json.tmp failed: {e}"))?;
+        f.write_all(body.as_bytes())
+            .map_err(|e| format!("write installed.json.tmp failed: {e}"))?;
+        f.write_all(b"\n")
+            .map_err(|e| format!("write installed.json.tmp newline failed: {e}"))?;
+        f.sync_all()
+            .map_err(|e| format!("sync installed.json.tmp failed: {e}"))?;
+    }
+    fs::rename(&tmp_path, &final_path)
+        .map_err(|e| format!("commit installed.json failed: {e}"))?;
+    Ok(())
+}
+
+fn next_version_slot(parent_dir: &Path, version_label: &str) -> (String, PathBuf) {
+    let base = sanitize_version_dir_name(version_label);
+    let candidate = parent_dir.join(&base);
+    if !candidate.exists() {
+        return (base, candidate);
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let unique = format!("{base}-r{ts}");
+    (unique.clone(), parent_dir.join(unique))
+}
+
+fn prune_old_version_dirs(parent_dir: &Path, keep_active: &str, keep_previous: Option<&str>) {
+    let Ok(entries) = fs::read_dir(parent_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name == keep_active || keep_previous.is_some_and(|prev| prev == name) {
+            continue;
+        }
+        // Best-effort cleanup: on Windows a DLL loaded in the current process may lock old dirs.
+        let _ = fs::remove_dir_all(&path);
+    }
+}
+
 pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
     let mut file = File::open(path).map_err(|e| format!("open file for sha256 failed: {e}"))?;
     let mut hasher = Sha256::new();
@@ -162,7 +337,12 @@ fn dir_size_bytes(path: &Path) -> u64 {
     total
 }
 
-fn extract_tar_gz_atomic(archive_path: &Path, target_dir: &Path, staging_root: &Path) -> Result<(), String> {
+fn extract_tar_gz_atomic(
+    archive_path: &Path,
+    target_dir: &Path,
+    staging_root: &Path,
+    require_managed_python: bool,
+) -> Result<(), String> {
     let stage_dir = staging_root.join(format!(
         "extract-{}",
         target_dir
@@ -204,7 +384,7 @@ fn extract_tar_gz_atomic(archive_path: &Path, target_dir: &Path, staging_root: &
     }
 
     // A legacy script-only archive must never replace a working private runtime.
-    if target_dir.ends_with("runtime")
+    if require_managed_python
         && !stage_dir.join("python.exe").is_file()
         && !stage_dir.join("bin/python3").is_file()
     {
@@ -304,6 +484,13 @@ fn update_status(f: impl FnOnce(&mut InstallStatus)) {
     }
 }
 
+#[derive(Debug, Clone)]
+enum ComponentKind {
+    Runtime,
+    Backend(String),
+    Model(String),
+}
+
 fn run_install_pipeline(
     packs_dir: &Path,
     platform_key: &str,
@@ -311,6 +498,7 @@ fn run_install_pipeline(
     include_high_model: bool,
     manifest_url: &str,
     mirror_prefix: &str,
+    pubkey_override: &str,
 ) -> Result<(), String> {
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(300)))
@@ -327,15 +515,41 @@ fn run_install_pipeline(
     );
 
     let resolved_manifest_url = apply_mirror_prefix(manifest_url, mirror_prefix);
-    let manifest_body = agent
+    let manifest_bytes = agent
         .get(&resolved_manifest_url)
         .call()
         .map_err(|e| format!("fetch manifest failed: {e}"))?
         .into_body()
-        .read_to_string()
+        .read_to_vec()
         .map_err(|e| format!("read manifest body failed: {e}"))?;
 
-    let manifest: PackManifest = serde_json::from_str(&manifest_body)
+    let effective_pubkey = resolve_effective_pubkey(pubkey_override);
+    if !effective_pubkey.is_empty() {
+        let sig_url = apply_mirror_prefix(&format!("{manifest_url}.sig"), mirror_prefix);
+        let sig_hex = agent
+            .get(&sig_url)
+            .call()
+            .map_err(|e| format!("fetch manifest signature failed: {e}"))?
+            .into_body()
+            .read_to_string()
+            .map_err(|e| format!("read manifest signature failed: {e}"))?;
+        verify_manifest_signature(&manifest_bytes, &sig_hex, &effective_pubkey)?;
+        record(
+            Event::log("rife", "info", "manifest.json Ed25519 签名校验通过")
+                .with_code("rife.manifest_sig_ok"),
+        );
+    } else if !mirror_prefix.trim().is_empty() {
+        record(
+            Event::log(
+                "rife",
+                "warn",
+                "已启用镜像源但未配置 manifest Ed25519 公钥，跳过清单签名校验",
+            )
+            .with_code("rife.manifest_unsigned_mirror"),
+        );
+    }
+
+    let manifest: PackManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|e| format!("parse manifest.json failed: {e}"))?;
 
     let platform = manifest
@@ -353,35 +567,51 @@ fn run_install_pipeline(
         .get("rife-v4.22-lite")
         .ok_or_else(|| "manifest missing rife-v4.22-lite model pack".to_owned())?;
 
-    let mut plan: Vec<(String, PackArtifact, PathBuf)> = vec![
+    let ver_label = manifest.version.as_str();
+    let (rt_slot, rt_dir) = next_version_slot(&packs_dir.join("runtime"), ver_label);
+    let (be_slot, be_dir) = next_version_slot(&packs_dir.join("backends").join(backend), ver_label);
+    let (lite_slot, lite_dir) =
+        next_version_slot(&packs_dir.join("models/rife-v4.22-lite"), ver_label);
+
+    let mut plan: Vec<(String, ComponentKind, String, PackArtifact, PathBuf)> = vec![
         (
             "runtime".to_owned(),
+            ComponentKind::Runtime,
+            rt_slot,
             platform.runtime.clone(),
-            packs_dir.join("runtime"),
+            rt_dir,
         ),
         (
             format!("backend-{backend}"),
+            ComponentKind::Backend(backend.to_owned()),
+            be_slot,
             backend_pack.clone(),
-            packs_dir.join("backends").join(backend),
+            be_dir,
         ),
         (
             "models-rife-lite".to_owned(),
+            ComponentKind::Model("rife-v4.22-lite".to_owned()),
+            lite_slot,
             lite_model.clone(),
-            packs_dir.join("models/rife-v4.22-lite"),
+            lite_dir,
         ),
     ];
 
     if include_high_model
         && let Some(high_model) = platform.models.get("rife-v4.26")
     {
+        let (hq_slot, hq_dir) =
+            next_version_slot(&packs_dir.join("models/rife-v4.26"), ver_label);
         plan.push((
             "models-rife-hq".to_owned(),
+            ComponentKind::Model("rife-v4.26".to_owned()),
+            hq_slot,
             high_model.clone(),
-            packs_dir.join("models/rife-v4.26"),
+            hq_dir,
         ));
     }
 
-    let total_bytes: u64 = plan.iter().map(|(_, a, _)| a.size_bytes).sum();
+    let total_bytes: u64 = plan.iter().map(|(_, _, _, a, _)| a.size_bytes).sum();
     update_status(|st| {
         st.total_bytes = total_bytes;
     });
@@ -390,7 +620,8 @@ fn run_install_pipeline(
     fs::create_dir_all(&staging_root).map_err(|e| format!("create staging dir failed: {e}"))?;
 
     let mut completed_bytes = 0u64;
-    for (label, artifact, target_dir) in plan {
+    let mut staged_updates: Vec<(ComponentKind, String)> = Vec::new();
+    for (label, kind, slot, artifact, target_dir) in plan {
         if CANCEL.load(Ordering::Relaxed) {
             return Err("cancelled".to_owned());
         }
@@ -428,20 +659,83 @@ fn run_install_pipeline(
             st.state = "extracting".to_owned();
             st.current_pack = label.clone();
         });
-        extract_tar_gz_atomic(&part_path, &target_dir, &staging_root)?;
+        let require_py = matches!(kind, ComponentKind::Runtime);
+        extract_tar_gz_atomic(&part_path, &target_dir, &staging_root, require_py)?;
         let _ = fs::remove_file(&part_path);
+        staged_updates.push((kind, slot));
         record(
             Event::log("rife", "info", format!("AI 扩展包组件已校验并安装: {label}"))
                 .with_code("rife.pack_extracted"),
         );
     }
 
+    // Atomically flip active version pointers in installed.json and keep one previous version for rollback.
+    let mut installed = load_installed_state(packs_dir);
+    for (kind, slot) in staged_updates {
+        match kind {
+            ComponentKind::Runtime => {
+                let prev = installed
+                    .runtime
+                    .as_ref()
+                    .map(|e| e.active.clone())
+                    .filter(|p| p != &slot);
+                installed.runtime = Some(InstalledEntry {
+                    active: slot.clone(),
+                    previous: prev.clone(),
+                });
+                prune_old_version_dirs(&packs_dir.join("runtime"), &slot, prev.as_deref());
+            }
+            ComponentKind::Backend(name) => {
+                let prev = installed
+                    .backends
+                    .get(&name)
+                    .map(|e| e.active.clone())
+                    .filter(|p| p != &slot);
+                installed.backends.insert(
+                    name.clone(),
+                    InstalledEntry {
+                        active: slot.clone(),
+                        previous: prev.clone(),
+                    },
+                );
+                prune_old_version_dirs(
+                    &packs_dir.join("backends").join(&name),
+                    &slot,
+                    prev.as_deref(),
+                );
+            }
+            ComponentKind::Model(model_id) => {
+                let prev = installed
+                    .models
+                    .get(&model_id)
+                    .map(|e| e.active.clone())
+                    .filter(|p| p != &slot);
+                installed.models.insert(
+                    model_id.clone(),
+                    InstalledEntry {
+                        active: slot.clone(),
+                        previous: prev.clone(),
+                    },
+                );
+                prune_old_version_dirs(
+                    &packs_dir.join("models").join(&model_id),
+                    &slot,
+                    prev.as_deref(),
+                );
+            }
+        }
+    }
+    save_installed_state_atomic(packs_dir, &installed)?;
+
     let _ = fs::remove_dir_all(&staging_root);
     record(
         Event::log(
             "rife",
             "info",
-            format!("AI 扩展包安装完成 (backend={backend}, bytes={total_bytes})"),
+            format!(
+                "AI 扩展包安装完成 (version={}, backend={backend}, bytes={total_bytes})",
+                manifest.version
+            ),
         )
         .with_code("rife.pack_install_done"),
     );
@@ -453,6 +747,40 @@ fn run_install_pipeline(
         st.error.clear();
     });
     Ok(())
+}
+
+pub fn rollback_installed_component(
+    packs_dir: &Path,
+    kind: &str,
+    name: &str,
+) -> Result<String, String> {
+    let mut installed = load_installed_state(packs_dir);
+    let (entry_opt, parent_dir) = match kind.trim() {
+        "runtime" => (installed.runtime.as_mut(), packs_dir.join("runtime")),
+        "backend" => (
+            installed.backends.get_mut(name.trim()),
+            packs_dir.join("backends").join(name.trim()),
+        ),
+        "model" => (
+            installed.models.get_mut(name.trim()),
+            packs_dir.join("models").join(name.trim()),
+        ),
+        other => return Err(format!("unknown component kind: {other}")),
+    };
+    let entry = entry_opt.ok_or_else(|| format!("component {kind}/{name} is not installed"))?;
+    let prev = entry
+        .previous
+        .clone()
+        .ok_or_else(|| format!("no previous version available for {kind}/{name}"))?;
+    if !parent_dir.join(&prev).is_dir() {
+        return Err(format!(
+            "previous version directory missing for {kind}/{name}: {prev}"
+        ));
+    }
+    let old_active = std::mem::replace(&mut entry.active, prev.clone());
+    entry.previous = Some(old_active);
+    save_installed_state_atomic(packs_dir, &installed)?;
+    Ok(prev)
 }
 
 /// Managed AI frame-interpolation pack downloader, verifier, and cache lifecycle manager.
@@ -513,6 +841,11 @@ impl AiPackManager {
             .and_then(JsonValue::as_str)
             .unwrap_or("")
             .to_owned();
+        let manifest_pubkey = parsed
+            .get("manifestPublicKey")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("")
+            .to_owned();
 
         update_status(|st| {
             st.state = "downloading".to_owned();
@@ -532,6 +865,7 @@ impl AiPackManager {
                 include_high_model,
                 &manifest_url,
                 &mirror_prefix,
+                &manifest_pubkey,
             );
             if let Err(err) = res {
                 if err != "cancelled" {
@@ -605,6 +939,32 @@ impl AiPackManager {
                 .with_code("rife.packs_uninstalled"),
         );
         json!({ "ok": true, "freedBytes": freed, "detail": "" }).to_string()
+    }
+
+    /// Returns the active and previous version slots recorded in `installed.json`.
+    pub fn get_installed_state() -> String {
+        let packs_dir = resolve_ai_packs_dir();
+        let state = load_installed_state(&packs_dir);
+        serde_json::to_string(&state).unwrap_or_else(|_| "{}".to_owned())
+    }
+
+    /// Rolls back a component (`runtime`, `backend`, or `model`) to its previous installed slot.
+    pub fn rollback_component(kind: String, name: String) -> String {
+        let packs_dir = resolve_ai_packs_dir();
+        match rollback_installed_component(&packs_dir, &kind, &name) {
+            Ok(restored) => {
+                record(
+                    Event::log(
+                        "rife",
+                        "info",
+                        format!("已回滚 AI 组件 {kind}/{name} -> {restored}"),
+                    )
+                    .with_code("rife.pack_rollback"),
+                );
+                json!({ "ok": true, "activeVersion": restored, "detail": "" }).to_string()
+            }
+            Err(err) => json!({ "ok": false, "activeVersion": "", "detail": err }).to_string(),
+        }
     }
 }
 
@@ -748,16 +1108,185 @@ mod tests {
             false,
             &format!("{base_url}/manifest.json"),
             "",
+            "",
         );
         server.join().unwrap();
         assert!(res.is_ok(), "install failed: {res:?}");
-        assert!(tmp.join("runtime/vsmlrt.py").is_file());
+        let state = load_installed_state(&tmp);
+        assert_eq!(state.runtime.as_ref().unwrap().active, "2026.12.28");
+        assert!(tmp.join("runtime/2026.12.28/vsmlrt.py").is_file());
         let legacy = tmp.join("legacy.tar.gz");
         fs::write(&legacy, make_tar_gz_bytes(&[("vsmlrt.py", b"legacy")])).unwrap();
-        assert!(extract_tar_gz_atomic(&legacy, &tmp.join("runtime"), &tmp.join(".staging")).is_err());
-        assert!(tmp.join("runtime/bin/python3").is_file());
-        assert!(tmp.join("backends/vstrt/libvstrt.so").is_file());
-        assert!(tmp.join("models/rife-v4.22-lite/rife_v4.22_lite.onnx").is_file());
+        assert!(
+            extract_tar_gz_atomic(
+                &legacy,
+                &tmp.join("runtime/legacy"),
+                &tmp.join(".staging"),
+                true
+            )
+            .is_err()
+        );
+        assert!(tmp.join("runtime/2026.12.28/bin/python3").is_file());
+        assert!(tmp.join("backends/vstrt/2026.12.28/libvstrt.so").is_file());
+        assert!(
+            tmp.join("models/rife-v4.22-lite/2026.12.28/rife_v4.22_lite.onnx")
+                .is_file()
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ed25519_signature_verification_and_version_rollback_work() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+
+        let seed = [7u8; 32];
+        let kp = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+        let pub_hex: String = kp
+            .public_key()
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+
+        let runtime_tgz = make_tar_gz_bytes(&[
+            ("vsmlrt.py", b"# vsmlrt v2\n"),
+            ("bin/python3", b"mock-v2"),
+        ]);
+        let backend_tgz = make_tar_gz_bytes(&[("libvstrt.so", b"ELF-v2")]);
+        let model_tgz = make_tar_gz_bytes(&[("rife_v4.22_lite.onnx", b"ONNX-v2")]);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+
+        let manifest = PackManifest {
+            version: "2026.12.29".to_owned(),
+            platforms: HashMap::from([(
+                "linux-x86_64".to_owned(),
+                PlatformPacks {
+                    runtime: PackArtifact {
+                        filename: "vs-runtime.tar.gz".to_owned(),
+                        url: format!("{base_url}/runtime.tar.gz"),
+                        sha256: sha256_hex(&runtime_tgz),
+                        size_bytes: runtime_tgz.len() as u64,
+                    },
+                    backends: HashMap::from([(
+                        "vstrt".to_owned(),
+                        PackArtifact {
+                            filename: "backend-vstrt.tar.gz".to_owned(),
+                            url: format!("{base_url}/backend.tar.gz"),
+                            sha256: sha256_hex(&backend_tgz),
+                            size_bytes: backend_tgz.len() as u64,
+                        },
+                    )]),
+                    models: HashMap::from([(
+                        "rife-v4.22-lite".to_owned(),
+                        PackArtifact {
+                            filename: "model-lite.tar.gz".to_owned(),
+                            url: format!("{base_url}/model.tar.gz"),
+                            sha256: sha256_hex(&model_tgz),
+                            size_bytes: model_tgz.len() as u64,
+                        },
+                    )]),
+                },
+            )]),
+        };
+        let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+        let sig_hex: String = kp
+            .sign(&manifest_bytes)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+
+        // Direct signature checks
+        assert!(verify_manifest_signature(&manifest_bytes, &sig_hex, &pub_hex).is_ok());
+        let mut tampered = manifest_bytes.clone();
+        tampered[0] ^= 0xFF;
+        assert!(verify_manifest_signature(&tampered, &sig_hex, &pub_hex).is_err());
+
+        let sig_bytes = sig_hex.into_bytes();
+        let server = thread::spawn(move || {
+            for _ in 0..5 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).unwrap();
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 0 {
+                    if line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    line.clear();
+                }
+                let body: &[u8] = if request_line.contains("/manifest.json.sig") {
+                    &sig_bytes
+                } else if request_line.contains("/manifest.json") {
+                    &manifest_bytes
+                } else if request_line.contains("/runtime.tar.gz") {
+                    &runtime_tgz
+                } else if request_line.contains("/backend.tar.gz") {
+                    &backend_tgz
+                } else {
+                    &model_tgz
+                };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(header.as_bytes()).unwrap();
+                stream.write_all(body).unwrap();
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("nexus-ai-packs-sig-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        // Seed an older v1 runtime to verify upgrade + rollback
+        fs::create_dir_all(tmp.join("runtime/2026.12.28/bin")).unwrap();
+        fs::write(tmp.join("runtime/2026.12.28/vsmlrt.py"), b"# v1").unwrap();
+        fs::write(tmp.join("runtime/2026.12.28/bin/python3"), b"v1").unwrap();
+        save_installed_state_atomic(
+            &tmp,
+            &InstalledState {
+                schema_version: 1,
+                runtime: Some(InstalledEntry {
+                    active: "2026.12.28".to_owned(),
+                    previous: None,
+                }),
+                backends: HashMap::new(),
+                models: HashMap::new(),
+            },
+        )
+        .unwrap();
+
+        let res = run_install_pipeline(
+            &tmp,
+            "linux-x86_64",
+            "vstrt",
+            false,
+            &format!("{base_url}/manifest.json"),
+            "",
+            &pub_hex,
+        );
+        server.join().unwrap();
+        assert!(res.is_ok(), "signed install failed: {res:?}");
+
+        let st = load_installed_state(&tmp);
+        assert_eq!(st.runtime.as_ref().unwrap().active, "2026.12.29");
+        assert_eq!(
+            st.runtime.as_ref().unwrap().previous.as_deref(),
+            Some("2026.12.28")
+        );
+
+        let rolled = rollback_installed_component(&tmp, "runtime", "").unwrap();
+        assert_eq!(rolled, "2026.12.28");
+        let st2 = load_installed_state(&tmp);
+        assert_eq!(st2.runtime.as_ref().unwrap().active, "2026.12.28");
+        assert_eq!(
+            st2.runtime.as_ref().unwrap().previous.as_deref(),
+            Some("2026.12.29")
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -842,6 +1371,7 @@ mod tests {
             "vsncnn",
             false,
             &format!("{base_url}/manifest.json"),
+            "",
             "",
         );
         server.join().unwrap();

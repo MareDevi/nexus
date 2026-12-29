@@ -18,7 +18,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nexus_diagnostics::{Event, record};
 use serde_json::{Value as JsonValue, json};
@@ -278,12 +278,290 @@ pub fn resolve_ai_packs_dir() -> PathBuf {
     std::env::temp_dir().join("nexus-ai-packs")
 }
 
+fn sanitize_path_segment(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(48));
+    let mut last_dash = false;
+    for ch in raw.trim().chars() {
+        if out.len() >= 48 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' {
+            out.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_owned();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "unknown".to_owned()
+    } else {
+        trimmed
+    }
+}
+
+fn read_installed_json(packs_dir: &Path) -> Option<JsonValue> {
+    let raw = fs::read_to_string(packs_dir.join("installed.json")).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn active_runtime_version(packs_dir: &Path) -> String {
+    read_installed_json(packs_dir)
+        .and_then(|v| {
+            v.get("runtime")
+                .and_then(|r| r.get("active"))
+                .and_then(JsonValue::as_str)
+                .map(str::to_owned)
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "legacy".to_owned())
+}
+
+pub fn active_backend_version(packs_dir: &Path, backend: ResolvedBackend) -> String {
+    read_installed_json(packs_dir)
+        .and_then(|v| {
+            v.get("backends")
+                .and_then(|b| b.get(backend.as_str()))
+                .and_then(|e| e.get("active"))
+                .and_then(JsonValue::as_str)
+                .map(str::to_owned)
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "legacy".to_owned())
+}
+
+pub fn active_runtime_dir(packs_dir: &Path) -> PathBuf {
+    let base = packs_dir.join("runtime");
+    if let Some(ver) = read_installed_json(packs_dir).and_then(|v| {
+        v.get("runtime")
+            .and_then(|r| r.get("active"))
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned)
+    }) {
+        let versioned = base.join(&ver);
+        if versioned.is_dir() {
+            return versioned;
+        }
+    }
+    base
+}
+
+pub fn active_backend_dir(packs_dir: &Path, backend: ResolvedBackend) -> PathBuf {
+    let base = packs_dir.join("backends").join(backend.as_str());
+    if let Some(ver) = read_installed_json(packs_dir).and_then(|v| {
+        v.get("backends")
+            .and_then(|b| b.get(backend.as_str()))
+            .and_then(|e| e.get("active"))
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned)
+    }) {
+        let versioned = base.join(&ver);
+        if versioned.is_dir() {
+            return versioned;
+        }
+    }
+    base
+}
+
+pub fn active_model_dir(packs_dir: &Path, quality: QualityTier) -> PathBuf {
+    let base = packs_dir.join("models").join(quality.model_id());
+    if let Some(ver) = read_installed_json(packs_dir).and_then(|v| {
+        v.get("models")
+            .and_then(|m| m.get(quality.model_id()))
+            .and_then(|e| e.get("active"))
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned)
+    }) {
+        let versioned = base.join(&ver);
+        if versioned.is_dir() {
+            return versioned;
+        }
+    }
+    base
+}
+
+/// Returns a human-readable GPU model name when available (e.g. "NVIDIA GeForce RTX 4060"),
+/// falling back to empty string so UI can display the vendor name cleanly.
+pub fn probe_gpu_name(gpu: GpuVendor) -> String {
+    #[cfg(target_os = "linux")]
+    {
+        if gpu == GpuVendor::Nvidia
+            && let Ok(entries) = fs::read_dir("/proc/driver/nvidia/gpus")
+        {
+            for entry in entries.flatten() {
+                let info_path = entry.path().join("information");
+                if let Ok(text) = fs::read_to_string(info_path) {
+                    for line in text.lines() {
+                        if let Some(rest) = line.strip_prefix("Model:") {
+                            let model = rest.trim();
+                            if !model.is_empty() {
+                                return model.to_owned();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        String::new()
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
+        let mut idx = 0u32;
+        loop {
+            let mut dev = DISPLAY_DEVICEW {
+                cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+                ..Default::default()
+            };
+            let ok = unsafe { EnumDisplayDevicesW(None, idx, &mut dev, 0) }.as_bool();
+            if !ok {
+                break;
+            }
+            idx += 1;
+            let end = dev
+                .DeviceString
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(dev.DeviceString.len());
+            let label = String::from_utf16_lossy(&dev.DeviceString[..end])
+                .trim()
+                .to_owned();
+            let lower = label.to_ascii_lowercase();
+            let matches = match gpu {
+                GpuVendor::Nvidia => lower.contains("nvidia"),
+                GpuVendor::Amd => lower.contains("amd") || lower.contains("radeon"),
+                GpuVendor::Intel => lower.contains("intel"),
+                GpuVendor::Unknown => !lower.is_empty(),
+            };
+            if matches {
+                return label;
+            }
+        }
+        String::new()
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = gpu;
+        String::new()
+    }
+}
+
+/// Returns a filesystem-safe GPU + driver fingerprint used to isolate compiled engine caches.
+pub fn probe_gpu_fingerprint(gpu: GpuVendor) -> String {
+    #[cfg(target_os = "linux")]
+    {
+        let mut device_id = String::new();
+        if let Ok(entries) = fs::read_dir("/sys/class/drm") {
+            let target_vendor = match gpu {
+                GpuVendor::Nvidia => Some("0x10de"),
+                GpuVendor::Amd => Some("0x1002"),
+                GpuVendor::Intel => Some("0x8086"),
+                GpuVendor::Unknown => None,
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if !name_str.starts_with("card") || name_str.contains('-') {
+                    continue;
+                }
+                let v = fs::read_to_string(entry.path().join("device/vendor"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase();
+                if target_vendor.is_none_or(|tv| tv == v) {
+                    if let Ok(dev) = fs::read_to_string(entry.path().join("device/device")) {
+                        let d = dev.trim().to_ascii_lowercase();
+                        if !d.is_empty() {
+                            device_id = d;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let driver = if gpu == GpuVendor::Nvidia {
+            fs::read_to_string("/sys/module/nvidia/version")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let combined = match (device_id.is_empty(), driver.is_empty()) {
+            (false, false) => format!("{}-{}-{}", gpu.as_str(), device_id, driver),
+            (false, true) => format!("{}-{}", gpu.as_str(), device_id),
+            (true, false) => format!("{}-{}", gpu.as_str(), driver),
+            (true, true) => gpu.as_str().to_owned(),
+        };
+        sanitize_path_segment(&combined)
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
+        let mut idx = 0u32;
+        loop {
+            let mut dev = DISPLAY_DEVICEW {
+                cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+                ..Default::default()
+            };
+            let ok = unsafe { EnumDisplayDevicesW(None, idx, &mut dev, 0) }.as_bool();
+            if !ok {
+                break;
+            }
+            idx += 1;
+            let end = dev
+                .DeviceString
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(dev.DeviceString.len());
+            let label = String::from_utf16_lossy(&dev.DeviceString[..end]);
+            let lower = label.to_ascii_lowercase();
+            let matches = match gpu {
+                GpuVendor::Nvidia => lower.contains("nvidia"),
+                GpuVendor::Amd => lower.contains("amd") || lower.contains("radeon"),
+                GpuVendor::Intel => lower.contains("intel"),
+                GpuVendor::Unknown => !lower.trim().is_empty(),
+            };
+            if matches {
+                return sanitize_path_segment(&label);
+            }
+        }
+        sanitize_path_segment(gpu.as_str())
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        sanitize_path_segment(gpu.as_str())
+    }
+}
+
+pub fn backend_cache_dir_for(
+    packs_dir: &Path,
+    gpu_fingerprint: &str,
+    backend: ResolvedBackend,
+    backend_version: &str,
+    quality: QualityTier,
+) -> PathBuf {
+    packs_dir
+        .join("cache")
+        .join(sanitize_path_segment(gpu_fingerprint))
+        .join(format!(
+            "{}-{}",
+            backend.as_str(),
+            sanitize_path_segment(backend_version)
+        ))
+        .join(quality.model_id())
+}
+
 pub fn backend_cache_dir(packs_dir: &Path, backend: ResolvedBackend) -> PathBuf {
-    packs_dir.join("cache").join(backend.as_str())
+    let gpu = probe_gpu_vendor();
+    let fp = probe_gpu_fingerprint(gpu);
+    let ver = active_backend_version(packs_dir, backend);
+    backend_cache_dir_for(packs_dir, &fp, backend, &ver, QualityTier::Balanced)
 }
 
 pub fn is_runtime_installed(packs_dir: &Path) -> bool {
-    let runtime_dir = packs_dir.join("runtime");
+    let runtime_dir = active_runtime_dir(packs_dir);
     resolve_managed_python(packs_dir).is_file()
         && runtime_dir.join("vsmlrt.py").is_file()
         && (!cfg!(windows)
@@ -297,7 +575,7 @@ pub fn is_runtime_installed(packs_dir: &Path) -> bool {
 }
 
 pub fn is_backend_installed(packs_dir: &Path, backend: ResolvedBackend) -> bool {
-    let dir = packs_dir.join("backends").join(backend.as_str());
+    let dir = active_backend_dir(packs_dir, backend);
     if cfg!(windows) {
         let files: &[&str] = match backend {
             ResolvedBackend::Vstrt => &[
@@ -322,7 +600,7 @@ pub fn is_backend_installed(packs_dir: &Path, backend: ResolvedBackend) -> bool 
 }
 
 pub fn is_model_installed(packs_dir: &Path, quality: QualityTier) -> bool {
-    let dir = packs_dir.join("models").join(quality.model_id());
+    let dir = active_model_dir(packs_dir, quality);
     dir.is_dir()
         && fs::read_dir(&dir)
             .map(|mut it| it.next().is_some())
@@ -438,15 +716,23 @@ fn count_cached_engines(cache_dir: &Path) -> usize {
     let Ok(entries) = fs::read_dir(cache_dir) else {
         return 0;
     };
-    entries
-        .flatten()
-        .filter(|e| {
-            e.path().is_file()
-                && e.file_name()
-                    .to_str()
-                    .is_some_and(|n| !n.starts_with('.'))
-        })
-        .count()
+    let mut total = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.starts_with('.'))
+        {
+            continue;
+        }
+        if path.is_dir() {
+            total += count_cached_engines(&path);
+        } else if path.is_file() {
+            total += 1;
+        }
+    }
+    total
 }
 
 /// Returns a JSON report of linked `libmpv` VapourSynth support, detected GPU vendor,
@@ -471,6 +757,9 @@ pub fn probe_rife_capabilities_json() -> String {
     let lite_model_installed = is_model_installed(&packs_dir, QualityTier::Balanced);
     let high_model_installed = is_model_installed(&packs_dir, QualityTier::High);
     let active_backend = select_backend(&packs_dir, gpu, InferenceBackend::Auto);
+    let gpu_name = probe_gpu_name(gpu);
+    let gpu_fp = probe_gpu_fingerprint(gpu);
+    let runtime_version = active_runtime_version(&packs_dir);
     let cache_dir = backend_cache_dir(&packs_dir, active_backend);
     let cached_engines = if active_backend.requires_cache() {
         count_cached_engines(&cache_dir)
@@ -481,9 +770,12 @@ pub fn probe_rife_capabilities_json() -> String {
     json!({
         "mpvVapourSynthSupported": mpv_vs,
         "gpuVendor": gpu.as_str(),
+        "gpuName": gpu_name,
+        "gpuFingerprint": gpu_fp,
         "recommendedBackend": recommended.as_str(),
         "activeBackend": active_backend.as_str(),
         "runtimeInstalled": runtime_installed,
+        "runtimeVersion": runtime_version,
         "installedBackends": installed_backends,
         "liteModelInstalled": lite_model_installed,
         "highModelInstalled": high_model_installed,
@@ -505,7 +797,7 @@ fn escape_py_path(path: &Path) -> String {
 /// Ensures `vsmlrt.py` handles both `bytes` (API 3 / dtBinary) and `str` (API 4 / dtUtf8)
 /// returned by `Version()["path"]` and `DeviceProperties()["name"]`.
 fn ensure_vsmlrt_str_compat(packs_dir: &Path) {
-    let vsmlrt_py = packs_dir.join("runtime/vsmlrt.py");
+    let vsmlrt_py = active_runtime_dir(packs_dir).join("vsmlrt.py");
     let Ok(content) = fs::read_to_string(&vsmlrt_py) else {
         return;
     };
@@ -546,10 +838,12 @@ pub fn generate_vsmlrt_script(
     packs_dir: &Path,
     backend: ResolvedBackend,
 ) -> String {
-    let runtime_dir = packs_dir.join("runtime");
-    let backend_dir = packs_dir.join("backends").join(backend.as_str());
-    let models_dir = packs_dir.join("models");
-    let cache_dir = backend_cache_dir(packs_dir, backend);
+    let runtime_dir = active_runtime_dir(packs_dir);
+    let backend_dir = active_backend_dir(packs_dir, backend);
+    let model_dir = active_model_dir(packs_dir, cfg.quality);
+    let gpu_fp = probe_gpu_fingerprint(probe_gpu_vendor());
+    let backend_ver = active_backend_version(packs_dir, backend);
+    let cache_dir = backend_cache_dir_for(packs_dir, &gpu_fp, backend, &backend_ver, cfg.quality);
 
     let bypass_guard = if cfg.bypass_above_1080p {
         "if clip.height > 1088:\n    clip.set_output()\nelse:\n"
@@ -625,7 +919,7 @@ clip = video_in
 "#,
         runtime = escape_py_path(&runtime_dir),
         backend_dir = escape_py_path(&backend_dir),
-        model_dir = escape_py_path(&models_dir.join(cfg.quality.model_id())),
+        model_dir = escape_py_path(&model_dir),
         sc = cfg.scene_threshold,
         model_enum = cfg.quality.vsmlrt_model_enum(),
     )
@@ -636,10 +930,12 @@ pub fn build_prewarm_vsmlrt_script(
     packs_dir: &Path,
     backend: ResolvedBackend,
 ) -> String {
-    let runtime_dir = packs_dir.join("runtime");
-    let backend_dir = packs_dir.join("backends").join(backend.as_str());
-    let model_dir = packs_dir.join("models").join(cfg.quality.model_id());
-    let cache_dir = backend_cache_dir(packs_dir, backend);
+    let runtime_dir = active_runtime_dir(packs_dir);
+    let backend_dir = active_backend_dir(packs_dir, backend);
+    let model_dir = active_model_dir(packs_dir, cfg.quality);
+    let gpu_fp = probe_gpu_fingerprint(probe_gpu_vendor());
+    let backend_ver = active_backend_version(packs_dir, backend);
+    let cache_dir = backend_cache_dir_for(packs_dir, &gpu_fp, backend, &backend_ver, cfg.quality);
     let backend_expr = vsmlrt_backend_expr(backend, &cache_dir);
     let input_fmt = vsmlrt_input_format(backend);
 
@@ -720,11 +1016,86 @@ fn select_backend(packs: &Path, gpu: GpuVendor, requested: InferenceBackend) -> 
 }
 
 fn resolve_managed_python(packs_dir: &Path) -> PathBuf {
-    packs_dir.join(if cfg!(windows) {
-        "runtime/python.exe"
+    active_runtime_dir(packs_dir).join(if cfg!(windows) {
+        "python.exe"
     } else {
-        "runtime/bin/python3"
+        "bin/python3"
     })
+}
+
+/// Locates the private VapourSynth VSScript shared library inside a Linux managed runtime.
+/// Used with `mpv 0.42+` native `VSSCRIPT_PATH` so host `libmpv` loads Nexus's private Python
+/// and VapourSynth without depending on system Python.
+pub fn resolve_managed_vsscript_so(runtime_dir: &Path) -> Option<PathBuf> {
+    let lib_dir = runtime_dir.join("lib");
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&lib_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str.starts_with("python3.") && entry.path().is_dir() {
+                candidates.push(entry.path().join("site-packages/vapoursynth"));
+            }
+        }
+    }
+    candidates.push(lib_dir);
+    candidates.push(runtime_dir.to_path_buf());
+
+    for dir in candidates {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut found: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                        n.starts_with("libvapoursynth-script.so")
+                            || n.starts_with("libvsscript.so")
+                    })
+            })
+            .collect();
+        found.sort();
+        if let Some(first) = found.into_iter().next() {
+            return Some(first);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn configure_managed_vsscript_env(packs_dir: &Path) -> Option<PathBuf> {
+    let runtime_dir = active_runtime_dir(packs_dir);
+    let so_path = resolve_managed_vsscript_so(&runtime_dir);
+    // Point mpv 0.42+ native dlopen bridge directly at Nexus's private VSScript library.
+    if let Some(ref so) = so_path {
+        unsafe {
+            std::env::set_var("VSSCRIPT_PATH", so);
+            std::env::set_var("PYTHONHOME", &runtime_dir);
+        }
+        record(
+            Event::log(
+                "rife",
+                "info",
+                format!("已设置 VSSCRIPT_PATH 指向私有运行环境: {}", so.display()),
+            )
+            .with_code("rife.vsscript_path_set"),
+        );
+    } else {
+        record(
+            Event::log(
+                "rife",
+                "warn",
+                format!(
+                    "私有运行环境未找到 libvapoursynth-script.so ({})，将回退默认 VSScript 解析",
+                    runtime_dir.display()
+                ),
+            )
+            .with_code("rife.vsscript_path_missing"),
+        );
+    }
+    so_path
 }
 
 #[cfg(windows)]
@@ -740,7 +1111,8 @@ fn load_managed_vsscript(packs_dir: &Path) -> Result<(), String> {
     static LOADED: Mutex<bool> = Mutex::new(false);
     let mut loaded = LOADED.lock().map_err(|e| e.to_string())?;
     if !*loaded {
-        let dll = packs_dir.join("runtime/Lib/site-packages/vapoursynth/vsscript.dll");
+        let dll = active_runtime_dir(packs_dir)
+            .join("Lib/site-packages/vapoursynth/vsscript.dll");
         let wide: Vec<u16> = dll.as_os_str().encode_wide().chain(Some(0)).collect();
         unsafe {
             LoadLibraryExW(
@@ -863,7 +1235,9 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
         let gpu = probe_gpu_vendor();
         let packs_dir = resolve_ai_packs_dir();
         let backend = select_backend(&packs_dir, gpu, cfg.backend);
-        let cache_dir = backend_cache_dir(&packs_dir, backend);
+        let gpu_fp = probe_gpu_fingerprint(gpu);
+        let backend_ver = active_backend_version(&packs_dir, backend);
+        let cache_dir = backend_cache_dir_for(&packs_dir, &gpu_fp, backend, &backend_ver, cfg.quality);
         let started = Instant::now();
 
         if let Ok(mut p) = PREWARM_PROGRESS.lock() {
@@ -953,7 +1327,7 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
         } else {
             ensure_vsmlrt_str_compat(&packs_dir);
             let python_bin = resolve_managed_python(&packs_dir);
-            let backend_dir = packs_dir.join("backends").join(backend.as_str());
+            let backend_dir = active_backend_dir(&packs_dir, backend);
             let script = build_prewarm_vsmlrt_script(&cfg, &packs_dir, backend);
             push_prewarm_log(&format!("[nexus] python: {}", python_bin.display()));
             push_prewarm_log(&format!("[nexus] cache_dir: {}", cache_dir.display()));
@@ -1084,6 +1458,364 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
     PrewarmFuture { state }
 }
 
+const SELF_TEST_TIMEOUT_SECS: u64 = 30;
+
+/// Maps raw VapourSynth / Python / inference backend errors into stable error codes and
+/// user-facing Chinese recovery messages while preserving raw traces in diagnostics logs.
+pub fn translate_rife_error(raw: &str) -> (&'static str, &'static str) {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("no module named 'vapoursynth'")
+        || lower.contains("no module named 'vsmlrt'")
+        || lower.contains("modulenotfounderror")
+        || lower.contains("missing runtime")
+    {
+        (
+            "runtime_incomplete",
+            "AI 补帧运行组件不完整，部分文件缺失，点击「修复扩展包」后即可继续使用。",
+        )
+    } else if lower.contains("timeout") || lower.contains("timed out") {
+        (
+            "self_test_timeout",
+            "AI 补帧自检超时，显卡驱动或引擎初始化无响应，请稍后重试或切换推理后端。",
+        )
+    } else if lower.contains("out of memory")
+        || lower.contains("oom")
+        || lower.contains("cudaerrormemoryallocation")
+        || lower.contains("allocation failed")
+    {
+        (
+            "out_of_memory",
+            "显存不足，建议切换为「均衡」补帧质量并开启「4K 自动旁路」。",
+        )
+    } else if lower.contains("cuda")
+        || lower.contains("tensorrt")
+        || lower.contains("nvinfer")
+        || lower.contains("trtexec")
+        || lower.contains("insufficient driver")
+    {
+        (
+            "driver_incompatible",
+            "显卡驱动或 TensorRT 后端不兼容，建议更新显卡驱动或切换其他推理后端。",
+        )
+    } else if lower.contains("vulkan") || lower.contains("vkcreate") || lower.contains("ncnn") {
+        (
+            "vulkan_unavailable",
+            "Vulkan 推理初始化失败，请确认显卡驱动支持 Vulkan 或切换其他推理后端。",
+        )
+    } else if lower.contains("signal") || lower.contains("sigsegv") || lower.contains("crashed") {
+        (
+            "subprocess_crashed",
+            "推理后端在隔离自检中异常崩溃，已保护播放器免受影响，建议切换推理后端。",
+        )
+    } else {
+        (
+            "self_test_failed",
+            "AI 补帧自检未通过，请查看诊断日志或尝试修复扩展包。",
+        )
+    }
+}
+
+pub fn build_self_test_vsmlrt_script(
+    cfg: &RifeScriptConfig,
+    packs_dir: &Path,
+    backend: ResolvedBackend,
+) -> String {
+    let runtime_dir = active_runtime_dir(packs_dir);
+    let backend_dir = active_backend_dir(packs_dir, backend);
+    let model_dir = active_model_dir(packs_dir, cfg.quality);
+    let gpu_fp = probe_gpu_fingerprint(probe_gpu_vendor());
+    let backend_ver = active_backend_version(packs_dir, backend);
+    let cache_dir = backend_cache_dir_for(packs_dir, &gpu_fp, backend, &backend_ver, cfg.quality);
+    let backend_expr = vsmlrt_backend_expr(backend, &cache_dir);
+    let input_fmt = vsmlrt_input_format(backend);
+
+    format!(
+        r#"import os
+import sys
+print("STEP:python_ok", flush=True)
+
+_RUNTIME_DIR = "{runtime}"
+_BACKEND_DIR = "{backend_dir}"
+_MODEL_DIR = "{model_dir}"
+for _p in (_RUNTIME_DIR, os.path.join(_RUNTIME_DIR, "site-packages")):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import vapoursynth as vs
+core = vs.core
+print("STEP:vapoursynth_ok", flush=True)
+
+loaded_any = False
+for _plug_root in (os.path.join(_RUNTIME_DIR, "plugins"), _BACKEND_DIR):
+    if os.path.isdir(_plug_root):
+        for _entry in sorted(os.listdir(_plug_root)):
+            if _entry.startswith(("libvs", "vs", "libmisc")) and _entry.endswith((".so", ".dll", ".dylib")):
+                _plug_path = os.path.join(_plug_root, _entry)
+                core.std.LoadPlugin(_plug_path)
+                loaded_any = True
+
+import vsmlrt
+from vsmlrt import Backend, RIFE, RIFEModel
+
+if not loaded_any:
+    raise RuntimeError("no vs-mlrt backend plugin found in " + _BACKEND_DIR)
+print("STEP:plugin_ok", flush=True)
+
+vsmlrt.models_path = _MODEL_DIR
+for _trt_cand in (
+    os.path.join(_BACKEND_DIR, "trtexec.exe" if os.name == "nt" else "trtexec"),
+    os.path.join(_BACKEND_DIR, "vsmlrt-cuda", "trtexec.exe" if os.name == "nt" else "trtexec"),
+):
+    if os.path.isfile(_trt_cand):
+        vsmlrt.trtexec_path = _trt_cand
+        break
+
+clip = core.std.BlankClip(width=256, height=128, format={input_fmt}, length=4, fpsnum=24000, fpsden=1001)
+out = RIFE(
+    clip,
+    multi=2,
+    model={model_enum},
+    ensemble=False,
+    backend={backend_expr},
+    _implementation=1,
+)
+_f0 = out.get_frame(0)
+_f1 = out.get_frame(1)
+if out.num_frames < 8 or _f0.width != 256 or _f1.height != 128:
+    raise RuntimeError(f"unexpected interpolated output: frames={{out.num_frames}} size={{_f0.width}}x{{_f1.height}}")
+print("STEP:inference_ok", flush=True)
+print("SELF_TEST_OK", flush=True)
+"#,
+        runtime = escape_py_path(&runtime_dir),
+        backend_dir = escape_py_path(&backend_dir),
+        model_dir = escape_py_path(&model_dir),
+        model_enum = cfg.quality.vsmlrt_model_enum(),
+    )
+}
+
+/// Runs a real RIFE inference self-test inside an isolated managed Python subprocess with a
+/// 30-second watchdog timeout so driver/plugin crashes never take down the Nexus player process.
+pub fn run_ai_self_test_async(args_json: String) -> impl Future<Output = String> {
+    let state = Arc::new(Mutex::new(PrewarmState {
+        result: None,
+        waker: None,
+    }));
+    let worker_state = Arc::clone(&state);
+    thread::spawn(move || {
+        let parsed: JsonValue = serde_json::from_str(&args_json).unwrap_or(JsonValue::Null);
+        let cfg = RifeScriptConfig::from_json(&parsed);
+        let timeout_secs = parsed
+            .get("timeoutSecs")
+            .and_then(JsonValue::as_u64)
+            .map(|s| s.clamp(5, 180))
+            .unwrap_or(SELF_TEST_TIMEOUT_SECS);
+        let gpu = probe_gpu_vendor();
+        let packs_dir = resolve_ai_packs_dir();
+        let backend = select_backend(&packs_dir, gpu, cfg.backend);
+        let gpu_fp = probe_gpu_fingerprint(gpu);
+        let backend_ver = active_backend_version(&packs_dir, backend);
+        let cache_dir =
+            backend_cache_dir_for(&packs_dir, &gpu_fp, backend, &backend_ver, cfg.quality);
+        let started = Instant::now();
+
+        let make_err = |code: &str, user_msg: &str, raw: &str, steps: &[String]| {
+            record(
+                Event::log(
+                    "rife",
+                    "error",
+                    format!(
+                        "AI 补帧隔离自检失败 (backend={}, code={code}, {}ms)",
+                        backend.as_str(),
+                        started.elapsed().as_millis()
+                    ),
+                )
+                .with_code("rife.self_test_failed")
+                .with_error(raw),
+            );
+            json!({
+                "ok": false,
+                "backend": backend.as_str(),
+                "gpuFingerprint": gpu_fp,
+                "steps": steps,
+                "errorCode": code,
+                "userMessage": user_msg,
+                "rawDetail": raw,
+                "elapsedMs": started.elapsed().as_millis() as u64,
+            })
+            .to_string()
+        };
+
+        let outcome = if !is_runtime_installed(&packs_dir)
+            || !is_backend_installed(&packs_dir, backend)
+            || !is_model_installed(&packs_dir, cfg.quality)
+        {
+            let raw = "missing runtime, backend, or model pack";
+            let (code, msg) = translate_rife_error(raw);
+            make_err(code, msg, raw, &[])
+        } else {
+            let _ = fs::create_dir_all(&cache_dir);
+            ensure_vsmlrt_str_compat(&packs_dir);
+            let python_bin = resolve_managed_python(&packs_dir);
+            let backend_dir = active_backend_dir(&packs_dir, backend);
+            let script = build_self_test_vsmlrt_script(&cfg, &packs_dir, backend);
+
+            let mut cmd = Command::new(&python_bin);
+            cmd.args(["-I", "-u", "-c", &script])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            #[cfg(target_os = "linux")]
+            {
+                let prev = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
+                let next = if prev.is_empty() {
+                    backend_dir.to_string_lossy().into_owned()
+                } else {
+                    format!("{}:{prev}", backend_dir.to_string_lossy())
+                };
+                cmd.env("LD_LIBRARY_PATH", next);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x08000000);
+                let prev = std::env::var("PATH").unwrap_or_default();
+                cmd.env("PATH", format!("{};{prev}", backend_dir.to_string_lossy()));
+            }
+
+            match cmd.spawn() {
+                Ok(mut child) => {
+                    let stdout_lines = Arc::new(Mutex::new(Vec::<String>::new()));
+                    let stderr_lines = Arc::new(Mutex::new(Vec::<String>::new()));
+                    let out_bg = Arc::clone(&stdout_lines);
+                    let err_bg = Arc::clone(&stderr_lines);
+
+                    let t_out = child.stdout.take().map(|out| {
+                        thread::spawn(move || {
+                            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                                if let Ok(mut buf) = out_bg.lock() {
+                                    buf.push(line);
+                                }
+                            }
+                        })
+                    });
+                    let t_err = child.stderr.take().map(|err| {
+                        thread::spawn(move || {
+                            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                                if let Ok(mut buf) = err_bg.lock() {
+                                    buf.push(line);
+                                }
+                            }
+                        })
+                    });
+
+                    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+                    let mut timed_out = false;
+                    let exit_status = loop {
+                        match child.try_wait() {
+                            Ok(Some(st)) => break Ok(st),
+                            Ok(None) => {
+                                if Instant::now() >= deadline {
+                                    timed_out = true;
+                                    let _ = child.kill();
+                                    break child.wait();
+                                }
+                                thread::sleep(Duration::from_millis(50));
+                            }
+                            Err(e) => break Err(e),
+                        }
+                    };
+                    if let Some(t) = t_out {
+                        let _ = t.join();
+                    }
+                    if let Some(t) = t_err {
+                        let _ = t.join();
+                    }
+
+                    let out_vec = stdout_lines.lock().map(|g| g.clone()).unwrap_or_default();
+                    let err_vec = stderr_lines.lock().map(|g| g.clone()).unwrap_or_default();
+                    let steps: Vec<String> = out_vec
+                        .iter()
+                        .filter_map(|l| l.strip_prefix("STEP:").map(|s| s.trim().to_owned()))
+                        .collect();
+                    let saw_ok = out_vec.iter().any(|l| l.trim() == "SELF_TEST_OK");
+
+                    if timed_out {
+                        let raw = format!("self-test subprocess timed out after {timeout_secs}s");
+                        let (code, msg) = translate_rife_error(&raw);
+                        make_err(code, msg, &raw, &steps)
+                    } else {
+                        match exit_status {
+                            Ok(st) if st.success() && saw_ok => {
+                                record(
+                                    Event::log(
+                                        "rife",
+                                        "info",
+                                        format!(
+                                            "AI 补帧隔离自检通过 (backend={}, {}ms)",
+                                            backend.as_str(),
+                                            started.elapsed().as_millis()
+                                        ),
+                                    )
+                                    .with_code("rife.self_test_ok"),
+                                );
+                                json!({
+                                    "ok": true,
+                                    "backend": backend.as_str(),
+                                    "gpuFingerprint": gpu_fp,
+                                    "steps": steps,
+                                    "errorCode": "",
+                                    "userMessage": "",
+                                    "rawDetail": "",
+                                    "elapsedMs": started.elapsed().as_millis() as u64,
+                                })
+                                .to_string()
+                            }
+                            Ok(st) => {
+                                let raw = if err_vec.is_empty() {
+                                    if st.code().is_none() {
+                                        format!("subprocess crashed by signal ({st})")
+                                    } else {
+                                        format!("self-test exited with status {st}")
+                                    }
+                                } else {
+                                    err_vec
+                                        .iter()
+                                        .rev()
+                                        .take(8)
+                                        .cloned()
+                                        .collect::<Vec<_>>()
+                                        .into_iter()
+                                        .rev()
+                                        .collect::<Vec<_>>()
+                                        .join("\n")
+                                };
+                                let (code, msg) = translate_rife_error(&raw);
+                                make_err(code, msg, &raw, &steps)
+                            }
+                            Err(err) => {
+                                let raw = format!("wait self-test subprocess failed: {err}");
+                                let (code, msg) = translate_rife_error(&raw);
+                                make_err(code, msg, &raw, &steps)
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    let raw = format!("failed to spawn {}: {err}", python_bin.display());
+                    let (code, msg) = translate_rife_error(&raw);
+                    make_err(code, msg, &raw, &[])
+                }
+            }
+        };
+
+        let mut guard = worker_state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.result = Some(outcome);
+        if let Some(waker) = guard.waker.take() {
+            waker.wake();
+        }
+    });
+    PrewarmFuture { state }
+}
+
 pub fn is_copy_back_hwdec(hwdec: &str) -> bool {
     let trimmed = hwdec.trim();
     trimmed == "no" || trimmed.ends_with("-copy") || trimmed == "auto-copy"
@@ -1162,8 +1894,13 @@ pub unsafe fn apply_rife_command(handle: *mut mpv_handle, args: &JsonValue) -> R
             }
             #[cfg(windows)]
             load_managed_vsscript(&packs_dir)?;
+            #[cfg(target_os = "linux")]
+            let _ = configure_managed_vsscript_env(&packs_dir);
 
-            let cache_dir = backend_cache_dir(&packs_dir, backend);
+            let gpu_fp = probe_gpu_fingerprint(gpu);
+            let backend_ver = active_backend_version(&packs_dir, backend);
+            let cache_dir =
+                backend_cache_dir_for(&packs_dir, &gpu_fp, backend, &backend_ver, cfg.quality);
             if backend.requires_cache() {
                 fs::create_dir_all(&cache_dir)
                     .map_err(|e| format!("create cache dir failed: {e}"))?;
@@ -1391,5 +2128,80 @@ mod tests {
         assert!(is_copy_back_hwdec("no"));
         assert!(!is_copy_back_hwdec("auto-safe"));
         assert!(!is_copy_back_hwdec("vaapi"));
+    }
+
+    #[test]
+    fn resolves_versioned_dirs_from_installed_json_and_falls_back_to_legacy() {
+        let tmp = std::env::temp_dir().join(format!("nexus-rife-ver-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("runtime/2026.12.29/lib/python3.12/site-packages/vapoursynth"))
+            .unwrap();
+        fs::write(
+            tmp.join(
+                "runtime/2026.12.29/lib/python3.12/site-packages/vapoursynth/libvapoursynth-script.so.0",
+            ),
+            b"ELF",
+        )
+        .unwrap();
+        fs::create_dir_all(tmp.join("backends/vstrt/2026.12.29")).unwrap();
+        fs::create_dir_all(tmp.join("models/rife-v4.22-lite/2026.12.29")).unwrap();
+        fs::write(
+            tmp.join("installed.json"),
+            r#"{"schemaVersion":1,"runtime":{"active":"2026.12.29"},"backends":{"vstrt":{"active":"2026.12.29"}},"models":{"rife-v4.22-lite":{"active":"2026.12.29"}}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(active_runtime_dir(&tmp), tmp.join("runtime/2026.12.29"));
+        assert_eq!(
+            active_backend_dir(&tmp, ResolvedBackend::Vstrt),
+            tmp.join("backends/vstrt/2026.12.29")
+        );
+        assert_eq!(
+            active_model_dir(&tmp, QualityTier::Balanced),
+            tmp.join("models/rife-v4.22-lite/2026.12.29")
+        );
+        assert!(
+            resolve_managed_vsscript_so(&active_runtime_dir(&tmp))
+                .unwrap()
+                .ends_with("libvapoursynth-script.so.0")
+        );
+
+        let cache = backend_cache_dir_for(
+            &tmp,
+            "nvidia-0x28e0-570.124",
+            ResolvedBackend::Vstrt,
+            "2026.12.29",
+            QualityTier::High,
+        );
+        assert_eq!(
+            cache,
+            tmp.join("cache/nvidia-0x28e0-570.124/vstrt-2026.12.29/rife-v4.26")
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn translates_raw_rife_errors_into_user_friendly_messages() {
+        assert_eq!(
+            translate_rife_error("ModuleNotFoundError: No module named 'vapoursynth'").0,
+            "runtime_incomplete"
+        );
+        assert_eq!(
+            translate_rife_error("self-test subprocess timed out after 30s").0,
+            "self_test_timeout"
+        );
+        assert_eq!(
+            translate_rife_error("TensorRT nvinfer insufficient driver").0,
+            "driver_incompatible"
+        );
+        assert_eq!(
+            translate_rife_error("CUDA out of memory").0,
+            "out_of_memory"
+        );
+        assert_eq!(
+            translate_rife_error("subprocess crashed by signal (SIGSEGV)").0,
+            "subprocess_crashed"
+        );
     }
 }

@@ -974,6 +974,17 @@
     "clearCache": "清理加速缓存 (%{size})",
     "cacheCleared": "已清理 %{size} 加速缓存",
     "uninstallPacks": "卸载 AI 扩展包 (%{size})",
-    "packsUninstalled": "已卸载 AI 扩展包并释放 %{size}"
+    "packsUninstalled": "已卸载 AI 扩展包并释放 %{size}",
+    "selfTestAction": "推理自检",
+    "selfTesting": "正在自检…",
+    "selfTestPassed": "隔离推理自检通过（%{ms} ms）",
+    "selfTestFailedTitle": "AI 补帧自检未通过",
+    "repairPacks": "一键修复扩展包",
+    "rollbackRuntime": "回滚运行环境",
+    "rollbackDone": "已回滚运行环境至 %{version}",
+    "rollbackUnavailable": "暂无可回滚的历史版本：%{detail}",
+    "upgradeTrtTitle": "升级到 TensorRT 专用加速",
+    "upgradeTrtDesc": "当前使用 DirectML，安装 TensorRT 可为 NVIDIA 显卡带来更高补帧性能。",
+    "upgradeTrtAction": "安装 TensorRT"
   }
 }

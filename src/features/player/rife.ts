@@ -23,6 +23,9 @@ export interface RifePreferences {
 export interface RifeCapabilities {
   mpvVapourSynthSupported: boolean;
   gpuVendor: GpuVendor;
+  gpuName?: string;
+  gpuFingerprint?: string;
+  runtimeVersion?: string;
   recommendedBackend: ResolvedBackend;
   activeBackend: ResolvedBackend;
   runtimeInstalled: boolean;
@@ -208,6 +211,9 @@ export function parseRifeCapabilities(rawJson: string): RifeCapabilities {
     return {
       mpvVapourSynthSupported: Boolean(obj.mpvVapourSynthSupported),
       gpuVendor: asGpuVendor(obj.gpuVendor),
+      gpuName: typeof obj.gpuName === "string" ? obj.gpuName : "",
+      gpuFingerprint: typeof obj.gpuFingerprint === "string" ? obj.gpuFingerprint : "",
+      runtimeVersion: typeof obj.runtimeVersion === "string" ? obj.runtimeVersion : "",
       recommendedBackend: asResolvedBackend(obj.recommendedBackend),
       activeBackend: active,
       runtimeInstalled: Boolean(obj.runtimeInstalled),
@@ -312,10 +318,13 @@ export function refreshPackInstallStatus(): PackInstallStatus {
   }
 }
 
-export function startAiPackInstall(enableAfterInstall = false): { ok: boolean; detail: string } {
+export function startAiPackInstall(
+  enableAfterInstall = false,
+  backendOverride?: ResolvedBackend,
+): { ok: boolean; detail: string } {
   const prefs = rifePrefs();
   const caps = rifeCapabilities() ?? refreshRifeCapabilities();
-  const backend = effectiveBackend(prefs, caps);
+  const backend = backendOverride ?? effectiveBackend(prefs, caps);
   try {
     const raw = AiPackManager.installPacks(
       JSON.stringify({
@@ -658,5 +667,85 @@ export class FrameDropWatchdog {
     aiActive: boolean;
   }): boolean {
     return this.evaluate(sample) === "downgrade";
+  }
+}
+
+export interface AiSelfTestResult {
+  ok: boolean;
+  backend: string;
+  gpuFingerprint: string;
+  steps: string[];
+  errorCode: string;
+  userMessage: string;
+  rawDetail: string;
+  elapsedMs: number;
+}
+
+export async function runAiSelfTest(timeoutSecs = 30): Promise<AiSelfTestResult> {
+  try {
+    const fn = (MpvInfo as unknown as { runAiSelfTest?: (args: string) => Promise<string> })
+      .runAiSelfTest;
+    if (typeof fn !== "function") {
+      return {
+        ok: false,
+        backend: "",
+        gpuFingerprint: "",
+        steps: [],
+        errorCode: "unsupported",
+        userMessage: "当前原生模块尚未启用隔离自检接口。",
+        rawDetail: "MpvInfo.runAiSelfTest unavailable",
+        elapsedMs: 0,
+      };
+    }
+    const raw = await fn(JSON.stringify({ ...rifePrefs(), timeoutSecs }));
+    const obj = JSON.parse(raw) as Partial<AiSelfTestResult>;
+    return {
+      ok: Boolean(obj.ok),
+      backend: typeof obj.backend === "string" ? obj.backend : "",
+      gpuFingerprint: typeof obj.gpuFingerprint === "string" ? obj.gpuFingerprint : "",
+      steps: Array.isArray(obj.steps) ? obj.steps.filter((s): s is string => typeof s === "string") : [],
+      errorCode: typeof obj.errorCode === "string" ? obj.errorCode : "",
+      userMessage: typeof obj.userMessage === "string" ? obj.userMessage : "",
+      rawDetail: typeof obj.rawDetail === "string" ? obj.rawDetail : "",
+      elapsedMs: typeof obj.elapsedMs === "number" ? obj.elapsedMs : 0,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      backend: "",
+      gpuFingerprint: "",
+      steps: [],
+      errorCode: "self_test_failed",
+      userMessage: "AI 补帧自检调用失败，请查看诊断日志。",
+      rawDetail: String(err),
+      elapsedMs: 0,
+    };
+  }
+}
+
+export function rollbackAiPackComponent(
+  kind: "runtime" | "backend" | "model",
+  name = "",
+): { ok: boolean; activeVersion: string; detail: string } {
+  try {
+    const fn = (
+      AiPackManager as unknown as { rollbackComponent?: (k: string, n: string) => string }
+    ).rollbackComponent;
+    if (typeof fn !== "function") {
+      return { ok: false, activeVersion: "", detail: "rollbackComponent unavailable" };
+    }
+    const parsed = JSON.parse(fn(kind, name)) as {
+      ok?: boolean;
+      activeVersion?: string;
+      detail?: string;
+    };
+    if (parsed.ok) refreshRifeCapabilities();
+    return {
+      ok: Boolean(parsed.ok),
+      activeVersion: typeof parsed.activeVersion === "string" ? parsed.activeVersion : "",
+      detail: typeof parsed.detail === "string" ? parsed.detail : "",
+    };
+  } catch (err) {
+    return { ok: false, activeVersion: "", detail: String(err) };
   }
 }

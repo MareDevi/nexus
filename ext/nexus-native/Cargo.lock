@@ -1170,6 +1170,7 @@ dependencies = [
  "flate2",
  "nexus-diagnostics",
  "nsh-core",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

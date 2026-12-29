@@ -4,6 +4,7 @@ import { Badge, Button, Input, Switch, toast } from "nsh-shadcn";
 import { playbackShaders } from "../../player/preferences";
 import { resolveActiveShaderPreset } from "../../player/shaders";
 import {
+  type AiSelfTestResult,
   type InferenceBackend,
   type InterpolationTier,
   type QualityTier,
@@ -22,6 +23,8 @@ import {
   rifeCapabilities,
   rifePrefs,
   rifePrewarming,
+  rollbackAiPackComponent,
+  runAiSelfTest,
   shouldWarnRifeHeavyShader,
   startAiPackInstall,
   uninstallAiPacks,
@@ -63,6 +66,8 @@ function gpuDisplayName(vendor: string): string {
 
 export function RifeSection() {
   const showAdvanced = signal(false);
+  const selfTesting = signal(false);
+  const selfTestResult = signal<AiSelfTestResult | null>(null);
 
   if (!rifeCapabilities()) {
     queueMicrotask(() => {
@@ -83,6 +88,9 @@ export function RifeSection() {
     rifeCapabilities() ?? {
       mpvVapourSynthSupported: false,
       gpuVendor: "unknown" as const,
+      gpuName: "",
+      gpuFingerprint: "",
+      runtimeVersion: "",
       recommendedBackend: "vsncnn" as const,
       activeBackend: "vsncnn" as const,
       runtimeInstalled: false,
@@ -100,9 +108,25 @@ export function RifeSection() {
   const needsCache = () => backendRequiresCache(activeBackend());
   const packReady = () => isRifePackReady(rifePrefs(), caps());
   const missingCache = () => packReady() && needsCache() && caps().cachedEngines === 0;
-  const install = (enable: boolean) => {
-    const res = startAiPackInstall(enable);
+  const canUpgradeTrt = () =>
+    packReady()
+    && caps().gpuVendor === "nvidia"
+    && activeBackend() === "vsort-dml"
+    && !caps().installedBackends.includes("vstrt");
+  const install = (enable: boolean, backendOverride?: ResolvedBackend) => {
+    const res = startAiPackInstall(enable, backendOverride);
     if (!res.ok) toast(t("rife.packInstallFailed", { detail: res.detail }));
+  };
+  const handleSelfTest = () => {
+    if (selfTesting()) return;
+    selfTesting.set(true);
+    void runAiSelfTest().then((res) => {
+      selfTesting.set(false);
+      selfTestResult.set(res);
+      if (res.ok) {
+        toast(t("rife.selfTestPassed", { ms: res.elapsedMs }));
+      }
+    });
   };
   const installing = () => {
     const st = packInstallStatus().state;
@@ -193,7 +217,7 @@ export function RifeSection() {
         <View class="flex-row items-center gap-2 flex-wrap">
           <Badge
             label={t("rife.gpuSummary", {
-              gpu: gpuDisplayName(caps().gpuVendor),
+              gpu: caps().gpuName?.trim() || gpuDisplayName(caps().gpuVendor),
               backend: backendDisplayName(activeBackend()),
             })}
             variant="secondary"
@@ -315,6 +339,41 @@ export function RifeSection() {
           </View>
         ) : null}
 
+        {canUpgradeTrt() && !installing() ? (
+          <View class="rounded-md border border-border bg-muted/30 px-3.5 py-3 flex-row items-center justify-between gap-3 flex-wrap">
+            <View class="flex-1 min-w-0 gap-0.5">
+              <Text class="text-sm font-medium text-foreground">{t("rife.upgradeTrtTitle")}</Text>
+              <Text class="text-xs text-muted-foreground">{t("rife.upgradeTrtDesc")}</Text>
+            </View>
+            <Button
+              label={t("rife.upgradeTrtAction")}
+              icon="download"
+              size="sm"
+              variant="outline"
+              onPress={() => install(false, "vstrt")}
+            />
+          </View>
+        ) : null}
+
+        {selfTestResult() && !selfTestResult()!.ok ? (
+          <View class="rounded-md border border-destructive/40 bg-destructive/10 px-3.5 py-3 flex-row items-center justify-between gap-3 flex-wrap">
+            <View class="flex-1 min-w-0 gap-0.5">
+              <Text class="text-sm font-medium text-destructive">{t("rife.selfTestFailedTitle")}</Text>
+              <Text class="text-xs text-destructive/90">
+                {selfTestResult()!.userMessage || selfTestResult()!.rawDetail}
+              </Text>
+            </View>
+            <Button
+              label={t("rife.repairPacks")}
+              icon="refresh-cw"
+              size="sm"
+              variant="outline"
+              disabled={installing()}
+              onPress={() => install(false)}
+            />
+          </View>
+        ) : null}
+
         {heavyWarn() ? (
           <View class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2">
             <Text class="text-xs text-destructive">{t("rife.heavyShaderHint")}</Text>
@@ -403,6 +462,15 @@ export function RifeSection() {
             </View>
 
             <View class="flex-row items-center gap-2 flex-wrap pt-1">
+              {packReady() ? (
+                <Button
+                  label={selfTesting() ? t("rife.selfTesting") : t("rife.selfTestAction")}
+                  size="sm"
+                  variant="outline"
+                  disabled={selfTesting() || installing()}
+                  onPress={handleSelfTest}
+                />
+              ) : null}
               {needsCache() && packReady() ? (
                 <Button
                   label={rifePrewarming() ? t("rife.precaching") : t("rife.reprecacheAction")}
@@ -412,6 +480,27 @@ export function RifeSection() {
                   onPress={handlePrecache}
                 />
               ) : null}
+              <Button
+                label={t("rife.repairPacks")}
+                size="sm"
+                variant="outline"
+                disabled={installing()}
+                onPress={() => install(false)}
+              />
+              <Button
+                label={t("rife.rollbackRuntime")}
+                size="sm"
+                variant="outline"
+                disabled={installing()}
+                onPress={() => {
+                  const res = rollbackAiPackComponent("runtime");
+                  if (res.ok) {
+                    toast(t("rife.rollbackDone", { version: res.activeVersion }));
+                  } else {
+                    toast(t("rife.rollbackUnavailable", { detail: res.detail }));
+                  }
+                }}
+              />
               <Button
                 label={t("rife.clearCache", {
                   size: formatBytes(packInstallStatus().cacheUsageBytes),

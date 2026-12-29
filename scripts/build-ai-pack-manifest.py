@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -14,6 +15,69 @@ PLATFORM_REQUIRED_BACKENDS: dict[str, tuple[str, ...]] = {
     "windows-x64": ("vstrt", "vsncnn", "vsov", "vsort-dml"),
 }
 REQUIRED_MODELS = ("rife-v4.22-lite", "rife-v4.26")
+
+
+def _load_ed25519_private_key(spec: str):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+    if spec.startswith("env:"):
+        env_name = spec[4:].strip()
+        raw = os.environ.get(env_name, "").strip()
+        if not raw:
+            raise ValueError(f"environment variable {env_name} is empty")
+    else:
+        raw = Path(spec).read_text(encoding="utf-8").strip()
+
+    if "BEGIN" in raw:
+        key = load_pem_private_key(raw.encode("utf-8"), password=None)
+        if not isinstance(key, Ed25519PrivateKey):
+            raise ValueError("private key is not Ed25519")
+        return key
+
+    seed = bytes.fromhex(raw)
+    if len(seed) != 32:
+        raise ValueError(f"Ed25519 hex private key seed must be 32 bytes, got {len(seed)}")
+    return Ed25519PrivateKey.from_private_bytes(seed)
+
+
+def _load_ed25519_public_key(spec: str):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+
+    raw = spec.strip()
+    if Path(raw).is_file():
+        raw = Path(raw).read_text(encoding="utf-8").strip()
+
+    if "BEGIN" in raw:
+        key = load_pem_public_key(raw.encode("utf-8"))
+        if not isinstance(key, Ed25519PublicKey):
+            raise ValueError("public key is not Ed25519")
+        return key
+
+    pub_bytes = bytes.fromhex(raw)
+    if len(pub_bytes) != 32:
+        raise ValueError(f"Ed25519 hex public key must be 32 bytes, got {len(pub_bytes)}")
+    return Ed25519PublicKey.from_public_bytes(pub_bytes)
+
+
+def sign_manifest(manifest_path: Path, key_spec: str) -> Path:
+    key = _load_ed25519_private_key(key_spec)
+    sig = key.sign(manifest_path.read_bytes())
+    sig_path = manifest_path.with_suffix(manifest_path.suffix + ".sig")
+    sig_path.write_text(sig.hex() + "\n", encoding="utf-8")
+    return sig_path
+
+
+def verify_manifest_signature(manifest_path: Path, pub_spec: str) -> None:
+    sig_path = manifest_path.with_suffix(manifest_path.suffix + ".sig")
+    if not sig_path.is_file():
+        raise FileNotFoundError(f"missing signature file: {sig_path}")
+    sig_bytes = bytes.fromhex(sig_path.read_text(encoding="utf-8").strip())
+    if len(sig_bytes) != 64:
+        raise ValueError(f"invalid Ed25519 signature length: {len(sig_bytes)}")
+    pub = _load_ed25519_public_key(pub_spec)
+    pub.verify(sig_bytes, manifest_path.read_bytes())
 
 
 def sha256_file(path: Path) -> str:
@@ -103,10 +167,38 @@ def main() -> int:
     parser.add_argument("--version", default="dev")
     parser.add_argument("--base-url", default="")
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument(
+        "--sign-key",
+        default="",
+        help="Ed25519 private key path (PEM or 32-byte hex) or env:VAR_NAME to emit manifest.json.sig",
+    )
+    parser.add_argument(
+        "--verify-pub",
+        default="",
+        help="Ed25519 public key (32-byte hex or PEM path) to verify manifest.json.sig during --verify",
+    )
+    parser.add_argument(
+        "--print-pub",
+        action="store_true",
+        help="Print the 32-byte hex public key derived from --sign-key and exit",
+    )
     args = parser.parse_args()
+
+    if args.print_pub:
+        if not args.sign_key:
+            print("--sign-key is required with --print-pub", file=sys.stderr)
+            return 2
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+        key = _load_ed25519_private_key(args.sign_key)
+        pub_bytes = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        print(pub_bytes.hex())
+        return 0
 
     if args.verify:
         verify_manifest(args.output, args.dist_dir)
+        if args.verify_pub:
+            verify_manifest_signature(args.output, args.verify_pub)
         print(f"Verified {args.output} cleanly.")
         return 0
 
@@ -117,6 +209,9 @@ def main() -> int:
     manifest = build_manifest(args.dist_dir, args.version, args.base_url)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    if args.sign_key:
+        sig_path = sign_manifest(args.output, args.sign_key)
+        print(f"Signed manifest -> {sig_path}")
     print(f"Wrote {args.output} for platforms: {', '.join(manifest['platforms'].keys())}")
     return 0
 

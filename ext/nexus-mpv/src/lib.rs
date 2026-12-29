@@ -55,6 +55,11 @@ impl MpvInfo {
     pub fn get_prewarm_status() -> String {
         mpv::get_prewarm_status_json()
     }
+
+    /// Runs an isolated subprocess real-inference self-test with timeout and user-facing error translation (JSON).
+    pub async fn run_ai_self_test(args_json: String) -> String {
+        mpv::run_ai_self_test_async(args_json).await
+    }
 }
 
 #[native_components(linux)]
