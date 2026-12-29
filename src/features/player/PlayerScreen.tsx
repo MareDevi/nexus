@@ -369,12 +369,13 @@ export function PlayerScreen(props: PlayerScreenProps) {
   });
 
   const dropWatchdog = new FrameDropWatchdog();
+  let surfaceReady = false;
   let lastSentRifeSig: string | null = null;
 
   function applyRifeToSurface(tier: InterpolationTier, deferConfirm = false) {
     const payload = { ...rifePrefs(), tier };
     const sig = JSON.stringify(payload);
-    if (!surfaceRef) return;
+    if (!surfaceRef || !surfaceReady) return;
     const confirm = () => confirmTaskRifeApplied(tier);
     if (sig === lastSentRifeSig) {
       if (rifeEffectiveTier() !== tier) {
@@ -841,6 +842,8 @@ export function PlayerScreen(props: PlayerScreenProps) {
           bottom: 0,
         }}
         onReady={() => {
+          surfaceReady = true;
+          lastSentRifeSig = null;
           focusPlayerRoot();
           dispatchLoad();
           applyRifeToSurface(resolveDesiredTaskRifeTier());

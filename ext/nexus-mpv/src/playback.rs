@@ -378,7 +378,12 @@ pub(crate) fn playback_command(h: *mut mpv_handle, name: &str, args: &JsonValue)
             clear_trailing_playlist(h);
         }
         "setRife" => {
-            let _ = unsafe { mpv::apply_rife_command(h, args) };
+            if let Err(err) = unsafe { mpv::apply_rife_command(h, args) } {
+                record(
+                    Event::log("rife", "error", format!("应用补帧失败: {err}"))
+                        .with_code("rife.apply_failed"),
+                );
+            }
         }
         "stop" => {
             let _ = unsafe { mpv::run_command(h, &["stop"]) };
