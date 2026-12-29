@@ -32,6 +32,12 @@ import {
   type SourceRecord,
   type SyncScope,
 } from "./sourceRegistry";
+import {
+  CLASSIFICATION_OVERRIDES_SETTING_KEY,
+  hydrateClassificationOverrides,
+  snapshotClassificationOverrides,
+  type ClassificationOverridesSnapshot,
+} from "../features/media/catalogIndex";
 
 type Language = "zh-CN" | "en" | null;
 export const language = signal<Language>(null);
@@ -45,6 +51,8 @@ export const SETTINGS_NS = {
   deviceIdentity: "device.identity",
   activeSource: "ui.active_source",
   multiServerBrowse: "library.multi_server_browse",
+  tmdbEnrichment: "metadata.tmdb_enabled",
+  classificationOverrides: CLASSIFICATION_OVERRIDES_SETTING_KEY,
 } as const;
 
 export const SOURCE_SETTINGS_NS = {
@@ -65,6 +73,7 @@ export const deviceIdSignal = signal<string>("");
 export const deviceNameSignal = signal<string>(DeviceInfo.deviceName());
 export const hostPlatformSignal = signal<string>(DeviceInfo.platform());
 export const multiServerBrowseEnabled = signal<boolean>(false);
+export const tmdbEnrichmentEnabled = signal<boolean>(false);
 
 type MultiServerBrowseToggleHook = (enabled: boolean) => void;
 const multiServerBrowseToggleHooks = new Set<MultiServerBrowseToggleHook>();
@@ -88,6 +97,15 @@ export function setMultiServerBrowseEnabled(enabled: boolean): boolean {
       hook(enabled);
     }
   }
+  return true;
+}
+
+export function setTmdbEnrichmentEnabled(enabled: boolean): boolean {
+  if (!writeJsonSetting("global", SETTINGS_NS.tmdbEnrichment, enabled)) {
+    toast(t("config.saveFailed"));
+    return false;
+  }
+  tmdbEnrichmentEnabled.set(enabled);
   return true;
 }
 
@@ -275,6 +293,12 @@ export function persistAppConfig(): boolean {
     writeJsonSetting("device", SETTINGS_NS.playbackLocal, snapshotLocalPlaybackPreferences()) &&
     writeJsonSetting("global", SETTINGS_NS.trackersConfig, snapshotTrackerSettings()) &&
     writeJsonSetting("global", SETTINGS_NS.multiServerBrowse, multiServerBrowseEnabled()) &&
+    writeJsonSetting("global", SETTINGS_NS.tmdbEnrichment, tmdbEnrichmentEnabled()) &&
+    writeJsonSetting(
+      "global",
+      SETTINGS_NS.classificationOverrides,
+      snapshotClassificationOverrides(),
+    ) &&
     writeJsonSetting("device", SETTINGS_NS.deviceIdentity, { deviceId });
   if (!ok) {
     toast(t("config.saveFailed"));
@@ -343,11 +367,24 @@ export function bootstrapAppState(): void {
       SETTINGS_NS.multiServerBrowse,
     );
     multiServerBrowseEnabled.set(savedMultiServerBrowse === true);
+
+    const savedTmdbEnrichment = readJsonSetting<boolean>(
+      "global",
+      SETTINGS_NS.tmdbEnrichment,
+    );
+    tmdbEnrichmentEnabled.set(savedTmdbEnrichment === true);
+
+    const savedClassificationOverrides = readJsonSetting<
+      Partial<ClassificationOverridesSnapshot>
+    >("global", SETTINGS_NS.classificationOverrides);
+    hydrateClassificationOverrides(savedClassificationOverrides);
   } catch {
     savedSources.set([]);
     savedServers.set([]);
     setActiveServerRef(null);
     multiServerBrowseEnabled.set(false);
+    tmdbEnrichmentEnabled.set(false);
+    hydrateClassificationOverrides(null);
     hydrateThemePreferences(null);
     hydratePlaybackPreferences(null, null);
     hydrateTrackerSettings(null);

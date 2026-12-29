@@ -66,6 +66,8 @@ export interface MediaItem extends WorkMetadata {
   OfficialRating?: string;
   Overview?: string;
   Genres?: string[];
+  Tags?: string[];
+  ProductionLocations?: string[];
   Studios?: Array<{ Name: string }>;
   People?: MediaPerson[];
   MediaSources?: MediaSource[];
@@ -196,7 +198,7 @@ export async function fetchResumeItems(
   const params = new URLSearchParams({
     Limit: String(limit),
     Recursive: "true",
-    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres,MediaSources,ProviderIds,DateCreated",
+    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres,Tags,ProductionLocations,ProviderIds,DateCreated",
     MediaTypes: "Video",
   });
   const res = await fetcher(
@@ -218,7 +220,7 @@ export async function fetchLatestItems(
   const flavor = sessionFlavor(session);
   const params = new URLSearchParams({
     Limit: String(limit),
-    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres,BackdropImageTags,ProviderIds,DateCreated",
+    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres,Tags,ProductionLocations,BackdropImageTags,ProviderIds,DateCreated",
   });
   if (parentId) {
     params.set("ParentId", parentId);
@@ -243,7 +245,7 @@ export async function fetchNextUpItems(
   const params = new URLSearchParams({
     UserId: session.userId,
     Limit: String(limit),
-    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,BackdropImageTags,ProviderIds,DateCreated",
+    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,Genres,Tags,ProductionLocations,BackdropImageTags,ProviderIds,DateCreated",
   });
   const res = await fetcher(
     `${baseUrl}${flavor.pathPrefix}/Shows/NextUp?${params.toString()}`,
@@ -281,7 +283,7 @@ export async function fetchLibraryItems(
     SortOrder: sortOrder,
     Limit: String(limit),
     StartIndex: String(offset),
-    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres,ProviderIds,DateCreated",
+    Fields: "Overview,ProductionYear,RunTimeTicks,CommunityRating,OfficialRating,Genres,Tags,ProductionLocations,ProviderIds,DateCreated",
   });
   if (options.parentId) {
     params.set("ParentId", options.parentId);
@@ -381,7 +383,7 @@ export async function searchMediaItems(
     Recursive: "true",
     IncludeItemTypes: "Movie,Series,Episode",
     Limit: String(limit),
-    Fields: "ProductionYear,CommunityRating,Overview",
+    Fields: "ProductionYear,CommunityRating,Overview,Genres,Tags,ProductionLocations,ProviderIds,DateCreated",
   });
   const res = await fetcher(
     `${baseUrl}${flavor.pathPrefix}/Users/${encodeURIComponent(session.userId)}/Items?${params.toString()}`,

@@ -70,6 +70,8 @@ export function toMediaBrowserCard(
     year: item.ProductionYear,
     rating: item.CommunityRating,
     genres: item.Genres,
+    tags: item.Tags,
+    productionLocations: item.ProductionLocations,
     overview: item.Overview,
     progress: item.UserData?.PlayedPercentage,
     durationSeconds: seconds(item.RunTimeTicks),

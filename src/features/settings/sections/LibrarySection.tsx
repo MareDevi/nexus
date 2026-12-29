@@ -1,17 +1,45 @@
-import { Text, View } from "nsh";
+import { signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Button, Switch } from "nsh-shadcn";
+import { Badge, Button, Input, Switch, toast } from "nsh-shadcn";
 import {
   activeHiddenHomeLibraryIds,
   multiServerBrowseEnabled,
   setHomeLibraryVisible,
   setMultiServerBrowseEnabled,
+  setTmdbEnrichmentEnabled,
   showAllHomeLibraries,
+  tmdbEnrichmentEnabled,
 } from "../../../lib/config";
+import { hasTmdbApiKey, saveTmdbApiKey } from "../../../lib/metadata/tmdb";
 import { collections } from "../../media/catalog";
 import { homeShelves, loadHomeFeed } from "../../media/store";
 
 export function LibrarySection() {
+  const tmdbKeyDraft = signal("");
+  const tmdbKeySaved = signal(hasTmdbApiKey());
+
+  function handleSaveTmdbKey() {
+    const trimmed = tmdbKeyDraft().trim();
+    if (!trimmed) return;
+    if (saveTmdbApiKey(trimmed)) {
+      tmdbKeyDraft.set("");
+      tmdbKeySaved.set(true);
+      toast(t("library.tmdbKeySavedToast"));
+    } else {
+      toast(t("library.tmdbKeySaveFailedToast"));
+    }
+  }
+
+  function handleClearTmdbKey() {
+    if (saveTmdbApiKey("")) {
+      tmdbKeyDraft.set("");
+      tmdbKeySaved.set(false);
+      toast(t("library.tmdbKeyClearedToast"));
+    } else {
+      toast(t("library.tmdbKeySaveFailedToast"));
+    }
+  }
+
   return (
     <View class="gap-6">
       <View class="flex-row items-start justify-between gap-3 flex-wrap">
@@ -52,6 +80,60 @@ export function LibrarySection() {
               }
             }}
           />
+        </View>
+      </View>
+
+      <View class="border-t border-border/70 pt-5 gap-3">
+        <View class="flex-row items-center justify-between gap-4">
+          <View class="flex-1 min-w-0 gap-0.5">
+            <View class="flex-row items-center gap-2 flex-wrap">
+              <Text class="text-foreground font-semibold text-sm">
+                {t("library.tmdbTitle")}
+              </Text>
+              <Badge
+                label={tmdbKeySaved() ? t("library.tmdbKeySaved") : t("library.tmdbKeyNotSet")}
+                variant={tmdbKeySaved() ? "default" : "secondary"}
+              />
+            </View>
+            <Text class="text-muted-foreground text-xs">
+              {t("library.tmdbHint")}
+            </Text>
+          </View>
+          <Switch
+            checked={tmdbEnrichmentEnabled()}
+            size="sm"
+            accessibilityLabel={t("library.tmdbToggleLabel")}
+            onCheckedChange={(e) => {
+              setTmdbEnrichmentEnabled(e.checked);
+            }}
+          />
+        </View>
+
+        <View class="flex-row items-end gap-2.5">
+          <View class="flex-1 min-w-0 gap-1">
+            <Text class="text-muted-foreground text-xs">{t("library.tmdbApiKeyLabel")}</Text>
+            <Input
+              value={tmdbKeyDraft()}
+              type="password"
+              placeholder={t("library.tmdbApiKeyPlaceholder")}
+              onChange={(e) => tmdbKeyDraft.set(e.value)}
+            />
+          </View>
+          <Button
+            label={t("library.tmdbSaveKey")}
+            size="sm"
+            variant="outline"
+            disabled={!tmdbKeyDraft().trim()}
+            onPress={handleSaveTmdbKey}
+          />
+          {tmdbKeySaved() ? (
+            <Button
+              label={t("library.tmdbClearKey")}
+              size="sm"
+              variant="outline"
+              onPress={handleClearTmdbKey}
+            />
+          ) : null}
         </View>
       </View>
 

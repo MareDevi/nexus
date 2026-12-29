@@ -50,6 +50,8 @@ export interface MediaCard {
   year?: number;
   rating?: number;
   genres?: string[];
+  tags?: string[];
+  productionLocations?: string[];
   overview?: string;
   progress?: number;
   resumeSeconds?: number;

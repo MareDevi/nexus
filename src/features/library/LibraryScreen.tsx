@@ -7,9 +7,18 @@ import { PosterContextMenu } from "../../components/media/PosterContextMenu";
 import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
 import { duplicateItemIds } from "../../components/media/posterMotion";
 import { autoLoadThreshold, shouldAutoLoadMore } from "./scrollPagination";
-import type { LibrarySortKey } from "../../sources/catalog";
+import { sourceItemKey, type LibrarySortKey, type MediaCard } from "../../sources/catalog";
 import { multiServerBrowseEnabled } from "../../lib/config";
 import { collections, favoriteCards, libraryCards } from "../media/catalog";
+import {
+  classifyWork,
+  type SmartCategory,
+} from "../media/classification";
+import {
+  libraryCategoryMappings,
+  libraryMappingKey,
+  manualCategoryOverrides,
+} from "../media/catalogIndex";
 import {
   browsePosition,
   libraryServerStatuses,
@@ -36,13 +45,54 @@ const sortOptions = () => [
   { value: "SortName", title: t("library.name") },
 ];
 
-export function LibraryScreen(props: LibraryScreenProps) {
-  const page = () => pages[props.mode]();
-  const items = () => (props.mode === "favorites" ? favoriteCards() : libraryCards());
+type SmartCategoryFilter = SmartCategory | "all";
 
-  const tileWidth = () => gridCardWidth(windowSize().width);
+const smartCategoryOptions = (): Array<{ value: SmartCategoryFilter; label: string }> => [
+  { value: "all", label: t("library.categoryAll") },
+  { value: "movies", label: t("library.categoryMovies") },
+  { value: "series", label: t("library.categorySeries") },
+  { value: "animation", label: t("library.categoryAnimation") },
+  { value: "anime", label: t("library.categoryAnime") },
+  { value: "variety", label: t("library.categoryVariety") },
+  { value: "movie-cn", label: t("library.categoryMovieCn") },
+  { value: "movie-jp-kr", label: t("library.categoryMovieJpKr") },
+  { value: "movie-western", label: t("library.categoryMovieWestern") },
+];
+
+export function LibraryScreen(props: LibraryScreenProps) {
+  const selectedSmartCategory = signal<SmartCategoryFilter>("all");
+  const page = () => pages[props.mode]();
   const activeCollection = () =>
     collections().find((view) => view.id === selectedLibraryId()) ?? collections()[0];
+  const matchesSmartCategory = (card: MediaCard, category: SmartCategory): boolean => {
+    const manualMap = manualCategoryOverrides();
+    const mappingMap = libraryCategoryMappings();
+    const itemKey = card.sourceRef ? sourceItemKey(card.sourceRef) : card.id;
+    const manualCategories = manualMap[itemKey] ?? manualMap[card.id];
+    const libId = selectedLibraryId();
+    const libraryMappedCategories =
+      card.sourceId && libId ? mappingMap[libraryMappingKey(card.sourceId, libId)] : undefined;
+    const result = classifyWork({
+      kind: card.kind,
+      genres: card.genres,
+      tags: card.tags,
+      productionLocations: card.productionLocations,
+      libraryName: activeCollection()?.title,
+      manualCategories,
+      libraryMappedCategories,
+    });
+    return result.categories.includes(category);
+  };
+  const items = () => {
+    if (props.mode === "favorites") return favoriteCards();
+    const list = libraryCards();
+    if (!multiServerBrowseEnabled()) return list;
+    const category = selectedSmartCategory();
+    if (category === "all") return list;
+    return list.filter((card) => matchesSmartCategory(card, category));
+  };
+
+  const tileWidth = () => gridCardWidth(windowSize().width);
   let mainScrollRef: ScrollRef | null = null;
   let collectionScrollRef: ScrollRef | null = null;
   let collectionScrollX = 0;
@@ -98,7 +148,12 @@ export function LibraryScreen(props: LibraryScreenProps) {
   }
   const gridMotion = contentMotion(() => props.mode === "favorites"
     ? props.mode
-    : JSON.stringify([selectedLibraryId(), librarySortBy(), libraryUnwatchedOnly()]));
+    : JSON.stringify([
+        selectedLibraryId(),
+        librarySortBy(),
+        libraryUnwatchedOnly(),
+        multiServerBrowseEnabled() ? selectedSmartCategory() : "all",
+      ]));
   const gridStyle = {
     ...gridMotion,
     width: "100%", flexDirection: "row", flexWrap: "wrap", gap: mediaLayout.gap,
@@ -246,6 +301,23 @@ export function LibraryScreen(props: LibraryScreenProps) {
                     />
                   </View>
                 ) : null}
+              </View>
+            ) : null}
+
+            {multiServerBrowseEnabled() ? (
+              <View class="w-full flex-row flex-wrap items-center gap-2">
+                {smartCategoryOptions().map((option) => (
+                  <Button
+                    style={transition()}
+                    label={option.label}
+                    size="sm"
+                    variant={selectedSmartCategory() === option.value ? "default" : "outline"}
+                    onPress={() => {
+                      selectedSmartCategory.set(option.value);
+                      resetLibraryScroll();
+                    }}
+                  />
+                ))}
               </View>
             ) : null}
 
