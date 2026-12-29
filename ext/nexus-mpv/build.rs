@@ -30,9 +30,9 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let mut code = String::from("pub const EMBEDDED_BUILTIN_SHADERS: &[(&str, &[u8])] = &[\n");
     for name in &files {
-        let abs = fs::canonicalize(shaders_dir.join(name)).expect("canonicalize shader");
-        let abs_str = abs.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
-        code.push_str(&format!("    (\"{name}\", include_bytes!(\"{abs_str}\")),\n"));
+        code.push_str(&format!(
+            "    ({name:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../assets/shaders/\", {name:?}))),\n"
+        ));
     }
     code.push_str("];\n");
     fs::write(out_dir.join("builtin_shaders_embedded.rs"), code)
