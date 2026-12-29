@@ -15,10 +15,10 @@
     },
     {
       "name": "nsh-shadcn",
-      "version": "0.1.5",
+      "version": "0.1.9",
       "source": "git+https://github.com/caoxing9/nsh-shadcn",
-      "commit": "87a2b0618aef491c064172a6bb24d1a6496e9589",
-      "dir": "github.com/caoxing9/nsh-shadcn/0.1.5",
+      "commit": "afa02022489bc78c68efbfced8fa27a36b9b9e1d",
+      "dir": "github.com/caoxing9/nsh-shadcn/0.1.9",
       "module": "nsh-shadcn"
     }
   ]
