@@ -107,7 +107,7 @@ pub(super) struct Output {
     saved: [String; OPTIONS.len()],
     failed: bool,
     filter: Option<String>,
-    diagnostic_id: u32,
+    session_tag: SessionTag,
     last_stats: Value,
 }
 
@@ -122,7 +122,7 @@ impl Output {
             }),
             failed: false,
             filter: None,
-            diagnostic_id: 0,
+            session_tag: SessionTag::default(),
             last_stats: Value::Null,
         }
     }
@@ -133,8 +133,8 @@ impl Output {
         self.failed = false;
     }
 
-    pub fn begin_load(&mut self, handle: *mut mpv_handle, id: u32) {
-        self.diagnostic_id = id;
+    pub fn begin_load(&mut self, handle: *mut mpv_handle, tag: SessionTag) {
+        self.session_tag = tag;
         self.last_stats = Value::Null;
         self.failed = false;
         self.clear_filter(handle);
@@ -209,7 +209,8 @@ impl Output {
         if current_peak == peak && pending_failure.is_none() {
             if presented && source.is_some() {
                 let stats = json!({
-                    "diagnosticId": self.diagnostic_id,
+                    "diagnosticId": self.session_tag.diagnostic_id,
+                    "loadGeneration": self.session_tag.load_generation,
                     "sourceTrc": source,
                     "dolbyVision": dv,
                     "profile": profile,

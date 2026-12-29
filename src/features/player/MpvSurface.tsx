@@ -2,9 +2,11 @@ import { nativeComponent } from "nsh";
 
 export interface MpvStateEvent {
   diagnosticId: number;
+  loadGeneration?: number;
   position: number;
   duration: number;
   paused: boolean;
+  playing?: boolean;
   eof: boolean;
   buffering: boolean;
   bufferPercent: number;
@@ -25,10 +27,14 @@ export interface MpvTrackItem {
 }
 
 export interface MpvTracksEvent {
+  diagnosticId?: number;
+  loadGeneration?: number;
   tracks: MpvTrackItem[];
 }
 
 export interface MpvStatsEvent {
+  diagnosticId?: number;
+  loadGeneration?: number;
   videoCodec: string;
   width: number;
   height: number;
@@ -41,6 +47,7 @@ export interface MpvStatsEvent {
 
 export interface MpvOutputEvent {
   diagnosticId: number;
+  loadGeneration?: number;
   sourceTrc: string;
   dolbyVision: boolean;
   profile: string | null;
@@ -70,6 +77,8 @@ export interface MpvDebugEvent {
 }
 
 export interface MpvErrorEvent {
+  diagnosticId?: number;
+  loadGeneration?: number;
   code: string;
   detail?: string;
 }

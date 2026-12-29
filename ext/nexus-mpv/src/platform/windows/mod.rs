@@ -353,7 +353,7 @@ fn session(
                     let _ = render_wake.try_send(());
                 }
                 Message::Load(req) => {
-                    output.begin_load(handle, req.diagnostic_id);
+                    output.begin_load(handle, req.session_tag());
                     target.lock().unwrap_or_else(|e| e.into_inner()).presented = false;
                     apply_load_request_raw(handle, &pending, &sessions, &req, ctx);
                     refresh = Instant::now() + Duration::from_millis(80);

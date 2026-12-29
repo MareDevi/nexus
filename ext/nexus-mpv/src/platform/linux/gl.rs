@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use crate::playback::{
-    HandlePtr, LoadRequest, PostLoadSelection, apply_load_request_raw, parse_load_request,
-    parse_shader_list, run_mpv_event_loop,
+    HandlePtr, LoadRequest, PostLoadSelection, SessionTag, apply_load_request_raw,
+    parse_load_request, parse_shader_list, run_mpv_event_loop,
 };
 
 use nsh_platform_linux::gtk4::{self as gtk, glib, prelude::*};
@@ -63,7 +63,7 @@ struct MpvLiveState {
     alive: Arc<AtomicBool>,
     event_thread: Option<JoinHandle<()>>,
     pending_after_load: Arc<Mutex<Option<PostLoadSelection>>>,
-    sessions: Arc<Mutex<HashMap<i64, u32>>>,
+    sessions: Arc<Mutex<HashMap<i64, SessionTag>>>,
 }
 
 struct SurfaceInner {
