@@ -16,6 +16,11 @@ impl DeviceInfo {
         std::env::consts::OS.to_owned()
     }
 
+    /// Returns the host CPU architecture (`"x86_64"`, `"aarch64"`, etc.).
+    pub fn arch() -> String {
+        std::env::consts::ARCH.to_owned()
+    }
+
     /// Returns the host name, falling back to `Nexus (<os>)` when unavailable.
     pub fn device_name() -> String {
         resolve_hostname().unwrap_or_else(|| format!("Nexus ({})", std::env::consts::OS))

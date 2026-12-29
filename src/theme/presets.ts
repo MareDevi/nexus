@@ -4,6 +4,26 @@ import type { Theme } from "nsh";
 export type AppearanceMode = "system" | "dark" | "light";
 export type RadiusPresetPx = 0 | 4 | 8 | 12 | 16;
 
+export const FONT_SCALE_PRESETS = ["system", 0.85, 0.9, 1, 1.1, 1.2, 1.3] as const;
+export type FontScalePreference = (typeof FONT_SCALE_PRESETS)[number];
+
+export interface TypographyTheme {
+  readonly uiFontFamily?: string | null;
+  readonly monoFontFamily?: string | null;
+}
+
+export function isValidFontScale(value: unknown): value is FontScalePreference {
+  return (FONT_SCALE_PRESETS as readonly unknown[]).includes(value);
+}
+
+export function formatFontStack(family: string | null | undefined, fallback: "sans-serif" | "monospace"): string | null {
+  const trimmed = family?.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes(",")) return trimmed;
+  const escaped = trimmed.replace(/"/g, '\\"');
+  return `"${escaped}", ${fallback}`;
+}
+
 export interface RadiusPreset {
   readonly px: RadiusPresetPx;
   readonly labelKey: "theme.radius0" | "theme.radius4" | "theme.radius8" | "theme.radius12" | "theme.radius16";
@@ -312,23 +332,42 @@ export function themePresetDescription(preset: ThemePreset): string {
   return key ? t(key) : preset.description;
 }
 
-export function buildNshTheme(preset: ThemePreset, radiusPx: number): Theme {
+export function buildCompositeNshTheme(
+  lightPreset: ThemePreset,
+  darkPreset: ThemePreset,
+  radiusPx: number,
+  typography?: TypographyTheme,
+): Theme {
   const scale = computeRadiusScale(radiusPx);
+  const themeVars: Record<string, string | number> = {
+    ...lightPreset.cssVars.theme,
+    ...darkPreset.cssVars.theme,
+    radius: `${scale.base}px`,
+    "radius-xs": `${scale.xs}px`,
+    "radius-sm": `${scale.sm}px`,
+    "radius-md": `${scale.md}px`,
+    "radius-lg": `${scale.lg}px`,
+    "radius-xl": `${scale.lg}px`,
+  };
+  const sansStack = formatFontStack(typography?.uiFontFamily, "sans-serif");
+  if (sansStack) {
+    themeVars["font-sans"] = sansStack;
+  }
+  const monoStack = formatFontStack(typography?.monoFontFamily, "monospace");
+  if (monoStack) {
+    themeVars["font-mono"] = monoStack;
+  }
   return {
     cssVars: {
-      theme: {
-        ...preset.cssVars.theme,
-        radius: `${scale.base}px`,
-        "radius-xs": `${scale.xs}px`,
-        "radius-sm": `${scale.sm}px`,
-        "radius-md": `${scale.md}px`,
-        "radius-lg": `${scale.lg}px`,
-        "radius-xl": `${scale.lg}px`,
-      },
-      light: { ...preset.cssVars.light },
-      dark: { ...preset.cssVars.dark },
+      theme: themeVars,
+      light: { ...lightPreset.cssVars.light },
+      dark: { ...darkPreset.cssVars.dark },
     },
   };
+}
+
+export function buildNshTheme(preset: ThemePreset, radiusPx: number): Theme {
+  return buildCompositeNshTheme(preset, preset, radiusPx);
 }
 
 export function parseCustomThemeJson(raw: string): ThemePreset {

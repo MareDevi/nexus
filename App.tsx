@@ -302,7 +302,7 @@ function App() {
   return (
     <View
       sharedScope={`posters-${posterSession()}`}
-      class={screen() === "player" ? "flex-1 text-foreground" : "flex-1 bg-background text-foreground"}
+      class={screen() === "player" ? "flex-1 text-foreground font-sans" : "flex-1 bg-background text-foreground font-sans"}
       style={{ flex: 1 }}
     >
       <Toaster />

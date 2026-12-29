@@ -3,6 +3,7 @@ import { expect, test } from "nsh/test";
 import {
   BUILTIN_THEME_PRESETS,
   REQUIRED_SEMANTIC_TOKENS,
+  buildCompositeNshTheme,
   buildNshTheme,
   computeRadiusScale,
   findThemePreset,
@@ -39,6 +40,19 @@ test("buildNshTheme applies selected radius preset and derived radius steps with
   expect(built.cssVars.theme?.["radius-lg"]).toBe("18px");
   expect(built.cssVars.dark?.background).toBe("#2e3440");
   expect(built.cssVars.light?.background).toBe("#eceff4");
+});
+
+test("buildCompositeNshTheme mixes independent light and dark palettes with custom font families", () => {
+  const neutral = findThemePreset("nexus-neutral");
+  const nord = findThemePreset("nord");
+  const built = buildCompositeNshTheme(neutral, nord, 8, {
+    uiFontFamily: "Inter",
+    monoFontFamily: "JetBrains Mono",
+  });
+  expect(built.cssVars.light?.background).toBe("#fafafa");
+  expect(built.cssVars.dark?.background).toBe("#2e3440");
+  expect(built.cssVars.theme?.["font-sans"]).toBe('"Inter", sans-serif');
+  expect(built.cssVars.theme?.["font-mono"]).toBe('"JetBrains Mono", monospace');
 });
 
 test("parseCustomThemeJson accepts valid theme and rejects incomplete tokens", () => {
