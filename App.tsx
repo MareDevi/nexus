@@ -24,6 +24,7 @@ import {
   loadMediaDetail,
   resetMediaCaches,
   resolvePlayableItem,
+  selectedSmartCategory,
 } from "./src/features/media/store";
 import { PlayerScreen } from "./src/features/player/PlayerScreen";
 import { shaderShortcutRecording } from "./src/features/player/preferences";
@@ -369,9 +370,16 @@ function App() {
               onScrolledChange={(scrolled) => homeScrolled.set(scrolled)}
               onOpenDetail={openMediaDetail}
               onSelectLibrary={(libraryId) => {
+                selectedSmartCategory.set("all");
                 route.set("library");
                 screen.set("shell");
                 void loadLibraryFeed(libraryId);
+              }}
+              onSelectSmartCategory={(category) => {
+                selectedSmartCategory.set(category);
+                route.set("library");
+                screen.set("shell");
+                void loadLibraryFeed();
               }}
               onPlayItem={handlePlayById}
             />

@@ -55,11 +55,15 @@ import {
 } from "./browseScope";
 import {
   DEFAULT_PER_SERVER_TIMEOUT_MS,
+  buildSmartCategoryShelves,
   mergeLatestCards,
   mergeNextUpCards,
   mergeResumeCards,
   runPerServerBudgeted,
+  type SmartCategoryShelf,
 } from "./aggregateHome";
+import { manualCategoryOverrides } from "./catalogIndex";
+import type { SmartCategory } from "./classification";
 import {
   createPaginatorState,
   fetchNextAggregatedPage,
@@ -104,6 +108,7 @@ export const homeShelves = signal<LibraryShelf[]>([]);
 export const libraryItems = signal<EmbyMediaItem[]>([]);
 export const libraryTotalCount = signal<number | undefined>(undefined);
 export const selectedLibraryId = signal<string>("");
+export const selectedSmartCategory = signal<SmartCategory | "all">("all");
 export const librarySortBy = signal<LibrarySortKey>("DateCreated");
 export const libraryUnwatchedOnly = signal<boolean>(false);
 
@@ -113,6 +118,7 @@ export const aggregatedHomeCards = signal<{
   resume: MediaCard[];
   nextUp: MediaCard[];
   latest: MediaCard[];
+  categoryShelves: SmartCategoryShelf[];
 } | null>(null);
 export const aggregatedLibraryCards = signal<MediaCard[] | null>(null);
 
@@ -195,6 +201,7 @@ interface ServerHomeBatch {
   resume: MediaCard[];
   nextUp: MediaCard[];
   latest: MediaCard[];
+  catalogSample: MediaCard[];
 }
 
 let aggregatedHomeTargets: ServerSearchTarget[] = [];
@@ -216,10 +223,13 @@ function clearAggregatedBrowseState(): void {
   aggregatedLibraryCards.set(null);
 }
 
-onMultiServerBrowseToggle(() => {
+onMultiServerBrowseToggle((enabled) => {
   homeRequest++;
   requests.library++;
   clearAggregatedBrowseState();
+  if (!enabled) {
+    selectedSmartCategory.set("all");
+  }
   showHomeSkeleton.set(false);
   showLibrarySkeleton.set(false);
   pages.library.set(initialPage);
@@ -253,15 +263,21 @@ async function fetchServerHomeBatch(target: ServerSearchTarget): Promise<ServerH
   if (!resolved || !catalog) {
     throw new Error(t("source.failed"));
   }
-  const home = await catalog.home([]);
+  const [home, catalogPage] = await Promise.all([
+    catalog.home([]),
+    catalog.list({ sortBy: "DateCreated", cursor: "0" }).catch(() => null),
+  ]);
   const adapter = sourceAdapters[target.serverKind];
   const toCards = (items: EmbyMediaItem[]) =>
     items.map((item) => adapter.card(resolved.routeUrl, item, resolved.identity));
+  const latest = toCards(home.latest);
+  const catalogSample = catalogPage ? toCards(catalogPage.items) : latest;
   return {
     target,
     resume: toCards(home.resume),
     nextUp: toCards(home.nextUp),
-    latest: toCards(home.latest),
+    latest,
+    catalogSample,
   };
 }
 
@@ -274,6 +290,7 @@ function applyAggregatedHomeSnapshot(
   const resumeBatches: Array<{ target: ServerSearchTarget; items: MediaCard[] }> = [];
   const nextUpBatches: Array<{ target: ServerSearchTarget; items: MediaCard[] }> = [];
   const latestBatches: Array<{ target: ServerSearchTarget; items: MediaCard[] }> = [];
+  const poolBatches: Array<{ target: ServerSearchTarget; items: MediaCard[] }> = [];
 
   for (const target of targets) {
     const batch = results[target.sourceId];
@@ -281,12 +298,17 @@ function applyAggregatedHomeSnapshot(
     resumeBatches.push({ target, items: batch.resume });
     nextUpBatches.push({ target, items: batch.nextUp });
     latestBatches.push({ target, items: batch.latest });
+    poolBatches.push({ target, items: [...batch.latest, ...batch.catalogSample] });
   }
 
   const resume = mergeResumeCards(resumeBatches, { activeServerId: activeId });
   const nextUp = mergeNextUpCards(nextUpBatches, resume, activeId);
   const latest = mergeLatestCards(latestBatches, activeId);
-  aggregatedHomeCards.set({ resume, nextUp, latest });
+  const mergedPool = mergeLatestCards(poolBatches, activeId);
+  const categoryShelves = buildSmartCategoryShelves(mergedPool, {
+    manualOverrides: manualCategoryOverrides(),
+  });
+  aggregatedHomeCards.set({ resume, nextUp, latest, categoryShelves });
   homeServerStatuses.set(
     targets
       .map((t) => statuses[t.sourceId])
@@ -354,6 +376,7 @@ export function resetMediaCaches(): void {
   detailEpisodes.set([]);
   detailSimilar.set([]);
   selectedLibraryId.set("");
+  selectedSmartCategory.set("all");
   libraryTotalCount.set(undefined);
   librarySortBy.set("DateCreated");
   libraryUnwatchedOnly.set(false);

@@ -17,7 +17,8 @@ import { PosterContextMenu } from "../../components/media/PosterContextMenu";
 import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
 import { duplicateItemIds } from "../../components/media/posterMotion";
 import type { MediaCard, SourceIdentity } from "../../sources/catalog";
-import { collections, shelves, latestCards, resumeCards, nextUpCards } from "../media/catalog";
+import { collections, homeSmartShelves, shelves, latestCards, resumeCards, nextUpCards } from "../media/catalog";
+import type { SmartCategory } from "../media/classification";
 import {
   browsePosition,
   homeServerStatuses,
@@ -39,9 +40,21 @@ function runtimeLabel(seconds?: number): string {
 
 export interface HomeScreenProps extends PosterNavigation {
   onSelectLibrary: (libraryId?: string) => void;
+  onSelectSmartCategory?: (category: SmartCategory) => void;
   onPlayItem: (id: string, targetSource?: SourceIdentity) => void;
   onScrolledChange?: (scrolled: boolean) => void;
 }
+
+const smartCategoryTitleKey = {
+  anime: "library.categoryAnime",
+  movies: "library.categoryMovies",
+  series: "library.categorySeries",
+  animation: "library.categoryAnimation",
+  variety: "library.categoryVariety",
+  "movie-cn": "library.categoryMovieCn",
+  "movie-jp-kr": "library.categoryMovieJpKr",
+  "movie-western": "library.categoryMovieWestern",
+} as const satisfies Record<SmartCategory, string>;
 
 export function HomeScreen(props: HomeScreenProps) {
   const heroIndex = signal(browsePosition.hero);
@@ -536,6 +549,26 @@ export function HomeScreen(props: HomeScreenProps) {
                 {portraitRow("recent", latestCards())}
               </HorizontalShelf>
             ) : null}
+
+            {multiServerBrowseEnabled() && homeSmartShelves().length > 0
+              ? homeSmartShelves().map((shelf) => (
+                  <HorizontalShelf
+                    {...shelfPosition("smart:" + shelf.category)}
+                    title={t(smartCategoryTitleKey[shelf.category])}
+                    action={
+                      <Button
+                        style={transition()}
+                        label={t("library.all")}
+                        variant="ghost"
+                        size="sm"
+                        onPress={() => props.onSelectSmartCategory?.(shelf.category)}
+                      />
+                    }
+                  >
+                    {portraitRow("smart:" + shelf.category, shelf.items)}
+                  </HorizontalShelf>
+                ))
+              : null}
           </View>
         )}
       </View>

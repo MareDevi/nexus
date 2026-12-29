@@ -11,8 +11,79 @@ import {
   type ServerSearchTarget,
 } from "../search/aggregate";
 import type { ServerFetchStatus } from "./browseScope";
+import { classifyWork, type SmartCategory } from "./classification";
 
 export const DEFAULT_PER_SERVER_TIMEOUT_MS = 4000;
+
+export const SMART_SHELF_ORDER: readonly SmartCategory[] = [
+  "anime",
+  "movies",
+  "series",
+  "animation",
+  "variety",
+  "movie-cn",
+  "movie-jp-kr",
+  "movie-western",
+] as const;
+
+export interface SmartCategoryShelf {
+  category: SmartCategory;
+  items: MediaCard[];
+}
+
+export interface BuildSmartCategoryShelvesOptions {
+  maxItemsPerShelf?: number;
+  manualOverrides?: Record<string, SmartCategory[]>;
+}
+
+export function buildSmartCategoryShelves(
+  cards: readonly MediaCard[],
+  options?: BuildSmartCategoryShelvesOptions,
+): SmartCategoryShelf[] {
+  const maxItemsPerShelf = options?.maxItemsPerShelf ?? 16;
+  const manualOverrides = options?.manualOverrides;
+
+  const buckets = new Map<SmartCategory, MediaCard[]>();
+  const seenPerCategory = new Map<SmartCategory, Set<string>>();
+  for (const category of SMART_SHELF_ORDER) {
+    buckets.set(category, []);
+    seenPerCategory.set(category, new Set());
+  }
+
+  for (const card of cards) {
+    const itemKey = card.sourceRef ? sourceItemKey(card.sourceRef) : card.id;
+    const manualCategories = manualOverrides
+      ? manualOverrides[itemKey] ??
+        manualOverrides[card.id] ??
+        manualOverrides[computeWorkMergeKey(card)]
+      : undefined;
+    const { categories } = classifyWork({
+      kind: card.kind,
+      genres: card.genres,
+      tags: card.tags,
+      productionLocations: card.productionLocations,
+      manualCategories,
+    });
+
+    for (const category of categories) {
+      const bucket = buckets.get(category);
+      const seen = seenPerCategory.get(category);
+      if (!bucket || !seen) continue;
+      if (bucket.length >= maxItemsPerShelf || seen.has(itemKey)) continue;
+      seen.add(itemKey);
+      bucket.push(card);
+    }
+  }
+
+  const shelves: SmartCategoryShelf[] = [];
+  for (const category of SMART_SHELF_ORDER) {
+    const items = buckets.get(category)!;
+    if (items.length > 0) {
+      shelves.push({ category, items });
+    }
+  }
+  return shelves;
+}
 
 export function parseIsoTimestamp(raw?: string): number | null {
   if (typeof raw !== "string") return null;

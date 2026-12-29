@@ -1,11 +1,13 @@
 import { computed } from "nsh";
-import { activeHiddenHomeLibraryIds } from "../../lib/config";
+import { activeHiddenHomeLibraryIds, multiServerBrowseEnabled } from "../../lib/config";
 import { activeLibraryViews, activeServer } from "../../lib/emby/store";
 import { resolveServerForSource } from "../../lib/emby/sourceSession";
 import { resolveServerKind } from "../../lib/emby/types";
 import { resolveActiveRouteUrl } from "../../lib/mediabrowser/routes";
 import { sources } from "../../sources";
 import type { SourceIdentity } from "../../sources/catalog";
+import { buildSmartCategoryShelves, type SmartCategoryShelf } from "./aggregateHome";
+import { manualCategoryOverrides } from "./catalogIndex";
 import {
   aggregatedHomeCards,
   aggregatedLibraryCards,
@@ -83,6 +85,15 @@ export const similarCards = computed(() => {
 export const resumeCards = computed(() => aggregatedHomeCards()?.resume ?? cards(resumeItems()));
 export const latestCards = computed(() => aggregatedHomeCards()?.latest ?? cards(latestItems()));
 export const nextUpCards = computed(() => aggregatedHomeCards()?.nextUp ?? cards(nextUpItems()));
+export const homeSmartShelves = computed<SmartCategoryShelf[]>(() => {
+  if (!multiServerBrowseEnabled()) return [];
+  const aggregated = aggregatedHomeCards();
+  if (aggregated !== null) return aggregated.categoryShelves;
+  return buildSmartCategoryShelves(
+    [...latestCards(), ...shelves().flatMap((shelf) => shelf.items)],
+    { manualOverrides: manualCategoryOverrides() },
+  );
+});
 
 export function featuredItem(id: string) {
   return resumeItems().find(item => item.Id === id) ?? latestItems().find(item => item.Id === id);

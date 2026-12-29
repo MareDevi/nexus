@@ -1,8 +1,10 @@
 import { expect, test } from "nsh/test";
-import type { MediaCard } from "../../sources/catalog";
+import { sourceItemKey, type MediaCard } from "../../sources/catalog";
 import type { ServerSearchTarget } from "../search/aggregate";
 import {
   DEFAULT_PER_SERVER_TIMEOUT_MS,
+  SMART_SHELF_ORDER,
+  buildSmartCategoryShelves,
   mergeLatestCards,
   mergeNextUpCards,
   mergeResumeCards,
@@ -328,4 +330,136 @@ test("runPerServerBudgeted isolates timed-out server, supports retry-failed-only
 
   expect(settledEvents).toEqual([]);
   expect(staleRun.results["srv-a"]).toBeUndefined();
+});
+
+test("buildSmartCategoryShelves separates anime series from theatrical anime movies and groups variety and regional movies", () => {
+  const animeSeries = makeCard({
+    id: "anime-tv",
+    title: "Frieren",
+    kind: "series",
+    genres: ["Animation"],
+    productionLocations: ["Japan"],
+    sourceRef: { ...srvA, itemId: "anime-tv" },
+  });
+  const animeMovie = makeCard({
+    id: "anime-film",
+    title: "Your Name",
+    kind: "movie",
+    genres: ["Animation"],
+    productionLocations: ["Japan"],
+    sourceRef: { ...srvA, itemId: "anime-film" },
+  });
+  const varietyShow = makeCard({
+    id: "variety-1",
+    title: "Running Man",
+    kind: "series",
+    genres: ["Variety"],
+    productionLocations: ["South Korea"],
+    sourceRef: { ...srvB, itemId: "variety-1" },
+  });
+  const cnMovie = makeCard({
+    id: "cn-movie",
+    title: "Wandering Earth",
+    kind: "movie",
+    genres: ["Sci-Fi"],
+    productionLocations: ["China"],
+    sourceRef: { ...srvA, itemId: "cn-movie" },
+  });
+  const westernMovie = makeCard({
+    id: "us-movie",
+    title: "Dune",
+    kind: "movie",
+    genres: ["Sci-Fi"],
+    productionLocations: ["United States"],
+    sourceRef: { ...srvB, itemId: "us-movie" },
+  });
+
+  const shelves = buildSmartCategoryShelves([
+    animeSeries,
+    animeMovie,
+    varietyShow,
+    cnMovie,
+    westernMovie,
+  ]);
+
+  expect(shelves.map((s) => s.category)).toEqual([...SMART_SHELF_ORDER]);
+  const byCategory = new Map(shelves.map((s) => [s.category, s.items.map((c) => c.id)]));
+
+  expect(byCategory.get("anime")).toEqual(["anime-tv"]);
+  expect(byCategory.get("movies")).toEqual(["anime-film", "cn-movie", "us-movie"]);
+  expect(byCategory.get("series")).toEqual(["anime-tv", "variety-1"]);
+  expect(byCategory.get("animation")).toEqual(["anime-tv", "anime-film"]);
+  expect(byCategory.get("variety")).toEqual(["variety-1"]);
+  expect(byCategory.get("movie-cn")).toEqual(["cn-movie"]);
+  expect(byCategory.get("movie-jp-kr")).toEqual(["anime-film"]);
+  expect(byCategory.get("movie-western")).toEqual(["us-movie"]);
+});
+
+test("buildSmartCategoryShelves omits empty shelves, deduplicates per shelf, caps maxItemsPerShelf, and honors manualOverrides", () => {
+  const duplicateA = makeCard({
+    id: "m-1",
+    title: "Movie 1",
+    kind: "movie",
+    genres: ["Drama"],
+    sourceRef: { ...srvA, itemId: "m-1" },
+  });
+  const duplicateB = makeCard({
+    id: "m-1",
+    title: "Movie 1 Duplicate",
+    kind: "movie",
+    genres: ["Drama"],
+    sourceRef: { ...srvA, itemId: "m-1" },
+  });
+  const m2 = makeCard({
+    id: "m-2",
+    title: "Movie 2",
+    kind: "movie",
+    genres: ["Drama"],
+    sourceRef: { ...srvA, itemId: "m-2" },
+  });
+  const m3 = makeCard({
+    id: "m-3",
+    title: "Movie 3",
+    kind: "movie",
+    genres: ["Drama"],
+    sourceRef: { ...srvA, itemId: "m-3" },
+  });
+  const overriddenBySourceKey = makeCard({
+    id: "override-src",
+    title: "Manual Variety",
+    kind: "movie",
+    genres: ["Drama"],
+    sourceRef: { ...srvB, itemId: "override-src" },
+  });
+  const overriddenByMergeKey = makeCard({
+    id: "override-merge",
+    title: "Manual Anime",
+    kind: "movie",
+    genres: ["Drama"],
+    providerIds: { Tmdb: "99999" },
+    sourceRef: { ...srvB, itemId: "override-merge" },
+  });
+
+  const shelves = buildSmartCategoryShelves(
+    [duplicateA, duplicateB, m2, m3, overriddenBySourceKey, overriddenByMergeKey],
+    {
+      maxItemsPerShelf: 2,
+      manualOverrides: {
+        [sourceItemKey(overriddenBySourceKey.sourceRef!)]: ["variety"],
+        "tmdb:movie:99999": ["anime"],
+      },
+    },
+  );
+
+  expect(shelves.map((s) => s.category)).toEqual(["anime", "movies", "variety"]);
+  expect(shelves.find((s) => s.category === "movies")?.items.map((c) => c.id)).toEqual([
+    "m-1",
+    "m-2",
+  ]);
+  expect(shelves.find((s) => s.category === "variety")?.items.map((c) => c.id)).toEqual([
+    "override-src",
+  ]);
+  expect(shelves.find((s) => s.category === "anime")?.items.map((c) => c.id)).toEqual([
+    "override-merge",
+  ]);
 });

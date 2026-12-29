@@ -30,6 +30,7 @@ import {
   pages,
   retryFailedLibraryServers,
   selectedLibraryId,
+  selectedSmartCategory,
   showLibrarySkeleton,
 } from "../media/store";
 
@@ -60,7 +61,6 @@ const smartCategoryOptions = (): Array<{ value: SmartCategoryFilter; label: stri
 ];
 
 export function LibraryScreen(props: LibraryScreenProps) {
-  const selectedSmartCategory = signal<SmartCategoryFilter>("all");
   const page = () => pages[props.mode]();
   const activeCollection = () =>
     collections().find((view) => view.id === selectedLibraryId()) ?? collections()[0];
