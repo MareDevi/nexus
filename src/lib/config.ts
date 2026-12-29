@@ -13,6 +13,12 @@ import {
   type LocalPlaybackPreferences,
 } from "../features/player/preferences";
 import {
+  hydrateRifePreferences,
+  registerRifePersistHook,
+  snapshotRifePreferences,
+  type RifePreferences,
+} from "../features/player/rife";
+import {
   hydrateThemePreferences,
   loadCustomThemesFromJsonList,
   snapshotThemePreferences,
@@ -53,6 +59,7 @@ export const SETTINGS_NS = {
   theme: "theme",
   playbackCommon: "playback.common",
   playbackLocal: "playback.local",
+  playbackRife: "playback.rife",
   trackersConfig: "trackers.config",
   deviceIdentity: "device.identity",
   activeSource: "ui.active_source",
@@ -298,6 +305,7 @@ export function persistAppConfig(): boolean {
     writeJsonSetting("global", SETTINGS_NS.theme, snapshotThemePreferences()) &&
     writeJsonSetting("global", SETTINGS_NS.playbackCommon, snapshotCommonPlaybackPreferences()) &&
     writeJsonSetting("device", SETTINGS_NS.playbackLocal, snapshotLocalPlaybackPreferences()) &&
+    writeJsonSetting("device", SETTINGS_NS.playbackRife, snapshotRifePreferences()) &&
     writeJsonSetting("global", SETTINGS_NS.trackersConfig, snapshotTrackerSettings()) &&
     writeJsonSetting("global", SETTINGS_NS.multiServerBrowse, multiServerBrowseEnabled()) &&
     writeJsonSetting("global", SETTINGS_NS.tmdbEnrichment, tmdbEnrichmentEnabled()) &&
@@ -329,6 +337,7 @@ export function importConfigSnapshot(snapshotJson: string): boolean {
 }
 
 registerTrackerPersistHook(persistAppConfig, activeServer);
+registerRifePersistHook(persistAppConfig);
 
 export function bootstrapAppState(): void {
   loadCustomThemesFromJsonList(ConfigStore.listCustomThemes());
@@ -366,6 +375,12 @@ export function bootstrapAppState(): void {
       SETTINGS_NS.playbackLocal,
     );
     hydratePlaybackPreferences(commonPlayback, localPlayback);
+
+    const savedRife = readJsonSetting<Partial<RifePreferences>>(
+      "device",
+      SETTINGS_NS.playbackRife,
+    );
+    hydrateRifePreferences(savedRife);
 
     const trackerSettings = readJsonSetting<Partial<TrackerGlobalSettings>>(
       "global",
@@ -406,6 +421,7 @@ export function bootstrapAppState(): void {
     hydrateVersionSelections(null);
     hydrateThemePreferences(null);
     hydratePlaybackPreferences(null, null);
+    hydrateRifePreferences(null);
     hydrateTrackerSettings(null);
     hydrateTrackerSourceState(null);
     toast(t("config.loadFailed"));

@@ -75,7 +75,7 @@ export function AboutSection() {
             <Text class="text-muted-foreground text-xs">{t("settings.aboutMpvLabel")}</Text>
             <Text class="text-foreground text-xs font-mono">{mpvVersion}</Text>
           </View>
-          <View class="flex-row items-center justify-between py-2 border-b border-border/50">
+          <View class="flex-row items-center justify-between py-2">
             <Text class="text-muted-foreground text-xs">{t("settings.aboutBuildModeLabel")}</Text>
             <Text class="text-foreground text-xs font-mono">{buildMode}</Text>
           </View>

@@ -119,8 +119,67 @@ export const rifeEffectiveTier = signal<InterpolationTier>("off");
 export const rifeBackendUnavailable = signal<string | null>(null);
 export const rifeAutoInterveneDismissed = signal<boolean>(false);
 
+let rifePersistHook: (() => void) | null = null;
+
+export function registerRifePersistHook(hook: (() => void) | null): void {
+  rifePersistHook = hook;
+}
+
+export function snapshotRifePreferences(): RifePreferences {
+  return { ...rifePrefs() };
+}
+
+export function hydrateRifePreferences(saved?: Partial<RifePreferences> | null): void {
+  if (!saved || typeof saved !== "object") {
+    rifePrefs.set({ ...DEFAULT_RIFE_PREFS });
+    return;
+  }
+  const tier: InterpolationTier =
+    saved.tier === "off" || saved.tier === "native-smooth" || saved.tier === "ai"
+      ? saved.tier
+      : DEFAULT_RIFE_PREFS.tier;
+  const mode: RifeMode =
+    saved.mode === "2x" || saved.mode === "60fps" ? saved.mode : DEFAULT_RIFE_PREFS.mode;
+  const quality: QualityTier =
+    saved.quality === "balanced" || saved.quality === "high"
+      ? saved.quality
+      : DEFAULT_RIFE_PREFS.quality;
+  const backend: InferenceBackend =
+    saved.backend === "auto" ||
+    saved.backend === "vstrt" ||
+    saved.backend === "vsncnn" ||
+    saved.backend === "vsov" ||
+    saved.backend === "vsort-dml"
+      ? saved.backend
+      : DEFAULT_RIFE_PREFS.backend;
+  const sceneThreshold =
+    typeof saved.sceneThreshold === "number" &&
+    Number.isFinite(saved.sceneThreshold) &&
+    saved.sceneThreshold > 0 &&
+    saved.sceneThreshold <= 1
+      ? saved.sceneThreshold
+      : DEFAULT_RIFE_PREFS.sceneThreshold;
+  const bypassAbove1080p =
+    typeof saved.bypassAbove1080p === "boolean"
+      ? saved.bypassAbove1080p
+      : DEFAULT_RIFE_PREFS.bypassAbove1080p;
+  const mirrorPrefix =
+    typeof saved.mirrorPrefix === "string" ? saved.mirrorPrefix : DEFAULT_RIFE_PREFS.mirrorPrefix;
+
+  rifePrefs.set({
+    tier,
+    mode,
+    quality,
+    backend,
+    sceneThreshold,
+    bypassAbove1080p,
+    mirrorPrefix,
+  });
+}
+
 export function updateRifePrefs(patch: Partial<RifePreferences>): void {
   rifePrefs.set({ ...rifePrefs(), ...patch });
+  rifePersistHook?.();
 }
 
 export function resolveDesiredTaskRifeTier(): InterpolationTier {

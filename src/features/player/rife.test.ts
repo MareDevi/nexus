@@ -5,9 +5,11 @@ import {
   confirmTaskRifeApplied,
   DEFAULT_RIFE_PREFS,
   FrameDropWatchdog,
+  hydrateRifePreferences,
   isRifePackReady,
   parsePackInstallStatus,
   parseRifeCapabilities,
+  registerRifePersistHook,
   resetTaskRifeState,
   resolveDesiredTaskRifeTier,
   rifeAutoInterveneDismissed,
@@ -16,6 +18,7 @@ import {
   rifePrefs,
   rifeTaskOverride,
   shouldWarnRifeHeavyShader,
+  snapshotRifePreferences,
   undoTaskRifeDowngrade,
   updateRifePrefs,
 } from "./rife";
@@ -365,5 +368,34 @@ test("Task-scoped RIFE downgrade preserves global prefs, requires confirmation, 
   } finally {
     resetTaskRifeState();
     rifePrefs.set({ ...DEFAULT_RIFE_PREFS });
+  }
+});
+
+test("rife preferences hydrate, snapshot, and trigger persist hook on update", () => {
+  const prev = snapshotRifePreferences();
+  let persistCalls = 0;
+  registerRifePersistHook(() => {
+    persistCalls += 1;
+  });
+  try {
+    hydrateRifePreferences({
+      tier: "native-smooth",
+      mode: "60fps",
+      quality: "high",
+      backend: "vstrt",
+      bypassAbove1080p: false,
+    });
+    expect(rifePrefs().tier).toBe("native-smooth");
+    expect(rifePrefs().mode).toBe("60fps");
+    expect(rifePrefs().quality).toBe("high");
+    expect(rifePrefs().backend).toBe("vstrt");
+    expect(rifePrefs().bypassAbove1080p).toBe(false);
+
+    updateRifePrefs({ tier: "ai" });
+    expect(persistCalls).toBe(1);
+    expect(snapshotRifePreferences().tier).toBe("ai");
+  } finally {
+    registerRifePersistHook(null);
+    hydrateRifePreferences(prev);
   }
 });
