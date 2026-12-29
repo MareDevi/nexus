@@ -14,9 +14,9 @@ import {
   PopoverContent,
   Select,
   Separator,
-  Skeleton,
   toast,
 } from "nsh-shadcn";
+import { DetailSkeleton } from "../../components/media/MediaSkeletons";
 import { HorizontalShelf } from "../../components/media/HorizontalShelf";
 import { MediaTitleLogo } from "../../components/media/MediaTitleLogo";
 import { PosterTile, posterTransition, type PosterPair, type PosterRoute } from "../../components/media/PosterTile";
@@ -193,16 +193,7 @@ export function DetailScreen(props: DetailScreenProps) {
     >
       <View class="bg-background" style={{ width: "100%", paddingBottom: 64 }}>
         {showDetailSkeleton() || !detailItem() ? (
-          <View class="px-8 pt-24 pb-8" style={{ gap: 24 }}>
-            <View style={{ flexDirection: "row", gap: 28 }}>
-              <Skeleton style={{ width: 176, height: 264 }} />
-              <View style={{ flex: 1, gap: 12 }}>
-                <Skeleton style={{ width: 340, height: 36 }} />
-                <Skeleton style={{ width: 420, height: 18 }} />
-                <Skeleton style={{ width: "100%", height: 64 }} />
-              </View>
-            </View>
-          </View>
+          <DetailSkeleton />
         ) : (
           (() => {
             const item = detailItem()!;

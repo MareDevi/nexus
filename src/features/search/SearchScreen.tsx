@@ -3,7 +3,8 @@ import { gridCardWidth, mediaLayout, posterHeight } from "../../theme/media";
 import { t } from "nsh/i18n";
 import { computed, Scroll, signal, Text, View, windowSize, type InputRef } from "nsh";
 import { Input as BaseInput } from "nsh/base";
-import { Button, Separator, Skeleton } from "nsh-shadcn";
+import { Button, Separator } from "nsh-shadcn";
+import { PosterGridSkeleton } from "../../components/media/MediaSkeletons";
 import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
 import { PosterContextMenu } from "../../components/media/PosterContextMenu";
 import { duplicateItemIds } from "../../components/media/posterMotion";
@@ -163,18 +164,7 @@ export function SearchScreen(props: SearchScreenProps) {
             <Text class="text-muted-foreground text-xs">{t("library.searchIdleHint")}</Text>
           </View>
         ) : showSearchSkeleton() && allItems().length === 0 ? (
-          <View
-            style={{
-              width: "100%",
-              flexDirection: "row",
-              flexWrap: "wrap",
-              gap: mediaLayout.gap,
-            }}
-          >
-            {Array.from({ length: 6 }, () => (
-              <Skeleton style={{ width: tileWidth(), height: posterHeight(tileWidth()) }} />
-            ))}
-          </View>
+          <PosterGridSkeleton tileWidth={tileWidth()} />
         ) : searchState() === "failed" ? (
           <View class="py-16 items-center gap-3">
             <Text class="text-foreground font-medium text-sm">{t("library.searchFailed")}</Text>

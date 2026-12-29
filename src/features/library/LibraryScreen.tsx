@@ -2,7 +2,8 @@ import { cardFeedback, contentMotion, reducedMotion, transition } from "../../th
 import { t } from "nsh/i18n";
 import { mediaLayout, gridCardWidth, posterHeight } from "../../theme/media";
 import { Image, Scroll, signal, Text, View, windowSize, type ScrollRef } from "nsh";
-import { Button, Select, Separator, Skeleton, Switch } from "nsh-shadcn";
+import { Button, Select, Separator, Switch } from "nsh-shadcn";
+import { PosterGridSkeleton } from "../../components/media/MediaSkeletons";
 import { PosterContextMenu } from "../../components/media/PosterContextMenu";
 import { PosterTile, type PosterNavigation } from "../../components/media/PosterTile";
 import { duplicateItemIds } from "../../components/media/posterMotion";
@@ -406,11 +407,7 @@ export function LibraryScreen(props: LibraryScreenProps) {
         )}
 
         {props.mode === "library" && showLibrarySkeleton() ? (
-          <View style={gridStyle}>
-            {Array.from({ length: 6 }, () => (
-              <Skeleton style={{ width: tileWidth(), height: posterHeight(tileWidth()) }} />
-            ))}
-          </View>
+          <PosterGridSkeleton tileWidth={tileWidth()} />
         ) : !items().length && page().status === "idle" ? (
           <View class="py-16" style={{ alignItems: "center", gap: 6 }}>
             <Text class="text-foreground font-medium" style={{ fontSize: 15 }}>

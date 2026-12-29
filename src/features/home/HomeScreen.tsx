@@ -12,7 +12,8 @@ import { t } from "nsh/i18n";
 import { mediaLayout } from "../../theme/media";
 import { Image, Scroll, Text, View, cleanup, effect, lifecycle, signal, windowSize } from "nsh";
 import { createHeroCarouselController } from "./heroCarousel";
-import { Button, PopoverContent, Skeleton, Switch } from "nsh-shadcn";
+import { Button, PopoverContent, Switch } from "nsh-shadcn";
+import { HomeSkeleton } from "../../components/media/MediaSkeletons";
 import { MotionPopover } from "../../components/MotionPopover";
 import {
   activeHiddenHomeLibraryIds,
@@ -174,16 +175,7 @@ export function HomeScreen(props: HomeScreenProps) {
     >
       <View class="bg-background" style={{ width: "100%", paddingBottom: 64 }}>
         {showHomeSkeleton() ? (
-          <View style={{ width: "100%", gap: 28 }}>
-            <Skeleton style={{ height: heroHeight(), width: "100%" }} />
-            <View class="px-8" style={{ flexDirection: "row", gap: 20 }}>
-              <Skeleton style={{ width: 180, height: 270 }} />
-              <Skeleton style={{ width: 180, height: 270 }} />
-              <Skeleton style={{ width: 180, height: 270 }} />
-              <Skeleton style={{ width: 180, height: 270 }} />
-              <Skeleton style={{ width: 180, height: 270 }} />
-            </View>
-          </View>
+          <HomeSkeleton />
         ) : (
           <View style={{ width: "100%", gap: 36 }}>
             {activeHero() ? (
