@@ -2,7 +2,6 @@ import { cleanup, Scroll, signal, Text, View, windowSize } from "nsh";
 import { t } from "nsh/i18n";
 import { Button } from "nsh-shadcn";
 import { Diagnostics } from "nexus-native";
-import { activeServer } from "../../lib/emby/store";
 import type { EmbyServerConfig } from "../../lib/emby/types";
 import { uiLayout } from "../../theme/layout";
 import { contentMotion, transition } from "../../theme/motion";
@@ -125,11 +124,6 @@ export function SettingsPage(props: SettingsPageProps) {
             </Text>
           </View>
         </View>
-        {activeServer() ? (
-          <Text class="text-muted-foreground text-xs shrink-0 line-clamp-1">
-            {activeServer()!.name}
-          </Text>
-        ) : null}
       </View>
 
       {/* Three-column layout: Primary categories | Sub-sections | Focused content */}
