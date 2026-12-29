@@ -358,7 +358,7 @@ jobs:
           if-no-files-found: error
 
   package-windows:
-    name: Package Windows (x64 .zip)
+    name: Package Windows (x64 Setup.exe and ZIP)
     needs: resolve-version
     runs-on: windows-latest
     env:
@@ -417,23 +417,28 @@ jobs:
           echo "LIBMPV_DIR=$mpvDir" >> $env:GITHUB_ENV
           echo "$mpvDir" >> $env:GITHUB_PATH
 
-      - name: Package Windows portable directory
+      - name: Prepare Inno Setup 6.7.4
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist/windows, dist/windows-release | Out-Null
-          nsh package --target windows --app-version "$env:APP_VERSION" --out dist/windows
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+          $dir = Join-Path $env:RUNNER_TEMP 'inno'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw "Inno Setup checksum mismatch" }
+          $proc = Start-Process $installer -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`"" -Wait -PassThru
+          if ($proc.ExitCode -ne 0 -or !(Test-Path "$dir/ISCC.exe")) { throw "Cannot prepare Inno Setup" }
+          "ISCC=$dir/ISCC.exe" >> $env:GITHUB_ENV
 
-          $exe = Get-ChildItem -Path dist/windows -Recurse -Filter "Nexus.exe" | Select-Object -First 1
-          if (-not $exe) {
-            throw "Nexus.exe not found under dist/windows"
-          }
-          $appDir = $exe.Directory.FullName
-          Copy-Item -LiteralPath (Join-Path $env:LIBMPV_DIR "libmpv-2.dll") -Destination $appDir -Force
+      - name: Build and test Windows installer and portable ZIP
+        env:
+          PUBLISH: ${{ needs.resolve-version.outputs.should_publish }}
+          UPDATE_PUBLIC_KEY: ${{ vars.NSH_UPDATE_PUBLIC_KEY }}
+        run: python scripts/windows-release.py build
 
-          $zipOut = Join-Path (Resolve-Path dist/windows-release).Path "Nexus-$env:APP_VERSION-windows-x64.zip"
-          if (Test-Path -LiteralPath $zipOut) { Remove-Item -LiteralPath $zipOut -Force }
-          Compress-Archive -Path "$appDir\*" -DestinationPath $zipOut -CompressionLevel Optimal
-          Get-ChildItem -Path dist/windows-release
+      - name: Sign and verify Windows-only update manifest
+        env:
+          PUBLISH: ${{ needs.resolve-version.outputs.should_publish }}
+          UPDATE_SECRET_KEY: ${{ needs.resolve-version.outputs.should_publish == 'true' && secrets.NSH_UPDATE_SECRET_KEY || '' }}
+        run: python scripts/windows-release.py sign
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -461,6 +466,9 @@ jobs:
       - name: Generate SHA256SUMS.txt
         working-directory: release-assets
         run: |
+          test -s Nexus-*-windows-x86_64-Setup.exe
+          test -s latest.json
+          test -s latest.json.sig
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
