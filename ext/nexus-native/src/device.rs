@@ -16,6 +16,15 @@ impl DeviceInfo {
         std::env::consts::OS.to_owned()
     }
 
+    /// NSH swaps the whole installation. Never replace a shared directory.
+    pub fn portable_update_ready() -> bool {
+        cfg!(windows)
+            && std::env::current_exe()
+                .ok()
+                .and_then(|exe| dedicated_install(exe.parent()?))
+                .unwrap_or(false)
+    }
+
     /// Returns the host CPU architecture (`"x86_64"`, `"aarch64"`, etc.).
     pub fn arch() -> String {
         std::env::consts::ARCH.to_owned()
@@ -130,4 +139,51 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x100000001b3);
     }
     hash
+}
+
+// The release ZIP records its files, relative to the portable directory.
+// Fail closed on extra entries (including directories), links or read errors.
+fn dedicated_install(root: &std::path::Path) -> Option<bool> {
+    let inventory = std::fs::read(root.join("nexus-portable.json")).ok()?;
+    let mut expected: std::collections::HashSet<String> =
+        serde_json::from_slice(&inventory).ok()?;
+    if !expected.contains("Nexus.exe") || !expected.contains("libmpv-2.dll") {
+        return Some(false);
+    }
+    let mut pending = vec![root.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).ok()? {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            let name = path.strip_prefix(root).ok()?.to_str()?.replace('\\', "/");
+            let kind = entry.file_type().ok()?;
+            if !expected.remove(&name) || kind.is_symlink() {
+                return Some(false);
+            }
+            if kind.is_dir() {
+                pending.push(path);
+            } else if !kind.is_file() {
+                return Some(false);
+            }
+        }
+    }
+    Some(expected.is_empty())
+}
+
+#[cfg(test)]
+mod portable_tests {
+    #[test]
+    fn rejects_shared_portable_directory() {
+        let dir = std::env::temp_dir().join(format!("nexus-portable-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let files = ["Nexus.exe", "libmpv-2.dll", "nexus-portable.json"];
+        for file in files {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        std::fs::write(dir.join(files[2]), serde_json::to_vec(&files).unwrap()).unwrap();
+        assert_eq!(super::dedicated_install(&dir), Some(true));
+        std::fs::write(dir.join("personal.txt"), "").unwrap();
+        assert_eq!(super::dedicated_install(&dir), Some(false));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

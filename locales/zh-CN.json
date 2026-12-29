@@ -1,4 +1,18 @@
 {
+  "updates": {
+    "auto": "每天空闲时检查更新",
+    "check": "检查更新",
+    "found": "发现 Nexus %{version}，可在设置的「关于」中更新",
+    "current": "已是最新版本",
+    "failed": "更新失败，当前版本已保留。请重试或从发布页下载。",
+    "download": "下载更新",
+    "restart": "重启并安装",
+    "quit": "退出时安装",
+    "scheduled": "将在正常退出时安装更新",
+    "busy": "请在播放结束后更新",
+    "manual": "请运行新版安装程序，或将便携版 ZIP 解压到独立的空文件夹，以免覆盖其他文件。",
+    "release": "前往发布页"
+  },
   "common": {
     "language": "语言",
     "system": "跟随系统",

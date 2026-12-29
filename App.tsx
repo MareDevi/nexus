@@ -1,3 +1,4 @@
+import { watchWindowsUpdates } from "./src/features/settings/WindowsUpdate";
 import { registerSourceTeardown } from "./src/lib/emby/store";
 import { featuredItem } from "./src/features/media/catalog";
 import { Diagnostics } from "nexus-native";
@@ -52,6 +53,7 @@ if (activeServer()) void loadHomeFeed();
 type AppScreen = "connect" | "shell" | "search" | "detail" | "player" | "settings";
 
 function App() {
+  watchWindowsUpdates();
   const screen = signal<AppScreen>(activeServer() ? "shell" : "connect");
   const returnScreen = signal<Exclude<AppScreen, "player">>("shell");
   const detailBackScreen = signal<"shell" | "search">("shell");

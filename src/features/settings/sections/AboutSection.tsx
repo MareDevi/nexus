@@ -1,3 +1,4 @@
+import { WindowsUpdate } from "../WindowsUpdate";
 import { appInfo, Clipboard, openUrl, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Button, toast } from "nsh-shadcn";
@@ -49,6 +50,8 @@ export function AboutSection() {
           </Text>
         </View>
       </View>
+
+      <WindowsUpdate />
 
       <View class="border-t border-border/70 pt-5 gap-3">
         <View class="flex-row items-center justify-between gap-3">

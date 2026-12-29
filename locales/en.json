@@ -1,4 +1,18 @@
 {
+  "updates": {
+    "auto": "Check daily while idle",
+    "check": "Check for updates",
+    "found": "Nexus %{version} is available in Settings → About",
+    "current": "You are up to date",
+    "failed": "Update failed. Your current version is intact. Retry or visit Releases.",
+    "download": "Download update",
+    "restart": "Install and restart",
+    "quit": "Install on quit",
+    "scheduled": "Update scheduled for the next normal exit",
+    "busy": "Finish playback before updating",
+    "manual": "Run the new installer or extract the portable ZIP into an empty folder to protect your other files.",
+    "release": "Open Releases"
+  },
   "common": {
     "language": "Language",
     "system": "System",
