@@ -1,5 +1,8 @@
 .nsh/
-docs/
+docs/*
+!docs/development.md
+!docs/development.zh-CN.md
+!docs/releasing.md
 .artideck
 target/
 ext/*/target/
