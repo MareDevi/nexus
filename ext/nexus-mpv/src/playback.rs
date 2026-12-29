@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 pub(crate) struct SessionTag {
     pub diagnostic_id: u32,
     pub load_generation: u32,
+    start: Duration,
 }
 
 #[derive(Clone, Debug)]
@@ -36,6 +37,11 @@ impl LoadRequest {
         SessionTag {
             diagnostic_id: self.diagnostic_id,
             load_generation: self.load_generation,
+            start: self
+                .start_seconds
+                .filter(|start| *start > 0.5)
+                .and_then(|start| Duration::try_from_secs_f64(start).ok())
+                .unwrap_or_default(),
         }
     }
 }
@@ -559,7 +565,6 @@ pub(crate) fn run_mpv_event_loop(
                 // mpv_event_start_file contains a single int64 playlist_entry_id.
                 let id = unsafe { *ev.data.cast::<i64>() };
                 current = Some(id);
-                state.position = 0.0;
                 state.duration = 0.0;
                 state.playing = false;
                 state.eof = false;
@@ -571,6 +576,8 @@ pub(crate) fn run_mpv_event_loop(
                     .ok()
                     .and_then(|map| map.get(&id).copied())
                     .unwrap_or_default();
+                // Duration and pause events can publish a snapshot before the first time-pos.
+                state.position = current_tag.start.as_secs_f64();
                 loaded = false;
                 initial_position = None;
                 buffering_since = None;
@@ -899,6 +906,7 @@ mod load_tests {
             SessionTag {
                 diagnostic_id: 42,
                 load_generation: 7,
+                start: Duration::from_millis(2500),
             }
         );
         assert_eq!(request.headers, [("Authorization".into(), "A, B".into())]);
@@ -925,6 +933,7 @@ mod load_tests {
         let tag = SessionTag {
             diagnostic_id: 19,
             load_generation: 3,
+            ..SessionTag::default()
         };
 
         let state = state_payload(

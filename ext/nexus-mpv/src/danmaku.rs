@@ -771,6 +771,24 @@ mod tests {
     }
 
     #[test]
+    fn late_resume_position_replaces_opening_comments_without_reloading() {
+        let mut engine = DanmakuEngine::default();
+        engine.load_json(&json!([
+            { "time": 0.0, "text": "opening" },
+            { "time": 900.0, "text": "resumed" }
+        ]));
+        let now = Instant::now();
+        engine.clock.sync(0.0, false, 1.0, now);
+        assert_eq!(engine.step(1280.0, 720.0, now)[0].text, "opening");
+
+        let resumed = now + Duration::from_millis(200);
+        engine.clock.sync(900.5, false, 1.0, resumed);
+        let frame = engine.step(1280.0, 720.0, resumed);
+        assert_eq!(frame.len(), 1);
+        assert_eq!(frame[0].text, "resumed");
+    }
+
+    #[test]
     fn repeated_non_seek_clock_sync_preserves_active_comments() {
         let mut engine = DanmakuEngine::default();
         engine.load_json(&json!([

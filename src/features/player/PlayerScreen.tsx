@@ -286,7 +286,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
     const dur = playerDuration();
     const enabled = danmakuPrefs().enabled;
 
-    if (!item || !source) {
+    if (!item || !source || !playerPlan()) {
       lastDanmakuWorkKey = null;
       lastDanmakuEnabled = enabled;
       clearDanmakuSession();
@@ -334,14 +334,15 @@ export function PlayerScreen(props: PlayerScreenProps) {
     });
   });
 
-  // Discrete clock anchor sync (pause/resume/buffering/rate only; Rust monotonic clock drives frames)
+  // mpv may report the resume position after buffering ends. Keep the native
+  // clock anchored to position updates without reloading the comment list.
   effect(() => {
-    if (!danmakuSupported) return;
+    if (!danmakuSupported || !danmakuPrefs().enabled || !danmakuComments().length) return;
     const paused = playerPaused();
     const buffering = playerBuffering();
     const rate = playerSpeed();
     danmakuSync.syncClock({
-      position: untracked(playerPosition),
+      position: playerPosition(),
       paused,
       buffering,
       rate,
