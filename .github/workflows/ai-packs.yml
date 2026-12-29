@@ -626,13 +626,13 @@ jobs:
           fi
 
           gh release upload "$TAG" --repo "$REPO" --clobber "${UPLOAD_FILES[@]}"
-          gh release edit "$TAG" --repo "$REPO" --draft=false
+          gh release edit "$TAG" --repo "$REPO" --draft=false --latest=false
 
           if [ "${{ inputs.publish_latest }}" = "true" ]; then
             if ! gh release view "ai-packs-latest" --repo "$REPO" >/dev/null 2>&1; then
               gh release create "ai-packs-latest" \
                 --repo "$REPO" \
-                --title "AI Interpolation Packs (Latest)" \
+                --latest=false --title "AI Interpolation Packs (Latest)" \
                 --notes "Latest manifest pointing to versioned AI pack releases."
             fi
             gh release upload "ai-packs-latest" --repo "$REPO" --clobber "${UPLOAD_FILES[@]}"
