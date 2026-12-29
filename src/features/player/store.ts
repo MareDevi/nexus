@@ -367,6 +367,31 @@ export function setActivePlayerPopover(popover: "tracks" | "speed" | "shaders" |
   }
 }
 
+type PlaybackDiagStep =
+  | "resolve-account"
+  | "playback-info"
+  | "resolve-plan"
+  | "source-unavailable"
+  | "route-switch"
+  | "stop-report";
+
+function playbackDiagContext(params: {
+  sourceId?: string;
+  serverKind?: string;
+  step: PlaybackDiagStep;
+  mediaSourceId?: string;
+  loadGeneration?: number;
+}): Record<string, unknown> {
+  const ctx: Record<string, unknown> = {
+    sourceId: params.sourceId ?? "none",
+    serverKind: params.serverKind ?? "unknown",
+    step: params.step,
+  };
+  if (params.mediaSourceId) ctx.mediaSourceId = params.mediaSourceId;
+  if (typeof params.loadGeneration === "number") ctx.loadGeneration = params.loadGeneration;
+  return ctx;
+}
+
 function resolveTargetPlaybackSession(
   selection?: PlaybackSelection,
 ): ResolvedSourceSession | null {
@@ -588,6 +613,13 @@ export async function switchPlaybackRoute(
     playerPlan.set(nextPlan);
     record("playback.fallback", playbackDiagnosticId(), {
       position: Math.round(resumeAt),
+      context: playbackDiagContext({
+        sourceId: task.sourceRef.sourceId,
+        serverKind: task.sourceRef.serverKind,
+        step: "route-switch",
+        mediaSourceId: task.mediaSourceId,
+        loadGeneration: task.loadGeneration,
+      }),
     });
     return { ok: true, routeName: nextRoute.name };
   } finally {
@@ -622,17 +654,35 @@ export async function startPlaybackSession(
     clearPreloadedNext();
   }
 
+  const activeForDiag = activeServer();
+  const diagSourceId = resolved?.identity.sourceId ?? selection?.targetSource?.sourceId ?? activeForDiag?.id;
+  const diagServerKind = resolved?.identity.serverKind ?? selection?.targetSource?.serverKind ?? activeForDiag?.kind;
+
   const sid = nextSession();
   const begin = Date.now();
   const generation = ++playbackGeneration;
   await clearPlaybackSession(generation);
   if (generation !== playbackGeneration) return null;
   playbackDiagnosticId.set(sid);
-  record("playback.prepare", sid);
+  record("playback.prepare", sid, {
+    context: playbackDiagContext({
+      sourceId: diagSourceId,
+      serverKind: diagServerKind,
+      step: "resolve-account",
+      mediaSourceId: selection?.sourceId,
+    }),
+  });
   playerSourceUnavailable.set(null);
 
   if (!resolved) {
-    record("playback.failed", sid);
+    record("playback.failed", sid, {
+      context: playbackDiagContext({
+        sourceId: diagSourceId,
+        serverKind: diagServerKind,
+        step: "resolve-account",
+        mediaSourceId: selection?.sourceId,
+      }),
+    });
     playerError.set(t("player.startingError"));
     return null;
   }
@@ -662,7 +712,16 @@ export async function startPlaybackSession(
     if (preloaded) {
       plan = preloaded.plan;
       activeTransportStreamId = preloaded.transportStreamId ?? null;
-      record("playback.info", sid, { ms: 0 });
+      record("playback.info", sid, {
+        ms: 0,
+        context: playbackDiagContext({
+          sourceId: identity.sourceId,
+          serverKind: identity.serverKind,
+          step: "playback-info",
+          mediaSourceId: plan.mediaSourceId,
+          loadGeneration: 1,
+        }),
+      });
     } else {
       const startTicks = selection?.fromStart
         ? 0
@@ -681,14 +740,30 @@ export async function startPlaybackSession(
       if (!isSourceSessionAlive(identity, accountGeneration)) {
         record("playback.failed", sid, {
           message: "目标账号会话已失效",
-          context: { sourceId: identity.sourceId, userId: identity.userId, itemId: item.Id },
+          context: playbackDiagContext({
+            sourceId: identity.sourceId,
+            serverKind: identity.serverKind,
+            step: "resolve-account",
+            mediaSourceId: selection?.sourceId,
+            loadGeneration: 1,
+          }),
         });
         playerActiveSource.set(null);
         playerLoadGeneration.set(0);
         playerError.set(t("player.startingError"));
         return null;
       }
-      record(playbackInfo ? "playback.info" : "playback.fallback", sid, { http, ms: Math.max(0, Date.now() - begin) });
+      record(playbackInfo ? "playback.info" : "playback.fallback", sid, {
+        http,
+        ms: Math.max(0, Date.now() - begin),
+        context: playbackDiagContext({
+          sourceId: identity.sourceId,
+          serverKind: identity.serverKind,
+          step: "playback-info",
+          mediaSourceId: selection?.sourceId,
+          loadGeneration: 1,
+        }),
+      });
       plan = resolvePlaybackPlan(session, item, playbackInfo, {
         ...selection,
         targetSource: identity,
@@ -827,11 +902,13 @@ export async function startPlaybackSession(
       record("playback.failed", sid, {
         message: "请求的媒体源不可用",
         error: err.message,
-        context: {
-          itemId: item.Id,
+        context: playbackDiagContext({
+          sourceId: identity.sourceId,
+          serverKind: identity.serverKind,
+          step: "source-unavailable",
           mediaSourceId: err.mediaSourceId,
-          availableSourceIds: err.availableSourceIds,
-        },
+          loadGeneration: 1,
+        }),
       });
       return null;
     }
@@ -841,7 +918,13 @@ export async function startPlaybackSession(
       error: info.error,
       location: info.location,
       stack: info.stack,
-      context: { itemId: item.Id, name: item.Name },
+      context: playbackDiagContext({
+        sourceId: identity.sourceId,
+        serverKind: identity.serverKind,
+        step: "resolve-plan",
+        mediaSourceId: selection?.sourceId,
+        loadGeneration: 1,
+      }),
     });
     playerError.set(err instanceof Error ? err.message : t("player.prepareFailed"));
     return null;
@@ -880,11 +963,13 @@ async function clearPlaybackSession(generation: number): Promise<void> {
     if (task && !isSourceSessionAlive(task.sourceRef, task.accountGeneration)) {
       record("progress.stop_failed", prevSid, {
         message: "源账号已登出或失效，跳过播放停止回写",
-        context: {
+        context: playbackDiagContext({
           sourceId: task.sourceRef.sourceId,
-          userId: task.sourceRef.userId,
-          itemId: task.sourceRef.itemId,
-        },
+          serverKind: task.sourceRef.serverKind,
+          step: "stop-report",
+          mediaSourceId: task.mediaSourceId,
+          loadGeneration: task.loadGeneration,
+        }),
       });
     } else {
       stopped = reporter.stop();

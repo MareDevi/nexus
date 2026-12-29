@@ -33,6 +33,16 @@ export interface Measurements {
   context?: Record<string, unknown>;
 }
 
+export interface DiagnosticsSink {
+  record(json: string): void;
+}
+
+let activeDiagnosticsSink: DiagnosticsSink = Diagnostics;
+
+export function setDiagnosticsSinkForTest(sink: DiagnosticsSink | null): void {
+  activeDiagnosticsSink = sink ?? Diagnostics;
+}
+
 let session = 0;
 export function nextSession(): number {
   return ++session;
@@ -40,7 +50,7 @@ export function nextSession(): number {
 
 export function record(code: EventCode, sid: number, fields: Measurements = {}): void {
   try {
-    Diagnostics.record(JSON.stringify({ code, sid, ...fields }));
+    activeDiagnosticsSink.record(JSON.stringify({ code, sid, ...fields }));
   } catch {
     // A missing native module during a host restart must never break playback.
   }

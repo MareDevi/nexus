@@ -55,10 +55,9 @@ test("same itemId across different servers or accounts has distinct sourceItemKe
 });
 
 test("resolveSourceSession resolves per-server active route URL and never falls back to activeServer", () => {
-  const now = Date.now();
-  const srvAId = `test-src-a-${now}`;
-  const srvBId = `test-src-b-${now}`;
-  const srvLoggedOutId = `test-src-out-${now}`;
+  const srvAId = `test-src-a-${crypto.randomUUID()}`;
+  const srvBId = `test-src-b-${crypto.randomUUID()}`;
+  const srvLoggedOutId = `test-src-out-${crypto.randomUUID()}`;
   const credA = crypto.randomUUID();
   const credB = crypto.randomUUID();
   const credOut = crypto.randomUUID();
@@ -162,8 +161,7 @@ test("resolveSourceSession resolves per-server active route URL and never falls 
 });
 
 test("invalidateAccountGeneration and removeSavedServer mark prior sessions not alive", () => {
-  const now = Date.now();
-  const srvId = `test-gen-${now}`;
+  const srvId = `test-gen-${crypto.randomUUID()}`;
   const credId = crypto.randomUUID();
 
   resetAccountGenerations();

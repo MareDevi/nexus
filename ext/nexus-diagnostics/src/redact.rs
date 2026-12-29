@@ -22,6 +22,15 @@ const SENSITIVE_KEYS: &[&str] = &[
     "set-cookie",
     "credential",
     "credentials",
+    "sig",
+    "sign",
+    "signature",
+    "x-amz-signature",
+    "x-amz-credential",
+    "x-amz-security-token",
+    "x-goog-signature",
+    "x-goog-credential",
+    "auth",
 ];
 
 fn is_sensitive_key(key: &str) -> bool {
@@ -37,6 +46,8 @@ fn is_sensitive_key(key: &str) -> bool {
         || lower.contains("api_key")
         || lower.contains("cookie")
         || lower.contains("authorization")
+        || lower.contains("signature")
+        || lower.contains("credential")
 }
 
 fn is_sensitive_query_key(key: &str) -> bool {
@@ -242,6 +253,11 @@ fn redact_line_secrets(line: &str) -> String {
 
     // Inline key=value / key="value" redaction for sensitive keys (including relative URLs)
     for key in [
+        "x-amz-security-token=",
+        "x-amz-signature=",
+        "x-amz-credential=",
+        "x-goog-signature=",
+        "x-goog-credential=",
         "api_key=",
         "apikey=",
         "access_token=",
@@ -252,8 +268,12 @@ fn redact_line_secrets(line: &str) -> String {
         "passwd=",
         "pwd=",
         "secret=",
-        "credential=",
         "credentials=",
+        "credential=",
+        "signature=",
+        "sign=",
+        "sig=",
+        "auth=",
         "code=",
     ] {
         let mut search_from = 0;
@@ -433,5 +453,72 @@ mod tests {
     fn preserves_normal_error_messages_and_file_locations() {
         let msg = "[vo/gpu-next] error: Anime4K_Restore_CNN_M.glsl:42: undeclared identifier 'HOOKED_tex'";
         assert_eq!(redact_text(msg), msg);
+    }
+
+    #[test]
+    fn redacts_signed_url_query_params_for_s3_oss_gcs_and_media_servers() {
+        let s3 = "GET https://cdn.example.com/media/movie.mkv?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7/20260101/us-east-1/s3/aws4_request&X-Amz-Security-Token=IQoJb3JpZ2luX2Vj&X-Amz-Signature=deadbeef123456&partNumber=1";
+        let got_s3 = redact_text(s3);
+        assert!(got_s3.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256"));
+        assert!(got_s3.contains("partNumber=1"));
+        assert!(got_s3.contains("X-Amz-Credential=<redacted>"));
+        assert!(got_s3.contains("X-Amz-Security-Token=<redacted>"));
+        assert!(got_s3.contains("X-Amz-Signature=<redacted>"));
+        assert!(!got_s3.contains("AKIAIOSFODNN7"));
+        assert!(!got_s3.contains("IQoJb3JpZ2luX2Vj"));
+        assert!(!got_s3.contains("deadbeef123456"));
+
+        let gcs_and_oss = "https://storage.googleapis.com/bucket/ep1.mkv?X-Goog-Credential=svc%40proj.iam&X-Goog-Signature=googsig999&Expires=1700000000 and https://oss.example.cn/ep2.mkv?sign=osssign777&sig=short888&Signature=ossFullSig&auth=rawauth555";
+        let got_multi = redact_text(gcs_and_oss);
+        assert!(got_multi.contains("Expires=1700000000"));
+        assert!(got_multi.contains("X-Goog-Credential=<redacted>"));
+        assert!(got_multi.contains("X-Goog-Signature=<redacted>"));
+        assert!(got_multi.contains("sign=<redacted>"));
+        assert!(got_multi.contains("sig=<redacted>"));
+        assert!(got_multi.contains("Signature=<redacted>"));
+        assert!(got_multi.contains("auth=<redacted>"));
+        assert!(!got_multi.contains("googsig999"));
+        assert!(!got_multi.contains("osssign777"));
+        assert!(!got_multi.contains("short888"));
+        assert!(!got_multi.contains("ossFullSig"));
+        assert!(!got_multi.contains("rawauth555"));
+
+        let relative = "/Videos/99/stream?Static=true&sig=relsig&x-amz-signature=relamz&auth=relauth";
+        let got_rel = redact_text(relative);
+        assert!(got_rel.contains("Static=true"));
+        assert!(got_rel.contains("sig=<redacted>"));
+        assert!(got_rel.contains("x-amz-signature=<redacted>"));
+        assert!(got_rel.contains("auth=<redacted>"));
+        assert!(!got_rel.contains("relsig"));
+        assert!(!got_rel.contains("relamz"));
+        assert!(!got_rel.contains("relauth"));
+    }
+
+    #[test]
+    fn redacts_raw_authorization_and_cookie_headers_without_breaking_other_lines() {
+        let headers = [
+            "HTTP/1.1 403 Forbidden",
+            "Authorization: MediaBrowser Token=\"emby-secret-1\"",
+            "X-Emby-Authorization: MediaBrowser Client=\"Nexus\", Token=\"emby-secret-2\"",
+            "X-Emby-Token: raw-emby-tok",
+            "Cookie: session_id=cookie-secret; theme=dark",
+            "Set-Cookie: sid=setcookie-secret; HttpOnly",
+            "X-Request-Id: req-42",
+        ]
+        .join("\n");
+
+        let got = redact_text(&headers);
+        assert!(got.contains("HTTP/1.1 403 Forbidden"));
+        assert!(got.contains("X-Request-Id: req-42"));
+        assert!(got.contains("Authorization: <redacted>"));
+        assert!(got.contains("X-Emby-Authorization: <redacted>"));
+        assert!(got.contains("X-Emby-Token: <redacted>"));
+        assert!(got.contains("Cookie: <redacted>"));
+        assert!(got.contains("Set-Cookie: <redacted>"));
+        assert!(!got.contains("emby-secret-1"));
+        assert!(!got.contains("emby-secret-2"));
+        assert!(!got.contains("raw-emby-tok"));
+        assert!(!got.contains("cookie-secret"));
+        assert!(!got.contains("setcookie-secret"));
     }
 }

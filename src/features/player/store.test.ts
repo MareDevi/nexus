@@ -6,6 +6,7 @@ import {
   saveMediaServer,
 } from "../../lib/config";
 import { deleteCredential, saveCredential } from "../../lib/credentials";
+import { setDiagnosticsSinkForTest } from "../../lib/diagnostics";
 import {
   PlaybackSourceUnavailableError,
   resolvePlaybackPlan,
@@ -642,6 +643,184 @@ test("stopping playback after switching activeServer targets original account, a
     deleteCredential(credA);
     deleteCredential(credB);
     cleanupTestSources([srvAId, srvBId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("playback diagnostics emit anonymized sourceId/serverKind/step context without tokens, signed URLs, or headers", async () => {
+  const srvId = `test-diag-${crypto.randomUUID()}`;
+  const credId = crypto.randomUUID();
+  const secretToken = "secret-tok-diag-999";
+  const signedStreamPath = "https://diag-r1.example.com/Videos/ep-9/stream?X-Amz-Signature=amzsig123&sig=rawsig";
+  const events: Array<Record<string, unknown>> = [];
+
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+  setDiagnosticsSinkForTest({
+    record(json: string) {
+      events.push(JSON.parse(json) as Record<string, unknown>);
+    },
+  });
+
+  try {
+    expect(saveCredential(credId, { type: "token", token: secretToken })).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvId,
+        externalId: "ext-diag",
+        kind: "jellyfin",
+        name: "Diag Jellyfin",
+        url: "https://diag-r1.example.com",
+        routes: [
+          { id: "r1", name: "Route 1", url: "https://diag-r1.example.com" },
+          { id: "r2", name: "Route 2", url: "https://diag-r2.example.com" },
+        ],
+        userId: "u-diag",
+        username: "diaguser",
+        credentialId: credId,
+      }),
+    ).toBe(true);
+
+    setActiveRouteForServer(srvId, "r1");
+
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async () => ({
+        PlaySessionId: "ps-diag",
+        MediaSources: [
+          {
+            Id: "ms-diag-1",
+            DirectStreamUrl: signedStreamPath,
+          },
+        ],
+      }),
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [],
+      createPlaybackReporter: () => ({
+        start: async () => {},
+        reportEvent: async () => {},
+        stop: async () => {},
+      }),
+      probeRoute: async (_server, route) => ({
+        route,
+        ok: true,
+        identityMismatch: false,
+        metrics: {
+          routeId: route.id,
+          url: route.url,
+          latencyMs: 10,
+          verified: true,
+          checkedAt: Date.now(),
+          successCount: 1,
+          failureCount: 0,
+          consecutiveFailures: 0,
+        },
+      }),
+    });
+
+    const targetSource = {
+      sourceId: srvId,
+      sourceName: "Diag Jellyfin",
+      serverKind: "jellyfin" as const,
+      userId: "u-diag",
+    };
+
+    const plan = await startPlaybackSession(
+      { Id: "ep-9", Name: "Diag Episode", Type: "Episode" },
+      { targetSource, sourceId: "ms-diag-1" },
+    );
+    expect(plan).not.toBeNull();
+
+    const switched = await switchPlaybackRoute("r2", { reason: "manual" });
+    expect(switched.ok).toBe(true);
+
+    invalidateAccountGeneration(srvId, "u-diag");
+    await stopPlaybackSession();
+
+    // Also test source-unavailable failure and logged-out resolve-account failure
+    resetAccountGenerations();
+    const unavailable = await startPlaybackSession(
+      { Id: "ep-9", Name: "Diag Episode", Type: "Episode" },
+      { targetSource, sourceId: "ms-missing" },
+    );
+    expect(unavailable).toBeNull();
+
+    const missingAccount = await startPlaybackSession(
+      { Id: "ep-9", Name: "Diag Episode", Type: "Episode" },
+      {
+        targetSource: {
+          sourceId: "missing-src",
+          sourceName: "Missing",
+          serverKind: "emby",
+          userId: "u-none",
+        },
+      },
+    );
+    expect(missingAccount).toBeNull();
+
+    const byCodeAndStep = (code: string, step: string) =>
+      events.find(
+        (ev) =>
+          ev.code === code &&
+          typeof ev.context === "object" &&
+          ev.context !== null &&
+          (ev.context as Record<string, unknown>).step === step,
+      );
+
+    const prepareEv = byCodeAndStep("playback.prepare", "resolve-account");
+    const infoEv = byCodeAndStep("playback.info", "playback-info");
+    const routeSwitchEv = byCodeAndStep("playback.fallback", "route-switch");
+    const stopFailedEv = byCodeAndStep("progress.stop_failed", "stop-report");
+    const unavailableEv = byCodeAndStep("playback.failed", "source-unavailable");
+    const resolveFailedEv = byCodeAndStep("playback.failed", "resolve-account");
+
+    expect(prepareEv).toBeDefined();
+    expect(infoEv).toBeDefined();
+    expect(routeSwitchEv).toBeDefined();
+    expect(stopFailedEv).toBeDefined();
+    expect(unavailableEv).toBeDefined();
+    expect(resolveFailedEv).toBeDefined();
+
+    expect((infoEv?.context as Record<string, unknown>).sourceId).toBe(srvId);
+    expect((infoEv?.context as Record<string, unknown>).serverKind).toBe("jellyfin");
+    expect((infoEv?.context as Record<string, unknown>).mediaSourceId).toBe("ms-diag-1");
+    expect((infoEv?.context as Record<string, unknown>).loadGeneration).toBe(1);
+
+    expect((routeSwitchEv?.context as Record<string, unknown>).sourceId).toBe(srvId);
+    expect((routeSwitchEv?.context as Record<string, unknown>).serverKind).toBe("jellyfin");
+    expect((routeSwitchEv?.context as Record<string, unknown>).loadGeneration).toBe(2);
+
+    expect((unavailableEv?.context as Record<string, unknown>).mediaSourceId).toBe("ms-missing");
+    expect((resolveFailedEv?.context as Record<string, unknown>).sourceId).toBe("missing-src");
+    expect((resolveFailedEv?.context as Record<string, unknown>).serverKind).toBe("emby");
+
+    // Verify no diagnostic payload leaks tokens, signed URLs, streamUrl, headers, or raw URLs
+    for (const ev of events) {
+      const ctx = ev.context as Record<string, unknown> | undefined;
+      expect(ctx).toBeDefined();
+      expect(typeof ctx?.sourceId).toBe("string");
+      expect(typeof ctx?.serverKind).toBe("string");
+      expect(typeof ctx?.step).toBe("string");
+      expect("token" in (ctx ?? {})).toBe(false);
+      expect("streamUrl" in (ctx ?? {})).toBe(false);
+      expect("headers" in (ctx ?? {})).toBe(false);
+      expect("url" in (ctx ?? {})).toBe(false);
+
+      const serialized = JSON.stringify(ev);
+      expect(serialized.includes(secretToken)).toBe(false);
+      expect(serialized.includes("X-Amz-Signature")).toBe(false);
+      expect(serialized.includes("rawsig")).toBe(false);
+      expect(serialized.includes("diag-r1.example.com")).toBe(false);
+      expect(serialized.includes("diag-r2.example.com")).toBe(false);
+      expect(serialized.includes("Authorization")).toBe(false);
+    }
+  } finally {
+    await stopPlaybackSession();
+    setDiagnosticsSinkForTest(null);
+    resetPlaybackStoreDepsForTest();
+    persistActiveSourceRef(null);
+    deleteCredential(credId);
+    cleanupTestSources([srvId]);
     resetRouteRuntimeState();
     resetAccountGenerations();
   }
