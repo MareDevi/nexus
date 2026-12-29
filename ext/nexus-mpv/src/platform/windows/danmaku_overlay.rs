@@ -416,7 +416,6 @@ impl D2DRenderer {
                     continue;
                 };
                 let wide = HSTRING::from(item.text.as_str());
-                let slice = wide.as_wide();
                 let layout_right = (viewport_w + 4096.0).max(item.x + 4096.0);
                 let layout_bottom = (item.y + item.font_size * 1.8).min(viewport_h + 256.0);
 
@@ -429,7 +428,7 @@ impl D2DRenderer {
                         bottom: layout_bottom + dy,
                     };
                     self.context.DrawText(
-                        slice,
+                        &wide,
                         &format,
                         &rect,
                         &self.outline_brush,
@@ -451,7 +450,7 @@ impl D2DRenderer {
                     bottom: layout_bottom,
                 };
                 self.context.DrawText(
-                    slice,
+                    &wide,
                     &format,
                     &rect,
                     &self.fill_brush,
