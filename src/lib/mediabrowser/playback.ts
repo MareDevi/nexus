@@ -295,6 +295,7 @@ export interface ResolvedPlaybackPlan {
   chapters: ResolvedChapter[];
   sourceRef?: SourceItemRef;
   loadGeneration?: number;
+  startPaused?: boolean;
 }
 
 export interface PlaybackReportPayload {

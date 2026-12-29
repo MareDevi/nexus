@@ -27,6 +27,7 @@ export interface PreloadedNextEpisode {
   plan: ResolvedPlaybackPlan | null;
   skipSegments: SkipSegment[];
   transportStreamId?: string;
+  upstreamUrl?: string;
   cachedBytes: number;
 }
 
@@ -68,7 +69,7 @@ export interface PreloadDeps {
   fetchSegments?: typeof fetchSkipSegments;
   onPlanResolved?: (
     plan: ResolvedPlaybackPlan,
-  ) => { plan: ResolvedPlaybackPlan; transportStreamId?: string } | null;
+  ) => { plan: ResolvedPlaybackPlan; transportStreamId?: string; upstreamUrl?: string } | null;
   onClearTransport?: (streamId: string) => void;
 }
 
@@ -160,7 +161,9 @@ export async function prepareNextEpisodePreload(
       fromStart,
       targetSource: identity,
     });
+    const originalStreamUrl = plan.streamUrl;
     let transportStreamId: string | undefined;
+    let upstreamUrl: string | undefined;
     let status: PreloadStatus = "ready";
 
     if (deps.onPlanResolved) {
@@ -168,6 +171,7 @@ export async function prepareNextEpisodePreload(
       if (wrapped) {
         plan = wrapped.plan;
         transportStreamId = wrapped.transportStreamId;
+        upstreamUrl = wrapped.upstreamUrl ?? (transportStreamId ? originalStreamUrl : undefined);
         if (transportStreamId) status = "caching";
       }
     }
@@ -187,6 +191,7 @@ export async function prepareNextEpisodePreload(
       plan,
       skipSegments,
       transportStreamId,
+      upstreamUrl,
       cachedBytes: 0,
     };
     preloadedNextState.set(nextState);
@@ -229,6 +234,7 @@ export function createNativeTransportHooks(
             streamUrl: localUrl,
           },
           transportStreamId: streamId,
+          upstreamUrl: plan.streamUrl,
         };
       } catch {
         return null;
@@ -257,6 +263,7 @@ export function consumePreloadedNext(match: string | PreloadConsumeMatch): {
   plan: ResolvedPlaybackPlan;
   skipSegments: SkipSegment[];
   transportStreamId?: string;
+  upstreamUrl?: string;
 } | null {
   const current = preloadedNextState();
   if (!current) return null;
@@ -291,5 +298,6 @@ export function consumePreloadedNext(match: string | PreloadConsumeMatch): {
     plan: current.plan,
     skipSegments: current.skipSegments,
     transportStreamId: current.transportStreamId,
+    upstreamUrl: current.upstreamUrl,
   };
 }

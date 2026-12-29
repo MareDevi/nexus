@@ -645,6 +645,11 @@
     "chapterFallback": "Chapter %{number}",
     "startingError": "Not connected to a media server; cannot start playback",
     "prepareFailed": "Failed to prepare playback session",
+    "recoveryResumed": "Playback resumed",
+    "recoverySwitched": "Switched to %{name}",
+    "recoveryRetrying": "Recovering playback…",
+    "recoveryRetryButton": "Retry",
+    "recoverySwitchRouteButton": "Switch route",
     "error": {
       "glContextFailed": "OpenGL context initialization failed: %{detail}",
       "createPlayerFailed": "Could not create player instance",

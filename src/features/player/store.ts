@@ -1,5 +1,6 @@
 import { nextSession, record } from "../../lib/diagnostics";
 import { extractErrorInfo } from "../../lib/logger";
+import { StreamTransport } from "nexus-native";
 import { t } from "nsh/i18n";
 import { signal } from "nsh";
 import {
@@ -8,6 +9,7 @@ import {
   type EmbySessionAuth,
 } from "../../lib/emby/media";
 import {
+  buildDirectPlayUrl,
   createPlaybackReporter,
   extractSkipSegmentsFromChapters,
   fetchPlaybackInfo,
@@ -17,6 +19,7 @@ import {
   PlaybackHttpError,
   PlaybackSourceUnavailableError,
   resolvePlaybackPlan,
+  secondsToTicks,
   type PlaybackReporter,
   type PlaybackSelection,
   type ResolvedChapter,
@@ -48,7 +51,25 @@ import {
 } from "../../lib/trackers/store";
 import type { SourceIdentity, SourceItemRef } from "../../sources/catalog";
 import { detailEpisodes, detailSource } from "../media/store";
-import type { MpvStateEvent, MpvStatsEvent, MpvTrackItem } from "./MpvSurface";
+import type {
+  MpvErrorEvent,
+  MpvOutputEvent,
+  MpvStateEvent,
+  MpvStatsEvent,
+  MpvTrackItem,
+  MpvTracksEvent,
+} from "./MpvSurface";
+import {
+  beginRecoveryAttempt,
+  createInitialRecoveryState,
+  decideNextRecoveryAction,
+  failRecoveryAttempt,
+  isActiveRecoveryPhase,
+  observeRecoveryFeedback,
+  resetRecoveryState,
+  type RecoverySnapshot,
+  type RecoveryState,
+} from "./recovery";
 import {
   clearPreloadedNext,
   consumePreloadedNext,
@@ -75,6 +96,8 @@ export interface PlaybackTask {
   mediaSourceId: string;
   playSessionId: string;
   session: EmbySessionAuth;
+  mediaItem: EmbyMediaItem;
+  upstreamStreamUrl?: string;
 }
 
 export interface PlaybackStoreDeps {
@@ -84,6 +107,9 @@ export interface PlaybackStoreDeps {
   createPlaybackReporter: typeof createPlaybackReporter;
   probeRoute: typeof probeRoute;
   probeServerRoutes: typeof probeServerRoutes;
+  updateTransportUpstream: (streamId: string, url: string, headersJson: string) => boolean;
+  getTransportStreamStats: (streamId: string) => { lastStatus?: number | null } | null;
+  releaseTransportStream: (streamId: string | null | undefined) => void;
 }
 
 const defaultPlaybackStoreDeps: PlaybackStoreDeps = {
@@ -93,6 +119,22 @@ const defaultPlaybackStoreDeps: PlaybackStoreDeps = {
   createPlaybackReporter,
   probeRoute,
   probeServerRoutes,
+  updateTransportUpstream: (streamId, url, headersJson) => {
+    try {
+      return StreamTransport.updateUpstream(streamId, url, headersJson);
+    } catch {
+      return false;
+    }
+  },
+  getTransportStreamStats: (streamId) => {
+    try {
+      const raw = StreamTransport.streamStats(streamId);
+      return raw ? (JSON.parse(raw) as { lastStatus?: number | null }) : null;
+    } catch {
+      return null;
+    }
+  },
+  releaseTransportStream,
 };
 
 let playbackStoreDeps: PlaybackStoreDeps = { ...defaultPlaybackStoreDeps };
@@ -145,6 +187,8 @@ export const playerOsdVisible = signal<boolean>(true);
 export const playerPointerInOsd = signal<boolean>(false);
 export const playerActivePopover = signal<"tracks" | "speed" | "shaders" | "routes" | "danmaku" | null>(null);
 export const playerRouteSwitching = signal<boolean>(false);
+export const playerRecoveryState = signal<RecoveryState>(createInitialRecoveryState());
+export const playerRecoveryNotice = signal<string | null>(null);
 
 let activeTask: PlaybackTask | null = null;
 let activeReporter: PlaybackReporter | null = null;
@@ -161,6 +205,9 @@ export function getActivePlaybackTask(): PlaybackTask | null {
 
 export function notePlayerSeek(): void {
   lastSample = null;
+  if (playerRecoveryState().phase !== "idle") {
+    playerRecoveryState.set(resetRecoveryState());
+  }
   if (playerDuration() - playerPosition() > playbackNoticeSeconds()) {
     clearNextEpisodeTimer();
     playerNextCountdown.set(null);
@@ -409,8 +456,63 @@ function resolveTargetPlaybackSession(
   });
 }
 
+export function isCurrentPlaybackEvent(ev: {
+  diagnosticId?: number;
+  loadGeneration?: number;
+}): boolean {
+  if (ev.diagnosticId !== undefined && ev.diagnosticId !== playbackDiagnosticId()) {
+    return false;
+  }
+  if (
+    ev.loadGeneration !== undefined &&
+    ev.loadGeneration > 0 &&
+    ev.loadGeneration !== playerLoadGeneration()
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function isCurrentOutputEvent(ev: MpvOutputEvent): boolean {
+  return !endingSession && Boolean(playerPlan()) && isCurrentPlaybackEvent(ev);
+}
+
+export function applyMpvStats(ev: MpvStatsEvent): boolean {
+  if (endingSession || !playerPlan() || !isCurrentPlaybackEvent(ev)) {
+    return false;
+  }
+  playerStats.set(ev);
+  return true;
+}
+
+export function formatMpvErrorMessage(event: MpvErrorEvent): string {
+  const detail = event.detail?.trim() ?? "";
+  switch (event.code) {
+    case "glContextFailed":
+      return t("player.error.glContextFailed", { detail });
+    case "createPlayerFailed":
+      return t("player.error.createPlayerFailed");
+    case "initFailed":
+      return t("player.error.initFailed", { detail });
+    case "renderContextFailed":
+      return t("player.error.renderContextFailed", { detail });
+    case "loadFailed":
+      return t("player.error.loadFailed", { detail });
+    case "playbackInterrupted":
+      return t("player.error.playbackInterrupted", { detail });
+    case "waylandDisplayFailed":
+      return t("player.error.waylandDisplayFailed");
+    case "waylandProxyFailed":
+      return t("player.error.waylandProxyFailed");
+    case "waylandProxyBusy":
+      return t("player.error.waylandProxyBusy");
+    default:
+      return detail || t("player.error.unknown");
+  }
+}
+
 export function applyMpvState(ev: MpvStateEvent): void {
-  if (endingSession || !playerPlan() || playerError() || ev.diagnosticId !== playbackDiagnosticId()) return;
+  if (endingSession || !playerPlan() || playerError() || !isCurrentPlaybackEvent(ev)) return;
   const wasEof = playerEof();
   playerPosition.set(ev.position);
   if (ev.duration > 0) {
@@ -425,6 +527,22 @@ export function applyMpvState(ev: MpvStateEvent): void {
   playerVolume.set(ev.volume);
   playerMuted.set(ev.muted);
   playerSpeed.set(ev.speed);
+
+  const recovery = playerRecoveryState();
+  if (isActiveRecoveryPhase(recovery.phase)) {
+    const { nextState, confirmed } = observeRecoveryFeedback(recovery, ev);
+    if (nextState !== recovery) {
+      playerRecoveryState.set(nextState);
+    }
+    if (confirmed) {
+      const routeName = nextState.snapshot?.routeName;
+      const notice =
+        recovery.phase === "switching-backup" && routeName
+          ? t("player.recoverySwitched", { name: routeName })
+          : t("player.recoveryResumed");
+      playerRecoveryNotice.set(notice);
+    }
+  }
 
   if (prevPaused !== ev.paused) {
     void activeReporter?.reportEvent(ev.paused ? "Pause" : "Unpause");
@@ -498,7 +616,14 @@ export function applyMpvState(ev: MpvStateEvent): void {
   }
 }
 
-export function applyMpvTracks(tracks: MpvTrackItem[]): void {
+export function applyMpvTracks(input: MpvTrackItem[] | MpvTracksEvent): void {
+  let tracks: MpvTrackItem[];
+  if (Array.isArray(input)) {
+    tracks = input;
+  } else {
+    if (endingSession || !playerPlan() || !isCurrentPlaybackEvent(input)) return;
+    tracks = input.tracks;
+  }
   playerTracks.set(tracks);
   const selectedAudio = tracks.find((t) => t.type === "audio" && t.selected);
   if (selectedAudio) {
@@ -552,6 +677,9 @@ export async function switchPlaybackRoute(
 
   const currentRoute = resolveActiveRoute(baseServer);
   const isAuto = options?.reason !== "manual" && !targetRouteId;
+  if (!isAuto && playerRecoveryState().phase !== "idle") {
+    playerRecoveryState.set(resetRecoveryState());
+  }
 
   playerRouteSwitching.set(true);
   try {
@@ -599,15 +727,78 @@ export async function switchPlaybackRoute(
     }
 
     const resumeAt = Math.max(0, playerPosition());
+    const wasPaused = playerPaused();
     clearPreloadedNext();
     setActiveRouteForServer(baseServer.id, nextRoute.id, { auto: isAuto });
     task.loadGeneration += 1;
     task.session = { ...task.session, url: nextRoute.url };
     playerLoadGeneration.set(task.loadGeneration);
-    const nextPlan: ResolvedPlaybackPlan = {
-      ...rewritePlanForRoute(plan, currentRoute.url, nextRoute.url, resumeAt),
-      loadGeneration: task.loadGeneration,
-    };
+
+    let nextPlan: ResolvedPlaybackPlan;
+    if (activeTransportStreamId) {
+      const nextSubtitles = plan.externalSubtitles.map((sub) => ({
+        ...sub,
+        url: rewriteUrlBase(sub.url, currentRoute.url, nextRoute.url),
+      }));
+      const rewrittenUpstream = task.upstreamStreamUrl
+        ? rewriteUrlBase(task.upstreamStreamUrl, currentRoute.url, nextRoute.url)
+        : null;
+      if (rewrittenUpstream) {
+        const updated = playbackStoreDeps.updateTransportUpstream(
+          activeTransportStreamId,
+          rewrittenUpstream,
+          JSON.stringify(plan.headers),
+        );
+        task.upstreamStreamUrl = rewrittenUpstream;
+        if (updated) {
+          nextPlan = {
+            ...plan,
+            startSeconds: resumeAt,
+            externalSubtitles: nextSubtitles,
+            loadGeneration: task.loadGeneration,
+            startPaused: wasPaused,
+          };
+        } else {
+          playbackStoreDeps.releaseTransportStream(activeTransportStreamId);
+          activeTransportStreamId = null;
+          nextPlan = {
+            ...plan,
+            streamUrl: rewrittenUpstream,
+            startSeconds: resumeAt,
+            externalSubtitles: nextSubtitles,
+            loadGeneration: task.loadGeneration,
+            startPaused: wasPaused,
+          };
+        }
+      } else {
+        playbackStoreDeps.releaseTransportStream(activeTransportStreamId);
+        activeTransportStreamId = null;
+        const directUrl = buildDirectPlayUrl(
+          task.session,
+          plan.itemId,
+          plan.mediaSourceId,
+          plan.playSessionId,
+        );
+        task.upstreamStreamUrl = directUrl;
+        nextPlan = {
+          ...plan,
+          streamUrl: directUrl,
+          startSeconds: resumeAt,
+          externalSubtitles: nextSubtitles,
+          loadGeneration: task.loadGeneration,
+          startPaused: wasPaused,
+        };
+      }
+    } else {
+      const rewritten = rewritePlanForRoute(plan, currentRoute.url, nextRoute.url, resumeAt);
+      task.upstreamStreamUrl = rewritten.streamUrl;
+      nextPlan = {
+        ...rewritten,
+        loadGeneration: task.loadGeneration,
+        startPaused: wasPaused,
+      };
+    }
+
     playerError.set(null);
     playerBuffering.set(true);
     playerPlan.set(nextPlan);
@@ -624,6 +815,246 @@ export async function switchPlaybackRoute(
     return { ok: true, routeName: nextRoute.name };
   } finally {
     playerRouteSwitching.set(false);
+  }
+}
+
+export function retryCurrentPlaybackRoute(): boolean {
+  const plan = playerPlan();
+  const task = activeTask;
+  if (!plan || !task || endingSession) {
+    return false;
+  }
+  if (!isSourceSessionAlive(task.sourceRef, task.accountGeneration)) {
+    playerError.set(t("emby.sessionExpired"));
+    return false;
+  }
+  clearPreloadedNext();
+  const resumeAt = Math.max(0, playerPosition());
+  const wasPaused = playerPaused();
+  task.loadGeneration += 1;
+  playerLoadGeneration.set(task.loadGeneration);
+  const nextPlan: ResolvedPlaybackPlan = {
+    ...plan,
+    startSeconds: resumeAt,
+    loadGeneration: task.loadGeneration,
+    startPaused: wasPaused,
+  };
+  playerError.set(null);
+  playerBuffering.set(true);
+  playerPlan.set(nextPlan);
+  return true;
+}
+
+export async function refreshTemporaryPlaybackLink(): Promise<boolean> {
+  const plan = playerPlan();
+  const task = activeTask;
+  if (!plan || !task || endingSession) {
+    return false;
+  }
+  if (!isSourceSessionAlive(task.sourceRef, task.accountGeneration)) {
+    playerError.set(t("emby.sessionExpired"));
+    return false;
+  }
+  clearPreloadedNext();
+  const resumeAt = Math.max(0, playerPosition());
+  const wasPaused = playerPaused();
+  const playbackInfo = await playbackStoreDeps
+    .fetchPlaybackInfo(task.session, task.mediaItem.Id, {
+      mediaSourceId: task.mediaSourceId,
+      startTimeTicks: secondsToTicks(resumeAt),
+    })
+    .catch(() => null);
+  if (
+    activeTask !== task ||
+    endingSession ||
+    !isSourceSessionAlive(task.sourceRef, task.accountGeneration)
+  ) {
+    return false;
+  }
+  if (!playbackInfo) {
+    return false;
+  }
+  let refreshed: ResolvedPlaybackPlan;
+  try {
+    refreshed = resolvePlaybackPlan(task.session, task.mediaItem, playbackInfo, {
+      sourceId: task.mediaSourceId,
+      targetSource: {
+        sourceId: task.sourceRef.sourceId,
+        sourceName: task.sourceRef.sourceName,
+        serverKind: task.sourceRef.serverKind,
+        userId: task.sourceRef.userId,
+      },
+    });
+  } catch {
+    return false;
+  }
+  const nextUpstreamUrl = refreshed.streamUrl;
+  let finalStreamUrl = nextUpstreamUrl;
+  if (activeTransportStreamId) {
+    const updated = playbackStoreDeps.updateTransportUpstream(
+      activeTransportStreamId,
+      nextUpstreamUrl,
+      JSON.stringify(refreshed.headers),
+    );
+    if (updated) {
+      finalStreamUrl = plan.streamUrl;
+    } else {
+      playbackStoreDeps.releaseTransportStream(activeTransportStreamId);
+      activeTransportStreamId = null;
+    }
+  }
+  task.upstreamStreamUrl = nextUpstreamUrl;
+  task.loadGeneration += 1;
+  playerLoadGeneration.set(task.loadGeneration);
+  const nextPlan: ResolvedPlaybackPlan = {
+    ...plan,
+    streamUrl: finalStreamUrl,
+    headers: refreshed.headers,
+    externalSubtitles: refreshed.externalSubtitles,
+    startSeconds: resumeAt,
+    loadGeneration: task.loadGeneration,
+    startPaused: wasPaused,
+  };
+  playerError.set(null);
+  playerBuffering.set(true);
+  playerPlan.set(nextPlan);
+  return true;
+}
+
+function isTemporaryLinkExpiredError(ev: MpvErrorEvent): boolean {
+  const detail = ev.detail ?? "";
+  if (/\b(403|410)\b/.test(detail)) {
+    return true;
+  }
+  if (activeTransportStreamId) {
+    const stats = playbackStoreDeps.getTransportStreamStats(activeTransportStreamId);
+    if (stats?.lastStatus === 403 || stats?.lastStatus === 410) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildRecoverySnapshot(
+  task: PlaybackTask,
+  targetLoadGeneration: number,
+  prev: RecoveryState,
+  routeName?: string,
+): RecoverySnapshot {
+  const carry = isActiveRecoveryPhase(prev.phase) ? prev.snapshot : null;
+  return {
+    diagnosticId: playbackDiagnosticId(),
+    targetLoadGeneration,
+    positionSeconds: Math.max(0, playerPosition()),
+    paused: playerPaused(),
+    audioId: playerSelectedAudioId(),
+    subId: playerSelectedSubId(),
+    routeName,
+    triedCurrentRetry: Boolean(carry?.triedCurrentRetry),
+    triedBackupRoute: Boolean(carry?.triedBackupRoute),
+    triedLinkRefresh: Boolean(carry?.triedLinkRefresh),
+  };
+}
+
+export async function handlePlaybackInterruption(ev: MpvErrorEvent): Promise<void> {
+  if (endingSession || !playerPlan() || playerRouteSwitching() || !isCurrentPlaybackEvent(ev)) {
+    return;
+  }
+  clearPreloadedNext();
+
+  if (ev.code !== "loadFailed" && ev.code !== "playbackInterrupted") {
+    playerRecoveryState.set(failRecoveryAttempt(playerRecoveryState()));
+    playerError.set(formatMpvErrorMessage(ev));
+    return;
+  }
+
+  const task = activeTask;
+  if (!task) {
+    playerRecoveryState.set(failRecoveryAttempt(playerRecoveryState()));
+    playerError.set(formatMpvErrorMessage(ev));
+    return;
+  }
+
+  const baseServer = resolveServerForSource(task.sourceRef);
+  const routes = baseServer ? normalizeServerRoutes(baseServer) : [];
+  const hasBackupRoute = routes.length > 1;
+  const linkExpired = isTemporaryLinkExpiredError(ev);
+
+  while (activeTask === task && !endingSession) {
+    const accountAlive = isSourceSessionAlive(task.sourceRef, task.accountGeneration);
+    const currentRecovery = playerRecoveryState();
+    const decision = decideNextRecoveryAction(currentRecovery, {
+      hasBackupRoute,
+      isTemporaryLinkExpired: linkExpired,
+      accountAlive,
+    });
+
+    if (decision.action === "abort") {
+      playerRecoveryState.set(failRecoveryAttempt(currentRecovery));
+      playerError.set(t("emby.sessionExpired"));
+      return;
+    }
+
+    if (decision.action === "refresh-link") {
+      const nextState = beginRecoveryAttempt(
+        currentRecovery,
+        "refreshing-link",
+        buildRecoverySnapshot(task, task.loadGeneration + 1, currentRecovery),
+      );
+      playerRecoveryState.set(nextState);
+      const refreshed = await refreshTemporaryPlaybackLink();
+      if (refreshed) return;
+      if (activeTask !== task || endingSession || playerRecoveryState().phase !== "refreshing-link") {
+        return;
+      }
+      continue;
+    }
+
+    if (decision.action === "retry-current") {
+      const nextState = beginRecoveryAttempt(
+        currentRecovery,
+        "retrying-current",
+        buildRecoverySnapshot(task, task.loadGeneration + 1, currentRecovery),
+      );
+      playerRecoveryState.set(nextState);
+      const retried = retryCurrentPlaybackRoute();
+      if (retried) return;
+      continue;
+    }
+
+    if (decision.action === "switch-backup") {
+      const nextState = beginRecoveryAttempt(
+        currentRecovery,
+        "switching-backup",
+        buildRecoverySnapshot(task, task.loadGeneration + 1, currentRecovery),
+      );
+      playerRecoveryState.set(nextState);
+      const switched = await switchPlaybackRoute(undefined, {
+        reason: "auto",
+        failureDetail: ev.code,
+      });
+      if (activeTask !== task || endingSession || playerRecoveryState().phase !== "switching-backup") {
+        return;
+      }
+      if (switched.ok) {
+        const snap = playerRecoveryState().snapshot;
+        if (snap) {
+          playerRecoveryState.set(
+            beginRecoveryAttempt(playerRecoveryState(), "switching-backup", {
+              ...snap,
+              targetLoadGeneration: task.loadGeneration,
+              routeName: switched.routeName,
+            }),
+          );
+        }
+        return;
+      }
+      continue;
+    }
+
+    playerRecoveryState.set(failRecoveryAttempt(currentRecovery));
+    playerError.set(formatMpvErrorMessage(ev));
+    return;
   }
 }
 
@@ -709,9 +1140,12 @@ export async function startPlaybackSession(
 
   try {
     let plan: ResolvedPlaybackPlan;
+    let upstreamStreamUrl: string | undefined;
     if (preloaded) {
       plan = preloaded.plan;
       activeTransportStreamId = preloaded.transportStreamId ?? null;
+      upstreamStreamUrl =
+        preloaded.upstreamUrl ?? (activeTransportStreamId ? undefined : plan.streamUrl);
       record("playback.info", sid, {
         ms: 0,
         context: playbackDiagContext({
@@ -768,12 +1202,14 @@ export async function startPlaybackSession(
         ...selection,
         targetSource: identity,
       });
+      upstreamStreamUrl = plan.streamUrl;
     }
 
     plan = {
       ...plan,
       sourceRef,
       loadGeneration: 1,
+      startPaused: false,
     };
 
     const task: PlaybackTask = {
@@ -784,6 +1220,8 @@ export async function startPlaybackSession(
       mediaSourceId: plan.mediaSourceId,
       playSessionId: plan.playSessionId,
       session,
+      mediaItem: item,
+      upstreamStreamUrl,
     };
     activeTask = task;
 
@@ -952,7 +1390,9 @@ async function clearPlaybackSession(generation: number): Promise<void> {
   clearOsdHideTimer();
   clearNextEpisodeTimer();
   clearPreloadedNext();
-  releaseTransportStream(activeTransportStreamId);
+  playerRecoveryState.set(resetRecoveryState());
+  playerRecoveryNotice.set(null);
+  playbackStoreDeps.releaseTransportStream(activeTransportStreamId);
   activeTransportStreamId = null;
   const task = activeTask;
   activeTask = null;

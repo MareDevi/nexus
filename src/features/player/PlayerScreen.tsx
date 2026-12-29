@@ -22,7 +22,8 @@ import {
   Spinner,
   toast,
 } from "nsh-shadcn";
-import { MpvSurface, type MpvErrorEvent, type MpvOutputEvent } from "./MpvSurface";
+import { MpvSurface, type MpvOutputEvent } from "./MpvSurface";
+import { isActiveRecoveryPhase } from "./recovery";
 import { DanmakuOverlay } from "./DanmakuOverlay";
 import { FrameDropWatchdog, rifePrefs, updateRifePrefs } from "./rife";
 import {
@@ -62,6 +63,7 @@ import { preloadedNextState } from "./preload";
 import {
   activeVisibleSkipSegment,
   applyMpvState,
+  applyMpvStats,
   applyMpvTracks,
   clearOsdHoverRegion,
   dismissNextEpisodeCountdown,
@@ -71,7 +73,9 @@ import {
   formatMpvKeyName,
   formatPlaybackClock,
   formatResolutionTag,
+  handlePlaybackInterruption,
   hasMeaningfulPointerMove,
+  isCurrentOutputEvent,
   playerActivePopover,
   playerBuffering,
   playerBufferPercent,
@@ -79,6 +83,7 @@ import {
   playerCurrentItem,
   playerDuration,
   playerError,
+  playerLoadGeneration,
   playerLoading,
   playerMuted,
   playerNextCountdown,
@@ -88,6 +93,8 @@ import {
   playbackDiagnosticId,
   playerPlan,
   playerPosition,
+  playerRecoveryNotice,
+  playerRecoveryState,
   playerRouteSwitching,
   playerScrubPreview,
   notePlayerSeek,
@@ -103,6 +110,7 @@ import {
   reportDiscretePlayerEvent,
   resetOsdInteractionState,
   resolvePlayerShortcut,
+  retryCurrentPlaybackRoute,
   setActivePlayerPopover,
   setPointerInOsd,
   setOsdFocus,
@@ -115,37 +123,11 @@ export interface PlayerScreenProps {
   onExit: () => void;
 }
 
-function playerErrorMessage(event: MpvErrorEvent): string {
-  const detail = event.detail?.trim() ?? "";
-  switch (event.code) {
-    case "glContextFailed":
-      return t("player.error.glContextFailed", { detail });
-    case "createPlayerFailed":
-      return t("player.error.createPlayerFailed");
-    case "initFailed":
-      return t("player.error.initFailed", { detail });
-    case "renderContextFailed":
-      return t("player.error.renderContextFailed", { detail });
-    case "loadFailed":
-      return t("player.error.loadFailed", { detail });
-    case "playbackInterrupted":
-      return t("player.error.playbackInterrupted", { detail });
-    case "waylandDisplayFailed":
-      return t("player.error.waylandDisplayFailed");
-    case "waylandProxyFailed":
-      return t("player.error.waylandProxyFailed");
-    case "waylandProxyBusy":
-      return t("player.error.waylandProxyBusy");
-    default:
-      return detail || t("player.error.unknown");
-  }
-}
-
 export function PlayerScreen(props: PlayerScreenProps) {
   let rootRef: { focus: () => void } | null = null;
   let surfaceRef: NativeComponentRef | null = null;
   let danmakuRef: NativeComponentRef | null = null;
-  let lastLoadedUrl: string | null = null;
+  let lastLoadedKey: string | null = null;
   let lastPreloadedUrl: string | null = null;
   let lastDanmakuItemId: string | null = null;
   let lastAutoSkippedKey: string | null = null;
@@ -215,11 +197,14 @@ export function PlayerScreen(props: PlayerScreenProps) {
   function dispatchLoad() {
     const plan = playerPlan();
     if (!plan || !surfaceRef) return;
-    if (lastLoadedUrl === plan.streamUrl) return;
-    lastLoadedUrl = plan.streamUrl;
+    const loadGeneration = plan.loadGeneration ?? playerLoadGeneration();
+    const loadKey = `${playbackDiagnosticId()}:${loadGeneration}`;
+    if (lastLoadedKey === loadKey) return;
+    lastLoadedKey = loadKey;
 
     surfaceRef.command("load", {
       diagnosticId: playbackDiagnosticId(),
+      loadGeneration,
       url: plan.streamUrl,
       headers: plan.headers,
       startSeconds: plan.startSeconds,
@@ -231,7 +216,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
         lang: s.lang,
         select: s.select,
       })),
-      paused: false,
+      paused: Boolean(plan.startPaused),
     });
   }
 
@@ -243,10 +228,18 @@ export function PlayerScreen(props: PlayerScreenProps) {
   });
 
   effect(() => {
+    const notice = playerRecoveryNotice();
+    if (!notice) return;
+    toast(notice);
+    playerRecoveryNotice.set(null);
+  });
+
+  effect(() => {
     const pre = preloadedNextState();
     const url = pre?.plan?.streamUrl ?? null;
+    const currentUrl = playerPlan()?.streamUrl ?? null;
     if (!surfaceRef) return;
-    if (url && url !== lastPreloadedUrl && url !== lastLoadedUrl) {
+    if (url && url !== lastPreloadedUrl && url !== currentUrl) {
       lastPreloadedUrl = url;
       surfaceRef.command("preloadNext", { url });
     } else if (!url && lastPreloadedUrl !== null) {
@@ -662,25 +655,17 @@ export function PlayerScreen(props: PlayerScreenProps) {
     }
   }
 
-  function handleMpvError(ev: MpvErrorEvent) {
-    if (
-      (ev.code === "loadFailed" || ev.code === "playbackInterrupted") &&
-      availableRoutes().length > 1 &&
-      !playerRouteSwitching()
-    ) {
-      void switchPlaybackRoute(undefined, {
-        reason: "auto",
-        failureDetail: ev.code,
-      }).then((res) => {
-        if (res.ok && res.routeName) {
-          toast(t("routes.autoSwitched", { name: res.routeName }));
-        } else {
-          playerError.set(playerErrorMessage(ev));
-        }
-      });
-      return;
+  async function handleManualSwitchRouteFromError() {
+    const res = await switchPlaybackRoute(undefined, { reason: "manual" });
+    if (res.ok && res.routeName) {
+      toast(t("routes.switched", { name: res.routeName }));
+    } else if (res.error) {
+      const reason =
+        res.error === "identityMismatch" ? t("routes.identityMismatch") : res.error;
+      toast(t("routes.switchFailed", { reason }));
+    } else {
+      setActivePlayerPopover("routes");
     }
-    playerError.set(playerErrorMessage(ev));
   }
 
   const bufferSegment = computed(() =>
@@ -734,9 +719,9 @@ export function PlayerScreen(props: PlayerScreenProps) {
           dispatchLoad();
         }}
         onState={(ev) => applyMpvState(ev)}
-        onTracks={(ev) => applyMpvTracks(ev.tracks)}
+        onTracks={(ev) => applyMpvTracks(ev)}
         onStats={(ev) => {
-          playerStats.set(ev);
+          if (!applyMpvStats(ev)) return;
           const downgraded = dropWatchdog.observe({
             nowMs: Date.now(),
             droppedFrames: ev.droppedFrames,
@@ -749,8 +734,11 @@ export function PlayerScreen(props: PlayerScreenProps) {
             toast(t("rife.autoDowngradeNotice"));
           }
         }}
-        onOutput={(ev) => output.set(ev)}
-        onError={(ev) => handleMpvError(ev)}
+        onOutput={(ev) => {
+          if (!isCurrentOutputEvent(ev)) return;
+          output.set(ev);
+        }}
+        onError={(ev) => void handlePlaybackInterruption(ev)}
         onDebug={(ev) => {
           if ((ev.kind === "setShaders" || ev.kind === "initShaders") && ev.ok === false) {
             toast(t("shaders.applyFailed"));
@@ -822,9 +810,11 @@ export function PlayerScreen(props: PlayerScreenProps) {
             <Text style={{ color: "#f4f4f5", fontSize: 13 }}>
               {playerLoading()
                 ? t("player.connectingStream")
-                : playerBufferPercent() > 0 && playerBufferPercent() < 100
-                  ? t("player.bufferingPercent", { percent: playerBufferPercent() })
-                  : t("player.buffering")}
+                : isActiveRecoveryPhase(playerRecoveryState().phase)
+                  ? t("player.recoveryRetrying")
+                  : playerBufferPercent() > 0 && playerBufferPercent() < 100
+                    ? t("player.bufferingPercent", { percent: playerBufferPercent() })
+                    : t("player.buffering")}
             </Text>
           </View>
         ) : null}
@@ -854,7 +844,30 @@ export function PlayerScreen(props: PlayerScreenProps) {
             <Text style={{ color: "rgba(244,244,245,0.72)", fontSize: 13, textAlign: "center" }}>
               {playerError()}
             </Text>
-            <Button label={t("player.backToDetails")} variant="secondary" size="sm" onPress={handleExitPlayer} />
+            <View class="flex-row items-center gap-2 flex-wrap justify-center">
+              <Button
+                label={t("player.recoveryRetryButton")}
+                variant="default"
+                size="sm"
+                onPress={() => {
+                  focusPlayerRoot();
+                  retryCurrentPlaybackRoute();
+                }}
+              />
+              {availableRoutes().length > 1 ? (
+                <Button
+                  label={t("player.recoverySwitchRouteButton")}
+                  variant="secondary"
+                  size="sm"
+                  disabled={playerRouteSwitching()}
+                  onPress={() => {
+                    focusPlayerRoot();
+                    void handleManualSwitchRouteFromError();
+                  }}
+                />
+              ) : null}
+              <Button label={t("player.backToDetails")} variant="secondary" size="sm" onPress={handleExitPlayer} />
+            </View>
           </View>
         ) : null}
       </View>

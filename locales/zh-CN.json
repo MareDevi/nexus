@@ -645,6 +645,11 @@
     "chapterFallback": "章节 %{number}",
     "startingError": "未连接到媒体服务器，无法开始播放",
     "prepareFailed": "准备播放会话失败",
+    "recoveryResumed": "播放已继续",
+    "recoverySwitched": "已切换至 %{name}",
+    "recoveryRetrying": "正在恢复播放…",
+    "recoveryRetryButton": "重试播放",
+    "recoverySwitchRouteButton": "切换线路",
     "error": {
       "glContextFailed": "OpenGL 上下文初始化失败: %{detail}",
       "createPlayerFailed": "无法创建播放器实例",

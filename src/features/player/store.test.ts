@@ -21,6 +21,8 @@ import {
 } from "../../lib/mediabrowser/routes";
 import {
   activeVisibleSkipSegment,
+  applyMpvState,
+  applyMpvStats,
   applyMpvTracks,
   clearOsdHideTimer,
   clearOsdHoverRegion,
@@ -31,23 +33,31 @@ import {
   formatPlaybackClock,
   formatResolutionTag,
   getActivePlaybackTask,
+  handlePlaybackInterruption,
   hasMeaningfulPointerMove,
+  notePlayerSeek,
+  playbackDiagnosticId,
   playerActiveSource,
   playerDismissedSkipKey,
   playerError,
   playerLoadGeneration,
   playerOsdVisible,
+  playerPaused,
   playerPlan,
   playerPointerInOsd,
   playerPosition,
+  playerRecoveryNotice,
+  playerRecoveryState,
   playerSelectedAudioId,
   playerSelectedSubId,
   playerSkipSegments,
   playerSourceUnavailable,
+  playerStats,
   pokePlayerOsd,
   resetOsdInteractionState,
   resetPlaybackStoreDepsForTest,
   resolvePlayerShortcut,
+  retryCurrentPlaybackRoute,
   rewritePlanForRoute,
   setActivePlayerPopover,
   setOsdFocus,
@@ -57,6 +67,7 @@ import {
   stopPlaybackSession,
   switchPlaybackRoute,
 } from "./store";
+import { clearPreloadedNext, prepareNextEpisodePreload } from "./preload";
 import {
   hydratePlaybackPreferences,
   snapshotPlaybackPreferences,
@@ -819,6 +830,384 @@ test("playback diagnostics emit anonymized sourceId/serverKind/step context with
     setDiagnosticsSinkForTest(null);
     resetPlaybackStoreDepsForTest();
     persistActiveSourceRef(null);
+    deleteCredential(credId);
+    cleanupTestSources([srvId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("stale MpvErrorEvent, MpvTracksEvent, MpvStateEvent, and MpvStatsEvent from older loadGeneration are ignored", async () => {
+  const srvId = `test-stale-${crypto.randomUUID()}`;
+  const credId = crypto.randomUUID();
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+
+  try {
+    expect(saveCredential(credId, { type: "token", token: "tok-stale" })).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvId,
+        externalId: "ext-stale",
+        kind: "emby",
+        name: "Stale Server",
+        url: "https://stale-r1.example.com",
+        userId: "u-stale",
+        username: "staleuser",
+        credentialId: credId,
+      }),
+    ).toBe(true);
+
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async () => ({
+        PlaySessionId: "ps-stale",
+        MediaSources: [{ Id: "ms-stale" }],
+      }),
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [],
+      createPlaybackReporter: () => ({
+        start: async () => {},
+        reportEvent: async () => {},
+        stop: async () => {},
+      }),
+    });
+
+    const plan = await startPlaybackSession(
+      { Id: "ep-stale", Name: "Stale Ep", Type: "Episode" },
+      {
+        targetSource: {
+          sourceId: srvId,
+          sourceName: "Stale Server",
+          serverKind: "emby",
+          userId: "u-stale",
+        },
+      },
+    );
+    expect(plan).not.toBeNull();
+    const diagId = playbackDiagnosticId();
+
+    // Bump loadGeneration to 2 via retry
+    playerPosition.set(80);
+    expect(retryCurrentPlaybackRoute()).toBe(true);
+    expect(playerLoadGeneration()).toBe(2);
+
+    // Stale error from generation 1 must be ignored (no recovery, no playerError)
+    await handlePlaybackInterruption({
+      diagnosticId: diagId,
+      loadGeneration: 1,
+      code: "playbackInterrupted",
+      detail: "old connection reset",
+    });
+    expect(playerLoadGeneration()).toBe(2);
+    expect(playerError()).toBeNull();
+    expect(playerRecoveryState().phase).toBe("idle");
+
+    // Stale state event from generation 1 must not overwrite position
+    applyMpvState({
+      diagnosticId: diagId,
+      loadGeneration: 1,
+      position: 5,
+      duration: 1400,
+      paused: false,
+      eof: false,
+      buffering: false,
+      bufferPercent: 100,
+      cacheDuration: 10,
+      volume: 100,
+      muted: false,
+      speed: 1,
+    });
+    expect(playerPosition()).toBe(80);
+
+    // Stale tracks event from generation 1 must not overwrite tracks
+    playerSelectedAudioId.set(1);
+    applyMpvTracks({
+      diagnosticId: diagId,
+      loadGeneration: 1,
+      tracks: [
+        { id: 9, type: "audio", title: "Old Track", selected: true, external: false },
+      ],
+    });
+    expect(playerSelectedAudioId()).toBe(1);
+
+    // Stale stats event from generation 1 must be rejected
+    const sampleW = 1920;
+    const sampleH = 1080;
+    expect(
+      applyMpvStats({
+        diagnosticId: diagId,
+        loadGeneration: 1,
+        videoCodec: "hevc",
+        width: sampleW,
+        height: sampleH,
+        fps: 24,
+        hwdec: "vaapi",
+        droppedFrames: 0,
+        audioCodec: "aac",
+        cacheBytes: 1024,
+      }),
+    ).toBe(false);
+    expect(playerStats()).toBeNull();
+  } finally {
+    await stopPlaybackSession();
+    resetPlaybackStoreDepsForTest();
+    deleteCredential(credId);
+    cleanupTestSources([srvId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("retryCurrentPlaybackRoute preserves paused=true and activeReporter while incrementing loadGeneration, and feedback confirms recovery", async () => {
+  const srvId = `test-retry-${crypto.randomUUID()}`;
+  const credId = crypto.randomUUID();
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+
+  let reporterCreated = 0;
+  let reporterStopped = 0;
+
+  try {
+    expect(saveCredential(credId, { type: "token", token: "tok-retry" })).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvId,
+        externalId: "ext-retry",
+        kind: "emby",
+        name: "Retry Server",
+        url: "https://retry-r1.example.com",
+        userId: "u-retry",
+        username: "retryuser",
+        credentialId: credId,
+      }),
+    ).toBe(true);
+
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async () => ({
+        PlaySessionId: "ps-retry",
+        MediaSources: [{ Id: "ms-retry" }],
+      }),
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [],
+      createPlaybackReporter: () => {
+        reporterCreated += 1;
+        return {
+          start: async () => {},
+          reportEvent: async () => {},
+          stop: async () => {
+            reporterStopped += 1;
+          },
+        };
+      },
+    });
+
+    const plan = await startPlaybackSession(
+      { Id: "ep-retry", Name: "Retry Ep", Type: "Episode" },
+      {
+        targetSource: {
+          sourceId: srvId,
+          sourceName: "Retry Server",
+          serverKind: "emby",
+          userId: "u-retry",
+        },
+      },
+    );
+    expect(plan).not.toBeNull();
+    const diagId = playbackDiagnosticId();
+    playerPosition.set(145);
+    playerPaused.set(true);
+
+    // Interruption while paused triggers retry-current with startPaused=true
+    await handlePlaybackInterruption({
+      diagnosticId: diagId,
+      loadGeneration: 1,
+      code: "playbackInterrupted",
+      detail: "network drop",
+    });
+
+    expect(playerLoadGeneration()).toBe(2);
+    expect(playerPlan()?.loadGeneration).toBe(2);
+    expect(playerPlan()?.startPaused).toBe(true);
+    expect(playerPlan()?.startSeconds).toBe(145);
+    expect(playerRecoveryState().phase).toBe("retrying-current");
+    expect(playerRecoveryNotice()).toBeNull();
+    expect(reporterCreated).toBe(1);
+    expect(reporterStopped).toBe(0);
+
+    // Paused feedback on generation 2 confirms recovery without unpausing
+    applyMpvState({
+      diagnosticId: diagId,
+      loadGeneration: 2,
+      position: 145.4,
+      duration: 1400,
+      paused: true,
+      playing: false,
+      eof: false,
+      buffering: false,
+      bufferPercent: 100,
+      cacheDuration: 15,
+      volume: 100,
+      muted: false,
+      speed: 1,
+    });
+    expect(playerRecoveryState().phase).toBe("confirmed");
+    expect(playerPaused()).toBe(true);
+    expect(Boolean(playerRecoveryNotice())).toBe(true);
+
+    // User seek cancels recovery state cleanly
+    notePlayerSeek();
+    expect(playerRecoveryState().phase).toBe("idle");
+  } finally {
+    await stopPlaybackSession();
+    resetPlaybackStoreDepsForTest();
+    deleteCredential(credId);
+    cleanupTestSources([srvId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("proxy-stream route failover updates upstream via updateUpstream or falls back to direct URL when updateUpstream fails", async () => {
+  const srvId = `test-proxy-${crypto.randomUUID()}`;
+  const credId = crypto.randomUUID();
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+  clearPreloadedNext();
+
+  const updatedUpstreams: Array<{ streamId: string; url: string }> = [];
+  const releasedStreams: Array<string | null | undefined> = [];
+  let updateShouldSucceed = true;
+
+  try {
+    expect(saveCredential(credId, { type: "token", token: "tok-proxy" })).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvId,
+        externalId: "ext-proxy",
+        kind: "emby",
+        name: "Proxy Server",
+        url: "https://proxy-r1.example.com",
+        routes: [
+          { id: "r1", name: "Route 1", url: "https://proxy-r1.example.com" },
+          { id: "r2", name: "Route 2", url: "https://proxy-r2.example.com" },
+          { id: "r3", name: "Route 3", url: "https://proxy-r3.example.com" },
+        ],
+        userId: "u-proxy",
+        username: "proxyuser",
+        credentialId: credId,
+      }),
+    ).toBe(true);
+    setActiveRouteForServer(srvId, "r1");
+
+    const nextEp = {
+      Id: "ep-proxy-2",
+      Name: "Proxy Ep 2",
+      Type: "Episode",
+    };
+
+    // Preload next episode wrapped in a localhost proxy URL
+    await prepareNextEpisodePreload(
+      {
+        kind: "emby",
+        url: "https://proxy-r1.example.com",
+        userId: "u-proxy",
+        token: "tok-proxy",
+        deviceId: "dev-1",
+        deviceName: "Nexus",
+      },
+      nextEp,
+      {
+        sourceIdentity: {
+          sourceId: srvId,
+          sourceName: "Proxy Server",
+          serverKind: "emby",
+          userId: "u-proxy",
+        },
+        accountGeneration: 0,
+        fromStart: true,
+        fetchInfo: async () => ({
+          PlaySessionId: "ps-proxy",
+          MediaSources: [{ Id: "ms-proxy" }],
+        }),
+        fetchSegments: async () => [],
+        onPlanResolved: (plan) => ({
+          plan: {
+            ...plan,
+            streamUrl: "http://127.0.0.1:45678/stream/next-ep-proxy-2",
+          },
+          transportStreamId: "next-ep-proxy-2",
+          upstreamUrl: plan.streamUrl,
+        }),
+      },
+    );
+
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async () => ({
+        PlaySessionId: "ps-proxy",
+        MediaSources: [{ Id: "ms-proxy" }],
+      }),
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [],
+      createPlaybackReporter: () => ({
+        start: async () => {},
+        reportEvent: async () => {},
+        stop: async () => {},
+      }),
+      probeRoute: async (_server, route) => ({
+        route,
+        ok: true,
+        identityMismatch: false,
+        metrics: {
+          routeId: route.id,
+          url: route.url,
+          latencyMs: 15,
+          verified: true,
+          checkedAt: Date.now(),
+          successCount: 1,
+          failureCount: 0,
+          consecutiveFailures: 0,
+        },
+      }),
+      updateTransportUpstream: (streamId, url) => {
+        updatedUpstreams.push({ streamId, url });
+        return updateShouldSucceed;
+      },
+      releaseTransportStream: (streamId) => {
+        if (streamId) releasedStreams.push(streamId);
+      },
+    });
+
+    const plan = await startPlaybackSession(nextEp, {
+      fromStart: true,
+      targetSource: {
+        sourceId: srvId,
+        sourceName: "Proxy Server",
+        serverKind: "emby",
+        userId: "u-proxy",
+      },
+    });
+    expect(plan).not.toBeNull();
+    expect(plan?.streamUrl).toBe("http://127.0.0.1:45678/stream/next-ep-proxy-2");
+
+    // 1. Failover to r2 with working updateUpstream keeps localhost proxy URL and updates real upstream
+    const switch1 = await switchPlaybackRoute("r2", { reason: "manual" });
+    expect(switch1.ok).toBe(true);
+    expect(updatedUpstreams.length).toBe(1);
+    expect(updatedUpstreams[0]?.streamId).toBe("next-ep-proxy-2");
+    expect(updatedUpstreams[0]?.url.startsWith("https://proxy-r2.example.com")).toBe(true);
+    expect(playerPlan()?.streamUrl).toBe("http://127.0.0.1:45678/stream/next-ep-proxy-2");
+    expect(releasedStreams.length).toBe(0);
+
+    // 2. Failover to r3 when updateUpstream fails releases proxy stream and falls back to direct r3 URL
+    updateShouldSucceed = false;
+    const switch2 = await switchPlaybackRoute("r3", { reason: "manual" });
+    expect(switch2.ok).toBe(true);
+    expect(releasedStreams).toEqual(["next-ep-proxy-2"]);
+    expect(playerPlan()?.streamUrl.startsWith("https://proxy-r3.example.com")).toBe(true);
+  } finally {
+    await stopPlaybackSession();
+    clearPreloadedNext();
+    resetPlaybackStoreDepsForTest();
     deleteCredential(credId);
     cleanupTestSources([srvId]);
     resetRouteRuntimeState();
