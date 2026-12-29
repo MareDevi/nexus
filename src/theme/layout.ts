@@ -40,6 +40,8 @@ export const uiLayout = {
     inspectorWidth: 380,
     narrowBreakpoint: 860,
     swatchDotSize: 14,
+    fontListMaxHeight: 200,
+    fontListLimit: 40,
   },
   settingsModal: {
     maxWidth: 880,

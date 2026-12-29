@@ -5,23 +5,83 @@ import { ConfigStore } from "nexus-native";
 import { persistAppConfig } from "../../../lib/config";
 import { uiLayout } from "../../../theme/layout";
 import {
-  RADIUS_PRESETS,
   findThemePreset,
   themePresetName,
   type AppearanceMode,
-  type RadiusPresetPx,
+  type ThemePreset,
 } from "../../../theme/presets";
 import {
-  activePresetId,
-  activeRadiusPx,
+  activeDarkPaletteId,
+  activeLightPaletteId,
   allThemePresets,
   appearanceMode,
   loadCustomThemesFromJsonList,
   playerForceDark,
   setAppearancePreference,
-  setRadiusPreference,
-  setThemePresetPreference,
+  setDarkPalettePreference,
+  setLightPalettePreference,
 } from "../../../theme/store";
+
+function PaletteColumn(props: {
+  title: string;
+  subtitle: string;
+  tone: "light" | "dark";
+  presets: readonly ThemePreset[];
+  activeId: string;
+  onSelect: (presetId: string) => void;
+}) {
+  const dotSize = uiLayout.settingsPage.swatchDotSize;
+
+  return (
+    <View class="flex-1 min-w-0 gap-2.5">
+      <View class="flex-row items-baseline justify-between gap-2">
+        <Text class="text-foreground font-medium text-xs">{props.title}</Text>
+        <Text class="text-muted-foreground text-xs">{props.subtitle}</Text>
+      </View>
+
+      <View class="gap-1.5">
+        {props.presets.map((preset) => {
+          const active = props.activeId === preset.id;
+          const vars = props.tone === "light" ? preset.cssVars.light : preset.cssVars.dark;
+          return (
+            <View
+              focusable
+              onPress={() => props.onSelect(preset.id)}
+              class={
+                active
+                  ? "flex-row items-center justify-between gap-2.5 px-3 py-2 rounded-md border border-foreground bg-muted/50"
+                  : "flex-row items-center justify-between gap-2.5 px-3 py-2 rounded-md border border-border/70 hover:bg-accent/40"
+              }
+            >
+              <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
+                <View class="flex-row items-center gap-1 shrink-0">
+                  <View
+                    class="rounded-xs border border-border/80"
+                    style={{ width: dotSize, height: dotSize, backgroundColor: vars.background }}
+                  />
+                  <View
+                    class="rounded-xs border border-border/80"
+                    style={{ width: dotSize, height: dotSize, backgroundColor: vars.card }}
+                  />
+                  <View
+                    class="rounded-xs border border-border/80"
+                    style={{ width: dotSize, height: dotSize, backgroundColor: vars.primary }}
+                  />
+                </View>
+                <Text class="text-foreground text-xs font-medium line-clamp-1">
+                  {themePresetName(preset)}
+                </Text>
+              </View>
+              {active ? (
+                <Text class="text-foreground text-xs font-semibold shrink-0">✓</Text>
+              ) : null}
+            </View>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
 
 export function AppearanceSection() {
   function handleAppearance(mode: AppearanceMode) {
@@ -29,13 +89,13 @@ export function AppearanceSection() {
     persistAppConfig();
   }
 
-  function handlePreset(presetId: string) {
-    setThemePresetPreference(presetId);
+  function handleLightPalette(presetId: string) {
+    setLightPalettePreference(presetId);
     persistAppConfig();
   }
 
-  function handleRadius(px: RadiusPresetPx) {
-    setRadiusPreference(px);
+  function handleDarkPalette(presetId: string) {
+    setDarkPalettePreference(presetId);
     persistAppConfig();
   }
 
@@ -44,22 +104,24 @@ export function AppearanceSection() {
     toast(count > 0 ? t("settings.customThemesLoaded", { count }) : t("settings.customThemesEmpty"));
   }
 
-  const dotSize = uiLayout.settingsPage.swatchDotSize;
+  const presets = () => allThemePresets();
+  const lightName = () => themePresetName(findThemePreset(activeLightPaletteId(), presets()));
+  const darkName = () => themePresetName(findThemePreset(activeDarkPaletteId(), presets()));
 
   return (
     <View class="gap-6">
       <View class="gap-1">
-        <Text class="text-foreground font-semibold text-xl">{t("settings.navAppearance")}</Text>
+        <Text class="text-foreground font-semibold text-xl">{t("settings.navThemeColors")}</Text>
         <Text class="text-muted-foreground text-xs">
-          {t("common.scheme", {
-            name: themePresetName(findThemePreset(activePresetId(), allThemePresets())),
-            radius: activeRadiusPx(),
+          {t("settings.themeColorsSummary", {
             mode:
               appearanceMode() === "dark"
                 ? t("common.dark")
                 : appearanceMode() === "light"
                   ? t("common.light")
                   : t("common.system"),
+            light: lightName(),
+            dark: darkName(),
           })}
         </Text>
       </View>
@@ -108,10 +170,10 @@ export function AppearanceSection() {
         </View>
       </View>
 
-      <View class="border-t border-border/70 pt-5 gap-3">
+      <View class="border-t border-border/70 pt-5 gap-4">
         <View class="flex-row items-center justify-between gap-2 flex-wrap">
-          <View class="gap-0.5">
-            <Text class="text-foreground font-semibold text-sm">{t("settings.colorSchemes")}</Text>
+          <View class="gap-0.5 flex-1 min-w-0">
+            <Text class="text-foreground font-semibold text-sm">{t("settings.dualPalettesTitle")}</Text>
             <Text class="text-muted-foreground text-xs">
               {t("settings.customThemeDir", { path: `${ConfigStore.configDir()}/themes/` })}
             </Text>
@@ -125,49 +187,23 @@ export function AppearanceSection() {
           />
         </View>
 
-        <View class="flex-row flex-wrap gap-2.5">
-          {allThemePresets().map((preset) => {
-            const active = activePresetId() === preset.id;
-            return (
-              <View
-                focusable
-                onPress={() => handlePreset(preset.id)}
-                class={
-                  active
-                    ? "flex-row items-center gap-2.5 px-3 py-2.5 rounded-md border border-foreground bg-card"
-                    : "flex-row items-center gap-2.5 px-3 py-2.5 rounded-md border border-border hover:bg-accent/40"
-                }
-              >
-                <View
-                  class="rounded-sm border border-border"
-                  style={{
-                    width: dotSize,
-                    height: dotSize,
-                    backgroundColor: preset.swatches[2],
-                  }}
-                />
-                <View class="gap-0.5">
-                  <Text class="text-foreground text-xs font-medium">{themePresetName(preset)}</Text>
-                </View>
-              </View>
-            );
-          })}
-        </View>
-      </View>
-
-      <View class="border-t border-border/70 pt-5 gap-3">
-        <View class="flex-row items-center justify-between flex-wrap gap-3">
-          <Text class="text-foreground font-semibold text-sm">{t("settings.radiusPresets")}</Text>
-          <View class="flex-row flex-wrap gap-2">
-            {RADIUS_PRESETS.map((item) => (
-              <Button
-                label={t(item.labelKey)}
-                size="sm"
-                variant={activeRadiusPx() === item.px ? "default" : "outline"}
-                onPress={() => handleRadius(item.px)}
-              />
-            ))}
-          </View>
+        <View class="flex-row gap-5">
+          <PaletteColumn
+            title={t("settings.lightPaletteTitle")}
+            subtitle={t("settings.lightPaletteHint")}
+            tone="light"
+            presets={presets()}
+            activeId={activeLightPaletteId()}
+            onSelect={handleLightPalette}
+          />
+          <PaletteColumn
+            title={t("settings.darkPaletteTitle")}
+            subtitle={t("settings.darkPaletteHint")}
+            tone="dark"
+            presets={presets()}
+            activeId={activeDarkPaletteId()}
+            onSelect={handleDarkPalette}
+          />
         </View>
       </View>
     </View>
