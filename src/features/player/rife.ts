@@ -96,14 +96,72 @@ const DEFAULT_PREWARM_STATUS: PrewarmStatus = {
   error: "",
 };
 
+export type TaskRifeOverrideReason = "sustained-frame-drops" | "backend-unavailable";
+
+export interface TaskRifeOverride {
+  tier: InterpolationTier;
+  reason: TaskRifeOverrideReason;
+  applied: boolean;
+  dismissedForTask: boolean;
+}
+
 export const rifePrefs = signal<RifePreferences>({ ...DEFAULT_RIFE_PREFS });
 export const rifeCapabilities = signal<RifeCapabilities | null>(null);
 export const packInstallStatus = signal<PackInstallStatus>({ ...DEFAULT_PACK_STATUS });
 export const prewarmStatus = signal<PrewarmStatus>({ ...DEFAULT_PREWARM_STATUS });
 export const rifePrewarming = signal<boolean>(false);
 
+export const rifeTaskOverride = signal<TaskRifeOverride | null>(null);
+export const rifeEffectiveTier = signal<InterpolationTier>("off");
+export const rifeBackendUnavailable = signal<string | null>(null);
+export const rifeAutoInterveneDismissed = signal<boolean>(false);
+
 export function updateRifePrefs(patch: Partial<RifePreferences>): void {
   rifePrefs.set({ ...rifePrefs(), ...patch });
+}
+
+export function resolveDesiredTaskRifeTier(): InterpolationTier {
+  const override = rifeTaskOverride();
+  const desired = override ? override.tier : rifePrefs().tier;
+  if (rifeBackendUnavailable() && desired === "ai") {
+    return "native-smooth";
+  }
+  return desired;
+}
+
+export function applyTaskRifeDowngrade(
+  reason: TaskRifeOverrideReason,
+  targetTier: InterpolationTier = "native-smooth",
+): TaskRifeOverride {
+  const next: TaskRifeOverride = {
+    tier: targetTier,
+    reason,
+    applied: false,
+    dismissedForTask: rifeAutoInterveneDismissed(),
+  };
+  rifeTaskOverride.set(next);
+  return next;
+}
+
+export function confirmTaskRifeApplied(actualTier: InterpolationTier): void {
+  rifeEffectiveTier.set(actualTier);
+  const current = rifeTaskOverride();
+  if (current && !current.applied && current.tier === actualTier) {
+    rifeTaskOverride.set({ ...current, applied: true });
+  }
+}
+
+export function undoTaskRifeDowngrade(): InterpolationTier {
+  rifeTaskOverride.set(null);
+  rifeAutoInterveneDismissed.set(true);
+  return resolveDesiredTaskRifeTier();
+}
+
+export function resetTaskRifeState(): void {
+  rifeTaskOverride.set(null);
+  rifeAutoInterveneDismissed.set(false);
+  rifeBackendUnavailable.set(null);
+  rifeEffectiveTier.set("off");
 }
 
 export function backendRequiresCache(backend: ResolvedBackend): boolean {
@@ -424,12 +482,26 @@ export function shouldWarnRifeHeavyShader(
   );
 }
 
+export type FrameDropWatchdogAction = "none" | "pause-prefetch" | "downgrade";
+
+export interface FrameDropWatchdogSample {
+  nowMs: number;
+  droppedFrames: number;
+  fps: number;
+  paused: boolean;
+  aiActive: boolean;
+  buffering?: boolean;
+  cacheDurationSeconds?: number;
+  seekingOrSwitching?: boolean;
+  dismissedForTask?: boolean;
+}
+
 /**
  * Sliding-window playback frame-drop watchdog for AI interpolation.
  *
- * Skips the first `warmupMs` (3s) after activation, then samples every ~1s.
- * If dropped frame ratio exceeds `dropRatioThreshold` (15%) for `consecutiveSeconds` (5)
- * straight windows, signals an automatic downgrade to `native-smooth`.
+ * Separates network-supply starvation (buffering / low cache < 2s) from local GPU
+ * frame drops, ignores transient seek/route-switch/pause/regression windows, and
+ * only signals a task-scoped downgrade after sustained drops past warmup.
  */
 export class FrameDropWatchdog {
   private readonly warmupMs: number;
@@ -459,38 +531,66 @@ export class FrameDropWatchdog {
     this.triggered = false;
   }
 
-  /**
-   * Feeds a playback stats sample. Returns true exactly once when sustained heavy
-   * frame drops warrant downgrading AI interpolation to `native-smooth`.
-   */
-  observe(sample: {
-    nowMs: number;
-    droppedFrames: number;
-    fps: number;
-    paused: boolean;
-    aiActive: boolean;
-  }): boolean {
-    if (!sample.aiActive || sample.paused || this.triggered) {
-      if (!sample.aiActive) this.reset();
-      return false;
+  evaluate(sample: FrameDropWatchdogSample): FrameDropWatchdogAction {
+    if (sample.dismissedForTask) {
+      return "none";
+    }
+
+    const lowCache =
+      typeof sample.cacheDurationSeconds === "number" &&
+      Number.isFinite(sample.cacheDurationSeconds) &&
+      sample.cacheDurationSeconds < 2;
+
+    if (sample.buffering || lowCache) {
+      if (!sample.aiActive) {
+        this.reset();
+      } else {
+        this.badStreak = 0;
+        this.lastSampleAtMs = sample.nowMs;
+        this.lastDroppedCount = sample.droppedFrames;
+      }
+      return "pause-prefetch";
+    }
+
+    if (!sample.aiActive) {
+      this.reset();
+      return "none";
+    }
+
+    if (this.triggered) {
+      return "none";
     }
 
     if (this.startedAtMs === null) {
+      if (sample.seekingOrSwitching || sample.paused) {
+        return "none";
+      }
       this.startedAtMs = sample.nowMs;
       this.lastSampleAtMs = sample.nowMs;
       this.lastDroppedCount = sample.droppedFrames;
-      return false;
+      return "none";
+    }
+
+    if (
+      sample.seekingOrSwitching ||
+      sample.paused ||
+      sample.droppedFrames < this.lastDroppedCount
+    ) {
+      this.badStreak = 0;
+      this.lastSampleAtMs = sample.nowMs;
+      this.lastDroppedCount = sample.droppedFrames;
+      return "none";
     }
 
     if (sample.nowMs - this.startedAtMs < this.warmupMs) {
       this.lastSampleAtMs = sample.nowMs;
       this.lastDroppedCount = sample.droppedFrames;
-      return false;
+      return "none";
     }
 
     const elapsedMs = sample.nowMs - (this.lastSampleAtMs ?? sample.nowMs);
     if (elapsedMs < 900) {
-      return false;
+      return "none";
     }
 
     const deltaDrops = Math.max(0, sample.droppedFrames - this.lastDroppedCount);
@@ -505,11 +605,25 @@ export class FrameDropWatchdog {
       this.badStreak += 1;
       if (this.badStreak >= this.consecutiveWindows) {
         this.triggered = true;
-        return true;
+        return "downgrade";
       }
     } else {
       this.badStreak = 0;
     }
-    return false;
+    return "none";
+  }
+
+  /**
+   * Feeds a playback stats sample. Returns true exactly once when sustained heavy
+   * frame drops warrant downgrading AI interpolation to `native-smooth`.
+   */
+  observe(sample: {
+    nowMs: number;
+    droppedFrames: number;
+    fps: number;
+    paused: boolean;
+    aiActive: boolean;
+  }): boolean {
+    return this.evaluate(sample) === "downgrade";
   }
 }

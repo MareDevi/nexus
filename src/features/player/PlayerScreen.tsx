@@ -25,7 +25,19 @@ import {
 import { MpvSurface, type MpvOutputEvent } from "./MpvSurface";
 import { isActiveRecoveryPhase } from "./recovery";
 import { DanmakuOverlay } from "./DanmakuOverlay";
-import { FrameDropWatchdog, rifePrefs, updateRifePrefs } from "./rife";
+import {
+  applyTaskRifeDowngrade,
+  confirmTaskRifeApplied,
+  FrameDropWatchdog,
+  resolveDesiredTaskRifeTier,
+  rifeAutoInterveneDismissed,
+  rifeBackendUnavailable,
+  rifeEffectiveTier,
+  rifePrefs,
+  rifeTaskOverride,
+  undoTaskRifeDowngrade,
+  type InterpolationTier,
+} from "./rife";
 import {
   clearDanmakuSession,
   danmakuComments,
@@ -61,7 +73,7 @@ import {
 } from "../../lib/mediabrowser/routes";
 import { routePlayerKeyEvent } from "./keyRouting";
 import { buildSystemMediaSnapshot, createSystemMediaBridge } from "./systemMedia";
-import { preloadedNextState } from "./preload";
+import { clearPreloadedNext, preloadedNextState } from "./preload";
 import {
   activeVisibleSkipSegment,
   applyMpvState,
@@ -311,11 +323,45 @@ export function PlayerScreen(props: PlayerScreenProps) {
   });
 
   const dropWatchdog = new FrameDropWatchdog();
+  let lastSentRifeSig: string | null = null;
+
+  function applyRifeToSurface(tier: InterpolationTier, deferConfirm = false) {
+    const payload = { ...rifePrefs(), tier };
+    const sig = JSON.stringify(payload);
+    if (!surfaceRef) return;
+    const confirm = () => confirmTaskRifeApplied(tier);
+    if (sig === lastSentRifeSig) {
+      if (rifeEffectiveTier() !== tier) {
+        if (deferConfirm) queueMicrotask(confirm);
+        else confirm();
+      }
+      return;
+    }
+    lastSentRifeSig = sig;
+    dropWatchdog.reset();
+    surfaceRef.command("setRife", payload as unknown as Record<string, unknown>);
+    if (deferConfirm) queueMicrotask(confirm);
+    else confirm();
+  }
+
+  function handleUndoRifeDowngrade() {
+    const restoredTier = undoTaskRifeDowngrade();
+    dropWatchdog.reset();
+    applyRifeToSurface(restoredTier);
+    toast(t("rife.undoDowngradeToast"));
+    focusPlayerRoot();
+    pokePlayerOsd();
+  }
+
+  function formatRifeTierName(tier: InterpolationTier): string {
+    if (tier === "ai") return t("rife.tierAi");
+    if (tier === "native-smooth") return t("rife.tierNative");
+    return t("rife.tierOff");
+  }
 
   effect(() => {
-    const rife = rifePrefs();
-    dropWatchdog.reset();
-    surfaceRef?.command("setRife", rife as unknown as Record<string, unknown>);
+    const targetTier = resolveDesiredTaskRifeTier();
+    applyRifeToSurface(targetTier, true);
   });
 
   function sendCommand(name: string, args: Record<string, unknown> = {}) {
@@ -748,20 +794,28 @@ export function PlayerScreen(props: PlayerScreenProps) {
         onReady={() => {
           focusPlayerRoot();
           dispatchLoad();
+          applyRifeToSurface(resolveDesiredTaskRifeTier());
         }}
         onState={(ev) => applyMpvState(ev)}
         onTracks={(ev) => applyMpvTracks(ev)}
         onStats={(ev) => {
           if (!applyMpvStats(ev)) return;
-          const downgraded = dropWatchdog.observe({
+          const action = dropWatchdog.evaluate({
             nowMs: Date.now(),
             droppedFrames: ev.droppedFrames,
             fps: ev.fps,
             paused: playerPaused(),
-            aiActive: rifePrefs().tier === "ai",
+            aiActive: resolveDesiredTaskRifeTier() === "ai",
+            buffering: playerBuffering(),
+            cacheDurationSeconds: playerCacheDuration(),
+            seekingOrSwitching: playerRouteSwitching() || playerScrubPreview() !== null,
+            dismissedForTask: rifeAutoInterveneDismissed(),
           });
-          if (downgraded) {
-            updateRifePrefs({ tier: "native-smooth" });
+          if (action === "pause-prefetch") {
+            clearPreloadedNext();
+          } else if (action === "downgrade") {
+            applyTaskRifeDowngrade("sustained-frame-drops");
+            applyRifeToSurface("native-smooth");
             toast(t("rife.autoDowngradeNotice"));
           }
         }}
@@ -978,6 +1032,32 @@ export function PlayerScreen(props: PlayerScreenProps) {
               <Text style={{ color: "rgba(244,244,245,0.55)", fontSize: 10.5 }}>
                 {t("player.statsHint")}
               </Text>
+              <View class="gap-1 pb-1">
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="text-white text-xs font-semibold">
+                    {rifeBackendUnavailable()
+                      ? t("rife.backendUnavailableNotice")
+                      : rifeTaskOverride()?.applied
+                        ? t("rife.statsStatusDowngraded")
+                        : playerBuffering() || (playerCacheDuration() > 0 && playerCacheDuration() < 2)
+                          ? t("rife.statsStatusBuffering")
+                          : t("rife.statsStatusNormal")}
+                  </Text>
+                  {rifeTaskOverride()?.applied ? (
+                    <Button
+                      label={t("rife.undoDowngrade")}
+                      size="xs"
+                      variant="secondary"
+                      onPress={handleUndoRifeDowngrade}
+                    />
+                  ) : null}
+                </View>
+                <Text class="text-white/75 text-xs">
+                  {t("rife.effectiveTierLabel", {
+                    tier: formatRifeTierName(rifeEffectiveTier()),
+                  })}
+                </Text>
+              </View>
               {outputStats() ? (
                 <View class="gap-1">
                   <Text class="text-white text-xs font-semibold">{outputStats()?.output}</Text>

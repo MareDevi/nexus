@@ -78,6 +78,7 @@ import {
   releaseTransportStream,
   shouldTriggerNextPreload,
 } from "./preload";
+import { resetTaskRifeState } from "./rife";
 import {
   playbackAutoPlayNext,
   playbackCountdownSeconds,
@@ -1185,6 +1186,7 @@ export async function startPlaybackSession(
   const generation = ++playbackGeneration;
   await clearPlaybackSession(generation);
   if (generation !== playbackGeneration) return null;
+  resetTaskRifeState();
   playbackDiagnosticId.set(sid);
   record("playback.prepare", sid, {
     context: playbackDiagContext({
@@ -1481,6 +1483,7 @@ async function clearPlaybackSession(generation: number): Promise<void> {
   clearOsdHideTimer();
   clearNextEpisodeTimer();
   clearPreloadedNext();
+  resetTaskRifeState();
   playerRecoveryState.set(resetRecoveryState());
   playerRecoveryNotice.set(null);
   playbackStoreDeps.releaseTransportStream(activeTransportStreamId);
