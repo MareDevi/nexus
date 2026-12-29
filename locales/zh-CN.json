@@ -432,6 +432,8 @@
     "versionModeQuality": "画质优先",
     "versionModeAudio": "音质优先",
     "versionModeAsk": "每次对比",
+    "separateWindow": "独立窗口播放",
+    "separateWindowHint": "在新窗口中播放，主窗口可继续浏览媒体库。下次打开播放器时生效。",
     "autoPlayNext": "剧集自动连播",
     "autoPlayNextHint": "临近片尾时提示并自动播放下一集，暂停或缓冲时倒计时暂停",
     "noticeBeforeEnd": "结束前 %{seconds} 秒提示",

@@ -21,6 +21,7 @@ import {
   playbackHwdec,
   playbackMpvConfigDir,
   playbackNoticeSeconds,
+  playbackSeparateWindow,
   playbackSkipIntroEnabled,
   playbackSubFontsDir,
   playbackVersionMode,
@@ -210,6 +211,21 @@ export function PlaybackSection() {
       </View>
 
       <View class="border-t border-border/70 pt-5 gap-4">
+        <View class="flex-row items-center justify-between gap-4">
+          <View class="flex-1 min-w-0 gap-0.5">
+            <Text class="text-foreground font-medium text-sm">{t("settings.separateWindow")}</Text>
+            <Text class="text-muted-foreground text-xs">{t("settings.separateWindowHint")}</Text>
+          </View>
+          <Switch
+            checked={playbackSeparateWindow()}
+            accessibilityLabel={t("settings.separateWindow")}
+            onCheckedChange={(e) => {
+              playbackSeparateWindow.set(e.checked);
+              persistAppConfig();
+            }}
+          />
+        </View>
+
         <View class="flex-row items-center justify-between gap-4">
           <View class="flex-1 min-w-0 gap-0.5">
             <Text class="text-foreground font-medium text-sm">{t("settings.autoPlayNext")}</Text>

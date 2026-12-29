@@ -5,7 +5,7 @@ import { record } from "./src/lib/diagnostics";
 import { installGlobalErrorCapture } from "./src/lib/logger";
 import { installGlobalFetchLogging } from "./src/lib/http";
 import { batch, effect, keymap, mount, signal, View } from "nsh";
-import { Application, Window } from "nsh/desktop";
+import { Application, isAvailable as desktopAvailable, Window, type WindowRef } from "nsh/desktop";
 import { Toaster } from "nsh-shadcn";
 import type { PosterOrigin, PosterPair, PosterRoute } from "./src/components/media/PosterTile";
 import { resolvePosterRestore } from "./src/components/media/posterMotion";
@@ -28,7 +28,7 @@ import {
 } from "./src/features/media/store";
 import { PlayerScreen } from "./src/features/player/PlayerScreen";
 import { hydrateDanmakuPreferences } from "./src/features/player/danmaku/store";
-import { shaderShortcutRecording } from "./src/features/player/preferences";
+import { playbackSeparateWindow, shaderShortcutRecording } from "./src/features/player/preferences";
 import { startPlaybackSession, stopPlaybackSession } from "./src/features/player/store";
 import { AddServerDialog } from "./src/features/servers/AddServerDialog";
 import { ConnectScreen } from "./src/features/servers/ConnectScreen";
@@ -160,11 +160,19 @@ function App() {
   let detailEntry: "open" | "replace" | "resume" = "open";
   const posterSession = signal(0);
 
+  let detachedPlayer: WindowRef | null = null;
+  effect(() => Window.get("main")?.on("close", () => {
+    if (!detachedPlayer) return;
+    closeDetachedPlayer();
+    void stopPlaybackSession();
+  }));
+
   registerSourceTeardown(() => {
     posterSession.update(session => session + 1);
     detailPoster.set(undefined);
     origin = undefined;
     returning = undefined;
+    closeDetachedPlayer();
     void stopPlaybackSession();
     resetMediaCaches();
   });
@@ -230,11 +238,42 @@ function App() {
     if (next === "favorites") void loadFavoritesFeed();
   }
 
+  function closeDetachedPlayer() {
+    const win = detachedPlayer;
+    detachedPlayer = null;
+    win?.close();
+  }
+
+  function openDetachedPlayer() {
+    if (detachedPlayer) {
+      detachedPlayer.focus();
+      return;
+    }
+    const win = Window.open(() => (
+      <View class="flex-1 text-foreground">
+        <Toaster />
+        <PlayerScreen onExit={() => win.close()} />
+      </View>
+    ), { id: "player", title: "Nexus", restoreBounds: true, closeOnEscape: false });
+    detachedPlayer = win;
+    win.on("close", () => {
+      if (detachedPlayer !== win) return;
+      detachedPlayer = null;
+      void stopPlaybackSession();
+      refreshAfterPlayback(screen());
+    });
+  }
+
   function handlePlayRequest(
     item: EmbyMediaItem,
     selection?: PlaybackSelection,
   ) {
     const current = screen();
+    if (current !== "player" && desktopAvailable && (detachedPlayer || playbackSeparateWindow())) {
+      openDetachedPlayer();
+      void startPlaybackSession(item, selection);
+      return;
+    }
     if (current !== "player") {
       returnScreen.set(current);
     }
@@ -248,6 +287,10 @@ function App() {
     const back = returnScreen();
     if (back === "detail") detailEntry = "resume";
     screen.set(back);
+    refreshAfterPlayback(back);
+  }
+
+  function refreshAfterPlayback(back: AppScreen) {
     if (back === "detail") {
       const currentDetail = detailItem();
       if (currentDetail) void loadMediaDetail(currentDetail.Id, true, detailSource() ?? undefined);

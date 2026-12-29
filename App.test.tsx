@@ -50,6 +50,7 @@ test("full-page settings separates playback, shaders, RIFE, and collapsible trac
 
   await app.press(t("settings.navPlayback"));
   expect(app.texts()).toContain(t("settings.hwdec"));
+  expect(app.texts()).toContain(t("settings.separateWindow"));
   expect(app.texts()).toContain(t("settings.autoPlayNext"));
   expect(app.texts()).toContain(t("settings.mpvConfigDir"));
 

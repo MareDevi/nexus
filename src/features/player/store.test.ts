@@ -124,6 +124,7 @@ test("resolvePlayerShortcut maps Space, arrows, M, F, I, and Escape cleanly", ()
 
 test("activeVisibleSkipSegment respects dismissal and playbackPreferences round-trips", () => {
   hydratePlaybackPreferences({
+    separateWindow: true,
     hwdec: "vaapi",
     subFontsDir: "/usr/share/fonts/anime",
     mpvConfigDir: "/home/maredevi/.config/mpv",
@@ -133,6 +134,7 @@ test("activeVisibleSkipSegment respects dismissal and playbackPreferences round-
     autoPlayCountdownSeconds: 8,
   });
   expect(snapshotPlaybackPreferences()).toEqual({
+    separateWindow: true,
     hwdec: "vaapi",
     subFontsDir: "/usr/share/fonts/anime",
     mpvConfigDir: "/home/maredevi/.config/mpv",
@@ -152,6 +154,7 @@ test("activeVisibleSkipSegment respects dismissal and playbackPreferences round-
   playerSkipSegments.set([]);
   playerDismissedSkipKey.set(null);
   hydratePlaybackPreferences(null);
+  expect(snapshotPlaybackPreferences().separateWindow).toBe(false);
 });
 
 test("applyMpvTracks syncs selected audio/sub track ids and OSD hover/popover keeps OSD visible", () => {

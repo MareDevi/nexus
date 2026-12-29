@@ -79,6 +79,7 @@ export interface CommonPlaybackPreferences {
 }
 
 export interface LocalPlaybackPreferences {
+  separateWindow: boolean;
   hwdec: HwdecMode;
   subFontsDir: string;
   mpvConfigDir: string;
@@ -86,6 +87,7 @@ export interface LocalPlaybackPreferences {
 
 export interface PlaybackPreferences extends CommonPlaybackPreferences, LocalPlaybackPreferences {}
 
+export const playbackSeparateWindow = signal(false);
 export const playbackHwdec = signal<HwdecMode>("auto-safe");
 export const playbackSubFontsDir = signal<string>("");
 export const playbackMpvConfigDir = signal<string>("");
@@ -127,6 +129,7 @@ export function snapshotCommonPlaybackPreferences(): CommonPlaybackPreferences {
 
 export function snapshotLocalPlaybackPreferences(): LocalPlaybackPreferences {
   return {
+    separateWindow: playbackSeparateWindow(),
     hwdec: playbackHwdec(),
     subFontsDir: playbackSubFontsDir(),
     mpvConfigDir: playbackMpvConfigDir(),
@@ -175,6 +178,7 @@ export function hydratePlaybackPreferences(
     );
   }
 
+  playbackSeparateWindow.set(resolvedLocal?.separateWindow === true);
   if (!resolvedLocal) {
     playbackHwdec.set("auto-safe");
     playbackSubFontsDir.set("");

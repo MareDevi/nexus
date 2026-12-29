@@ -432,6 +432,8 @@
     "versionModeQuality": "Quality first",
     "versionModeAudio": "Audio first",
     "versionModeAsk": "Ask each time",
+    "separateWindow": "Play in a separate window",
+    "separateWindowHint": "Keep browsing the library while watching. Applies the next time you open the player.",
     "autoPlayNext": "Auto-play next episode",
     "autoPlayNextHint": "Prompt near the end and play the next episode automatically; countdown pauses while paused or buffering",
     "noticeBeforeEnd": "Prompt %{seconds}s before the end",
