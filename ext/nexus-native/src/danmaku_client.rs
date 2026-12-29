@@ -1,0 +1,748 @@
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use nsh_core::prelude::*;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use crate::blocking::run_on_thread;
+use crate::secret::SecretStore;
+
+const DANDANPLAY_HOST: &str = "api.dandanplay.net";
+const DANDANPLAY_ORIGIN: &str = "https://api.dandanplay.net";
+const KEY_APP_ID: &str = "dandanplay:app_id";
+const KEY_APP_SECRET: &str = "dandanplay:app_secret";
+const MAX_REDIRECTS: usize = 5;
+const CONNECT_TIMEOUT_SECS: u64 = 10;
+const GLOBAL_TIMEOUT_SECS: u64 = 15;
+const MAX_RESPONSE_BYTES: u64 = 32 * 1024 * 1024;
+
+const BASE64_TABLE: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CredentialSource {
+    User,
+    Builtin,
+    None,
+}
+
+impl CredentialSource {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Builtin => "builtin",
+            Self::None => "none",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedCredentials {
+    source: CredentialSource,
+    app_id: String,
+    app_secret: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CredentialStatusResponse {
+    configured: bool,
+    source: &'static str,
+    app_id_preview: Option<String>,
+    uses_fallback: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetCredentialsResponse {
+    ok: bool,
+    uses_fallback: bool,
+    error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientEnvelope {
+    ok: bool,
+    status: u16,
+    kind: &'static str,
+    body: Option<String>,
+    error_code: Option<String>,
+    message: Option<String>,
+}
+
+impl ClientEnvelope {
+    fn ok(status: u16, body: String) -> Self {
+        Self {
+            ok: true,
+            status,
+            kind: "ok",
+            body: Some(body),
+            error_code: None,
+            message: None,
+        }
+    }
+
+    fn err(
+        status: u16,
+        kind: &'static str,
+        error_code: Option<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            ok: false,
+            status,
+            kind,
+            body: None,
+            error_code,
+            message: Some(message.into()),
+        }
+    }
+
+    fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| {
+            r#"{"ok":false,"status":0,"kind":"invalid_response","body":null,"errorCode":null,"message":"Failed to serialize response"}"#
+                .to_owned()
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RedirectDecision {
+    next_url: String,
+    strip_auth_headers: bool,
+    switch_to_get: bool,
+}
+
+fn non_empty_trimmed(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn resolve_credentials_from(
+    user_app_id: Option<&str>,
+    user_app_secret: Option<&str>,
+    builtin_app_id: Option<&str>,
+    builtin_app_secret: Option<&str>,
+) -> Option<ResolvedCredentials> {
+    if let (Some(app_id), Some(app_secret)) = (
+        non_empty_trimmed(user_app_id),
+        non_empty_trimmed(user_app_secret),
+    ) {
+        return Some(ResolvedCredentials {
+            source: CredentialSource::User,
+            app_id,
+            app_secret,
+        });
+    }
+    if let (Some(app_id), Some(app_secret)) = (
+        non_empty_trimmed(builtin_app_id),
+        non_empty_trimmed(builtin_app_secret),
+    ) {
+        return Some(ResolvedCredentials {
+            source: CredentialSource::Builtin,
+            app_id,
+            app_secret,
+        });
+    }
+    None
+}
+
+fn resolve_active_credentials() -> Option<ResolvedCredentials> {
+    let user_id = SecretStore::get_secret(KEY_APP_ID.to_owned());
+    let user_secret = SecretStore::get_secret(KEY_APP_SECRET.to_owned());
+    resolve_credentials_from(
+        Some(user_id.as_str()),
+        Some(user_secret.as_str()),
+        option_env!("NEXUS_DANDANPLAY_APP_ID"),
+        option_env!("NEXUS_DANDANPLAY_APP_SECRET"),
+    )
+}
+
+fn format_app_id_preview(app_id: &str) -> String {
+    let chars: Vec<char> = app_id.chars().collect();
+    if chars.len() <= 4 {
+        "****".to_owned()
+    } else if chars.len() <= 8 {
+        let prefix: String = chars[..2].iter().collect();
+        format!("{prefix}****")
+    } else {
+        let prefix: String = chars[..4].iter().collect();
+        let suffix: String = chars[chars.len() - 2..].iter().collect();
+        format!("{prefix}…{suffix}")
+    }
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(BASE64_TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(BASE64_TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(BASE64_TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(BASE64_TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn compute_signature(
+    app_id: &str,
+    timestamp_sec: i64,
+    path_without_query: &str,
+    app_secret: &str,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(app_id.as_bytes());
+    hasher.update(timestamp_sec.to_string().as_bytes());
+    hasher.update(path_without_query.as_bytes());
+    hasher.update(app_secret.as_bytes());
+    let digest = hasher.finalize();
+    base64_encode(&digest)
+}
+
+fn percent_encode_query_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        let is_unreserved = byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if is_unreserved {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn is_auth_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("x-appid")
+        || name.eq_ignore_ascii_case("x-timestamp")
+        || name.eq_ignore_ascii_case("x-signature")
+        || name.eq_ignore_ascii_case("authorization")
+}
+
+fn resolve_redirect_url(base: &str, location: &str) -> Option<String> {
+    let loc = location.trim();
+    if loc.is_empty() {
+        return None;
+    }
+    if loc.contains("://") {
+        return Some(loc.to_owned());
+    }
+    let base_uri: ureq::http::Uri = base.parse().ok()?;
+    let scheme = base_uri.scheme_str()?;
+    let authority = base_uri.authority()?.as_str();
+    if loc.starts_with("//") {
+        return Some(format!("{scheme}:{loc}"));
+    }
+    if loc.starts_with('/') {
+        return Some(format!("{scheme}://{authority}{loc}"));
+    }
+    let base_path = base_uri.path();
+    let dir = match base_path.rfind('/') {
+        Some(idx) => &base_path[..=idx],
+        None => "/",
+    };
+    Some(format!("{scheme}://{authority}{dir}{loc}"))
+}
+
+fn evaluate_redirect(
+    current_url: &str,
+    location: &str,
+    status: u16,
+    current_method: &str,
+    hop: usize,
+) -> Result<RedirectDecision, &'static str> {
+    if hop >= MAX_REDIRECTS {
+        return Err("Exceeded maximum redirect hops");
+    }
+    let Some(next_url) = resolve_redirect_url(current_url, location) else {
+        return Err("Invalid redirect target");
+    };
+    let Ok(next_uri) = next_url.parse::<ureq::http::Uri>() else {
+        return Err("Invalid redirect target");
+    };
+    let Some(scheme) = next_uri.scheme_str() else {
+        return Err("Disallowed redirect target");
+    };
+    if !scheme.eq_ignore_ascii_case("https") {
+        return Err("Disallowed non-HTTPS redirect target");
+    }
+    let Some(host) = next_uri.host() else {
+        return Err("Invalid redirect host");
+    };
+    let is_same_dandanplay_host =
+        host.eq_ignore_ascii_case(DANDANPLAY_HOST) && next_uri.port_u16().unwrap_or(443) == 443;
+    let switch_to_get =
+        status == 303 || (matches!(status, 301 | 302) && !current_method.eq_ignore_ascii_case("GET"));
+
+    Ok(RedirectDecision {
+        next_url,
+        strip_auth_headers: !is_same_dandanplay_host,
+        switch_to_get,
+    })
+}
+
+fn apply_redirect_headers(headers: &mut Vec<(String, String)>, decision: &RedirectDecision) {
+    if decision.strip_auth_headers {
+        headers.retain(|(k, _)| !is_auth_header(k));
+    }
+    if decision.switch_to_get {
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+    }
+}
+
+fn build_http_agent() -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(CONNECT_TIMEOUT_SECS)))
+        .timeout_global(Some(Duration::from_secs(GLOBAL_TIMEOUT_SECS)))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build();
+    ureq::Agent::new_with_config(config)
+}
+
+fn current_unix_timestamp_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn execute_signed_request(
+    initial_method: &'static str,
+    path_without_query: &str,
+    query: Option<&str>,
+    post_body: Option<String>,
+) -> ClientEnvelope {
+    let Some(creds) = resolve_active_credentials() else {
+        return ClientEnvelope::err(
+            0,
+            "unconfigured",
+            None,
+            "DanDanPlay credentials are not configured",
+        );
+    };
+
+    let timestamp = current_unix_timestamp_secs();
+    let signature = compute_signature(&creds.app_id, timestamp, path_without_query, &creds.app_secret);
+
+    let mut current_url = match query {
+        Some(q) if !q.is_empty() => format!("{DANDANPLAY_ORIGIN}{path_without_query}?{q}"),
+        _ => format!("{DANDANPLAY_ORIGIN}{path_without_query}"),
+    };
+    let mut method = initial_method;
+    let mut body = post_body;
+    let mut headers = vec![
+        ("X-AppId".to_owned(), creds.app_id),
+        ("X-Timestamp".to_owned(), timestamp.to_string()),
+        ("X-Signature".to_owned(), signature),
+        ("Accept".to_owned(), "application/json".to_owned()),
+    ];
+    if method == "POST" {
+        headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
+    }
+
+    let agent = build_http_agent();
+
+    for hop in 0..=MAX_REDIRECTS {
+        let result = if method == "POST" {
+            let mut req = agent.post(&current_url);
+            for (k, v) in &headers {
+                req = req.header(k, v);
+            }
+            req.send(body.as_deref().unwrap_or(""))
+        } else {
+            let mut req = agent.get(&current_url);
+            for (k, v) in &headers {
+                req = req.header(k, v);
+            }
+            req.call()
+        };
+
+        let resp = match result {
+            Ok(r) => r,
+            Err(ureq::Error::Timeout(_)) => {
+                return ClientEnvelope::err(0, "timeout", None, "DanDanPlay request timed out");
+            }
+            Err(_) => {
+                return ClientEnvelope::err(0, "network", None, "DanDanPlay network request failed");
+            }
+        };
+
+        let status = resp.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let Some(location) = resp
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+            else {
+                return ClientEnvelope::err(
+                    status,
+                    "network",
+                    None,
+                    "Redirect missing Location header",
+                );
+            };
+            let decision = match evaluate_redirect(&current_url, location, status, method, hop) {
+                Ok(d) => d,
+                Err(reason) => return ClientEnvelope::err(status, "network", None, reason),
+            };
+            apply_redirect_headers(&mut headers, &decision);
+            if decision.switch_to_get {
+                method = "GET";
+                body = None;
+            }
+            current_url = decision.next_url;
+            continue;
+        }
+
+        if status == 401 || status == 403 {
+            return ClientEnvelope::err(
+                status,
+                "auth_failed",
+                Some(status.to_string()),
+                "DanDanPlay authentication failed",
+            );
+        }
+        if status == 429 {
+            return ClientEnvelope::err(
+                status,
+                "rate_limited",
+                Some(status.to_string()),
+                "DanDanPlay rate limit exceeded",
+            );
+        }
+        if !(200..300).contains(&status) {
+            return ClientEnvelope::err(
+                status,
+                "http_error",
+                Some(status.to_string()),
+                format!("DanDanPlay returned HTTP {status}"),
+            );
+        }
+
+        return match resp
+            .into_body()
+            .with_config()
+            .limit(MAX_RESPONSE_BYTES)
+            .read_to_string()
+        {
+            Ok(text) => ClientEnvelope::ok(status, text),
+            Err(_) => ClientEnvelope::err(
+                status,
+                "invalid_response",
+                None,
+                "Failed to read DanDanPlay response body",
+            ),
+        };
+    }
+
+    ClientEnvelope::err(0, "network", None, "Exceeded maximum redirect hops")
+}
+
+/// Restricted native DanDanPlay v2 API client with dual-track credentials and request signing.
+#[module]
+pub struct DanmakuClient;
+
+#[module]
+impl DanmakuClient {
+    /// Returns credential configuration status without exposing the AppSecret.
+    pub fn credential_status() -> String {
+        let resolved = resolve_active_credentials();
+        let response = match resolved {
+            Some(creds) => {
+                let uses_fallback = creds.source == CredentialSource::User
+                    && (SecretStore::uses_fallback(KEY_APP_ID.to_owned())
+                        || SecretStore::uses_fallback(KEY_APP_SECRET.to_owned()));
+                CredentialStatusResponse {
+                    configured: true,
+                    source: creds.source.as_str(),
+                    app_id_preview: Some(format_app_id_preview(&creds.app_id)),
+                    uses_fallback,
+                }
+            }
+            None => CredentialStatusResponse {
+                configured: false,
+                source: CredentialSource::None.as_str(),
+                app_id_preview: None,
+                uses_fallback: false,
+            },
+        };
+        serde_json::to_string(&response).unwrap_or_else(|_| {
+            r#"{"configured":false,"source":"none","appIdPreview":null,"usesFallback":false}"#
+                .to_owned()
+        })
+    }
+
+    /// Saves user-provided DanDanPlay AppId and AppSecret in OS credential storage.
+    pub fn set_credentials(app_id: String, app_secret: String) -> String {
+        let trimmed_id = app_id.trim();
+        let trimmed_secret = app_secret.trim();
+        if trimmed_id.is_empty() || trimmed_secret.is_empty() {
+            return serde_json::to_string(&SetCredentialsResponse {
+                ok: false,
+                uses_fallback: false,
+                error: Some("AppId and AppSecret are required".to_owned()),
+            })
+            .unwrap_or_default();
+        }
+
+        if !SecretStore::set_secret(KEY_APP_ID.to_owned(), trimmed_id.to_owned()) {
+            return serde_json::to_string(&SetCredentialsResponse {
+                ok: false,
+                uses_fallback: false,
+                error: Some("Failed to store credentials in OS keyring".to_owned()),
+            })
+            .unwrap_or_default();
+        }
+
+        if !SecretStore::set_secret(KEY_APP_SECRET.to_owned(), trimmed_secret.to_owned()) {
+            let _ = SecretStore::delete_secret(KEY_APP_ID.to_owned());
+            return serde_json::to_string(&SetCredentialsResponse {
+                ok: false,
+                uses_fallback: false,
+                error: Some("Failed to store credentials in OS keyring".to_owned()),
+            })
+            .unwrap_or_default();
+        }
+
+        let uses_fallback = SecretStore::uses_fallback(KEY_APP_ID.to_owned())
+            || SecretStore::uses_fallback(KEY_APP_SECRET.to_owned());
+        serde_json::to_string(&SetCredentialsResponse {
+            ok: true,
+            uses_fallback,
+            error: None,
+        })
+        .unwrap_or_default()
+    }
+
+    /// Clears user-provided DanDanPlay credentials from OS credential storage.
+    pub fn clear_credentials() -> bool {
+        let ok_id = SecretStore::delete_secret(KEY_APP_ID.to_owned());
+        let ok_secret = SecretStore::delete_secret(KEY_APP_SECRET.to_owned());
+        ok_id && ok_secret
+    }
+
+    /// Sends a signed POST `/api/v2/match` request.
+    pub async fn match_episode(payload_json: String) -> String {
+        run_on_thread(move || {
+            if serde_json::from_str::<serde_json::Value>(&payload_json).is_err() {
+                return ClientEnvelope::err(
+                    0,
+                    "invalid_response",
+                    None,
+                    "Invalid match request payload",
+                )
+                .to_json();
+            }
+            execute_signed_request("POST", "/api/v2/match", None, Some(payload_json)).to_json()
+        })
+        .await
+    }
+
+    /// Sends a signed GET `/api/v2/search/episodes` request.
+    pub async fn search_episodes(anime: String, episode: String) -> String {
+        run_on_thread(move || {
+            let trimmed_anime = anime.trim();
+            if trimmed_anime.is_empty() {
+                return ClientEnvelope::err(
+                    0,
+                    "invalid_response",
+                    None,
+                    "Search query cannot be empty",
+                )
+                .to_json();
+            }
+            let mut query = format!("anime={}", percent_encode_query_component(trimmed_anime));
+            let trimmed_episode = episode.trim();
+            if !trimmed_episode.is_empty() {
+                query.push_str("&episode=");
+                query.push_str(&percent_encode_query_component(trimmed_episode));
+            }
+            execute_signed_request("GET", "/api/v2/search/episodes", Some(&query), None).to_json()
+        })
+        .await
+    }
+
+    /// Sends a signed GET `/api/v2/comment/{episode_id}` request.
+    pub async fn fetch_comments(episode_id: i64, with_related: bool, ch_convert: i32) -> String {
+        run_on_thread(move || {
+            if episode_id <= 0 {
+                return ClientEnvelope::err(
+                    0,
+                    "invalid_response",
+                    None,
+                    "Invalid episodeId",
+                )
+                .to_json();
+            }
+            let path = format!("/api/v2/comment/{episode_id}");
+            let normalized_convert = match ch_convert {
+                1 | 3 => ch_convert,
+                _ => 0,
+            };
+            let query = format!(
+                "withRelated={}&chConvert={normalized_convert}",
+                if with_related { "true" } else { "false" }
+            );
+            execute_signed_request("GET", &path, Some(&query), None).to_json()
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_encode_matches_rfc4648_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn signature_matches_deterministic_dandanplay_vector_and_is_case_sensitive() {
+        // Input: "testapp1700000000/api/v2/search/episodestestsecret"
+        // SHA-256 hex: 21aa575cfc709f4eed16a8ab3e2ced166f0f4ab0cd43715b4f6aaaa31ef5665d
+        // Base64: IapXXPxwn07tFqirPiztFm8PSrDNQ3FbT2qqox71Zl0=
+        let sig = compute_signature(
+            "testapp",
+            1700000000,
+            "/api/v2/search/episodes",
+            "testsecret",
+        );
+        assert_eq!(sig, "IapXXPxwn07tFqirPiztFm8PSrDNQ3FbT2qqox71Zl0=");
+
+        // Path is case-sensitive and must exclude query parameters.
+        let different_case = compute_signature(
+            "testapp",
+            1700000000,
+            "/api/v2/search/Episodes",
+            "testsecret",
+        );
+        assert_ne!(sig, different_case);
+
+        let with_query = compute_signature(
+            "testapp",
+            1700000000,
+            "/api/v2/search/episodes?anime=frieren",
+            "testsecret",
+        );
+        assert_ne!(sig, with_query);
+    }
+
+    #[test]
+    fn dual_track_credential_precedence_prefers_user_then_builtin_then_none() {
+        // User overrides builtin when both are present.
+        let both = resolve_credentials_from(
+            Some(" user_id "),
+            Some(" user_secret "),
+            Some("builtin_id"),
+            Some("builtin_secret"),
+        )
+        .expect("expected user credentials");
+        assert_eq!(both.source, CredentialSource::User);
+        assert_eq!(both.app_id, "user_id");
+        assert_eq!(both.app_secret, "user_secret");
+
+        // Falls back to builtin when user credentials are empty or incomplete.
+        let builtin = resolve_credentials_from(
+            Some("user_only_id"),
+            Some("   "),
+            Some("builtin_id"),
+            Some("builtin_secret"),
+        )
+        .expect("expected builtin credentials");
+        assert_eq!(builtin.source, CredentialSource::Builtin);
+        assert_eq!(builtin.app_id, "builtin_id");
+        assert_eq!(builtin.app_secret, "builtin_secret");
+
+        // Returns None when neither track is complete.
+        assert_eq!(
+            resolve_credentials_from(None, None, Some(""), Some("builtin_secret")),
+            None
+        );
+        assert_eq!(resolve_credentials_from(None, None, None, None), None);
+    }
+
+    #[test]
+    fn redirect_policy_enforces_https_auth_stripping_and_hop_limit() {
+        let base = "https://api.dandanplay.net/api/v2/comment/10001?withRelated=true";
+
+        // Rejects non-HTTPS redirect.
+        assert!(evaluate_redirect(base, "http://cdn.example.com/10001.json", 302, "GET", 0).is_err());
+
+        // Strips auth headers on cross-host HTTPS redirect.
+        let cross = evaluate_redirect(
+            base,
+            "https://cdn.example.net/comments/10001.json",
+            302,
+            "GET",
+            0,
+        )
+        .expect("cross-host https redirect should be allowed");
+        assert!(cross.strip_auth_headers);
+        assert_eq!(cross.next_url, "https://cdn.example.net/comments/10001.json");
+
+        let mut headers = vec![
+            ("X-AppId".to_owned(), "id".to_owned()),
+            ("X-Timestamp".to_owned(), "1700000000".to_owned()),
+            ("X-Signature".to_owned(), "sig".to_owned()),
+            ("Authorization".to_owned(), "Bearer tok".to_owned()),
+            ("Accept".to_owned(), "application/json".to_owned()),
+        ];
+        apply_redirect_headers(&mut headers, &cross);
+        assert_eq!(headers, vec![("Accept".to_owned(), "application/json".to_owned())]);
+
+        // Keeps auth headers on same-host HTTPS redirect.
+        let same = evaluate_redirect(base, "/api/v2/comment/10001?withRelated=true&v=2", 302, "GET", 0)
+            .expect("same-host https redirect should be allowed");
+        assert!(!same.strip_auth_headers);
+        assert_eq!(
+            same.next_url,
+            "https://api.dandanplay.net/api/v2/comment/10001?withRelated=true&v=2"
+        );
+        let mut same_headers = vec![
+            ("X-AppId".to_owned(), "id".to_owned()),
+            ("X-Timestamp".to_owned(), "1700000000".to_owned()),
+            ("X-Signature".to_owned(), "sig".to_owned()),
+            ("Accept".to_owned(), "application/json".to_owned()),
+        ];
+        apply_redirect_headers(&mut same_headers, &same);
+        assert_eq!(same_headers.len(), 4);
+
+        // Enforces max hops (5 redirects allowed: hops 0..4; hop 5 fails).
+        assert!(evaluate_redirect(base, "https://cdn.example.net/c", 302, "GET", 4).is_ok());
+        assert!(evaluate_redirect(base, "https://cdn.example.net/c", 302, "GET", 5).is_err());
+    }
+
+    #[test]
+    fn percent_encode_handles_unicode_and_reserved_chars() {
+        assert_eq!(
+            percent_encode_query_component("葬送的芙莉莲 S1&E01"),
+            "%E8%91%AC%E9%80%81%E7%9A%84%E8%8A%99%E8%8E%89%E8%8E%B2%20S1%26E01"
+        );
+    }
+}

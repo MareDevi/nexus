@@ -1,7 +1,33 @@
 import { expect, test } from "nsh/test";
 import { parseAssDanmaku, parseBilibiliXmlDanmaku } from "./parser";
-import { fetchDanDanPlayComments, matchDanDanPlayEpisode } from "./dandanplay";
-import type { FetchLike } from "../../../lib/http";
+import {
+  fetchDanDanPlayCommentsDetailed,
+  matchDanDanPlayEpisodeDetailed,
+  searchDanDanPlayEpisodesDetailed,
+  type DanmakuTransport,
+  type NativeDanmakuEnvelope,
+} from "./dandanplay";
+
+function envelope(partial: Partial<NativeDanmakuEnvelope>): string {
+  return JSON.stringify({
+    ok: true,
+    status: 200,
+    kind: "ok",
+    body: "{}",
+    errorCode: null,
+    message: null,
+    ...partial,
+  });
+}
+
+function makeTransport(overrides: Partial<DanmakuTransport> = {}): DanmakuTransport {
+  return {
+    matchEpisode: async () => envelope({ body: JSON.stringify({ isMatched: false, matches: [] }) }),
+    searchEpisodes: async () => envelope({ body: JSON.stringify({ animes: [] }) }),
+    fetchComments: async () => envelope({ body: JSON.stringify({ count: 0, comments: [] }) }),
+    ...overrides,
+  };
+}
 
 test("parseBilibiliXmlDanmaku parses modes, colors, entities, and sorts by timestamp", () => {
   const xml = `
@@ -42,44 +68,168 @@ Dialogue: 0,0:00:10.00,0:00:15.00,Default,,0,0,0,,Normal scroll
   expect(parsed[1]?.text).toBe("Red Top Line");
 });
 
-test("DanDanPlay match and comment fetch normalize responses", async () => {
-  const mockFetch: FetchLike = async (input) => {
-    const url = String(input);
-    if (url.endsWith("/match")) {
-      return new Response(
-        JSON.stringify({
-          isMatched: true,
+test("match preserves isMatched=false alongside multiple candidates", async () => {
+  const transport = makeTransport({
+    matchEpisode: async () =>
+      envelope({
+        body: JSON.stringify({
+          errorCode: 0,
+          success: true,
+          isMatched: false,
           matches: [
-            { episodeId: 10001, animeId: 500, animeTitle: "Frieren", episodeTitle: "Ep 1" },
+            { episodeId: 123, animeId: 10, animeTitle: "Frieren", episodeTitle: "Ep 1" },
+            { episodeId: 456, animeId: 11, animeTitle: "Frieren OVA", episodeTitle: "Special" },
           ],
         }),
-        { status: 200 },
-      );
-    }
-    if (url.includes("/comment/10001")) {
-      return new Response(
-        JSON.stringify({
-          comments: [
-            { p: "15.2,1,16777215,u1", m: "Nice scene" },
-            { p: "4.0,5,16711680,u2", m: "OP!" },
-          ],
-        }),
-        { status: 200 },
-      );
-    }
-    return new Response("{}", { status: 404 });
-  };
+      }),
+  });
 
-  const matched = await matchDanDanPlayEpisode(
+  const result = await matchDanDanPlayEpisodeDetailed(
     { Id: "ep-1", Name: "The Journey's End", Type: "Episode", SeriesName: "Frieren", IndexNumber: 1 },
     1440,
-    mockFetch,
+    transport,
   );
-  expect(matched?.episodeId).toBe(10001);
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  expect(result.data.isMatched).toBe(false);
+  expect(result.data.candidates.map((c) => c.episodeId)).toEqual([123, 456]);
+});
 
-  const comments = await fetchDanDanPlayComments(10001, 0, mockFetch);
-  expect(comments.length).toBe(2);
-  expect(comments[0]?.text).toBe("OP!");
-  expect(comments[0]?.mode).toBe("top");
-  expect(comments[1]?.text).toBe("Nice scene");
+test("classifies unconfigured, auth_failed, service_error, network_error, invalid_response, and genuine empty list", async () => {
+  const work = { Id: "ep-1", Name: "Ep 1", Type: "Episode" as const, SeriesName: "Frieren", IndexNumber: 1 };
+
+  const unconfigured = await matchDanDanPlayEpisodeDetailed(
+    work,
+    1440,
+    makeTransport({
+      matchEpisode: async () =>
+        envelope({ ok: false, status: 0, kind: "unconfigured", body: null, message: "Not configured" }),
+    }),
+  );
+  expect(unconfigured.ok).toBe(false);
+  if (!unconfigured.ok) expect(unconfigured.kind).toBe("unconfigured");
+
+  const auth401 = await fetchDanDanPlayCommentsDetailed(
+    10001,
+    {},
+    makeTransport({
+      fetchComments: async () =>
+        envelope({ ok: false, status: 401, kind: "auth_failed", body: null, errorCode: "401" }),
+    }),
+  );
+  expect(auth401.ok).toBe(false);
+  if (!auth401.ok) expect(auth401.kind).toBe("auth_failed");
+
+  const auth403 = await fetchDanDanPlayCommentsDetailed(
+    10001,
+    {},
+    makeTransport({
+      fetchComments: async () =>
+        envelope({ ok: false, status: 403, kind: "auth_failed", body: null, errorCode: "403" }),
+    }),
+  );
+  expect(auth403.ok).toBe(false);
+  if (!auth403.ok) expect(auth403.kind).toBe("auth_failed");
+
+  const serviceError = await searchDanDanPlayEpisodesDetailed(
+    "Frieren",
+    1,
+    makeTransport({
+      searchEpisodes: async () =>
+        envelope({
+          body: JSON.stringify({
+            errorCode: 1002,
+            success: false,
+            errorMessage: "Quota exceeded",
+          }),
+        }),
+    }),
+  );
+  expect(serviceError.ok).toBe(false);
+  if (!serviceError.ok) {
+    expect(serviceError.kind).toBe("service_error");
+    expect(serviceError.errorCode).toBe(1002);
+  }
+
+  const networkTimeout = await fetchDanDanPlayCommentsDetailed(
+    10001,
+    {},
+    makeTransport({
+      fetchComments: async () =>
+        envelope({ ok: false, status: 0, kind: "timeout", body: null, message: "Timed out" }),
+    }),
+  );
+  expect(networkTimeout.ok).toBe(false);
+  if (!networkTimeout.ok) expect(networkTimeout.kind).toBe("network_error");
+
+  const invalidJson = await fetchDanDanPlayCommentsDetailed(
+    10001,
+    {},
+    makeTransport({
+      fetchComments: async () => envelope({ body: "not-valid-json{" }),
+    }),
+  );
+  expect(invalidJson.ok).toBe(false);
+  if (!invalidJson.ok) expect(invalidJson.kind).toBe("invalid_response");
+
+  const genuineEmpty = await fetchDanDanPlayCommentsDetailed(
+    10001,
+    {},
+    makeTransport({
+      fetchComments: async () => envelope({ body: JSON.stringify({ count: 0, comments: [] }) }),
+    }),
+  );
+  expect(genuineEmpty).toEqual({ ok: true, data: [] });
+});
+
+test("comments preserve cid and deduplicate by cid while sorting by timestamp", async () => {
+  const transport = makeTransport({
+    fetchComments: async () =>
+      envelope({
+        body: JSON.stringify({
+          count: 4,
+          comments: [
+            { cid: 2002, p: "15.2,1,16777215,u1", m: "Nice scene" },
+            { cid: 2001, p: "4.0,5,16711680,u2", m: "OP!" },
+            { cid: 2002, p: "15.2,1,16777215,u1", m: "Duplicate of 2002" },
+            { p: "10.0,4,65280,u3", m: "No cid comment" },
+          ],
+        }),
+      }),
+  });
+
+  const result = await fetchDanDanPlayCommentsDetailed(10001, {}, transport);
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  expect(result.data.length).toBe(3);
+  expect(result.data[0]?.cid).toBe(2001);
+  expect(result.data[0]?.mode).toBe("top");
+  expect(result.data[0]?.text).toBe("OP!");
+  expect(result.data[1]?.cid).toBeUndefined();
+  expect(result.data[1]?.mode).toBe("bottom");
+  expect(result.data[2]?.cid).toBe(2002);
+  expect(result.data[2]?.text).toBe("Nice scene");
+});
+
+test("search does not truncate results at 20 items", async () => {
+  const episodes = Array.from({ length: 25 }, (_, i) => ({
+    episodeId: 50000 + i + 1,
+    episodeTitle: `Episode ${i + 1}`,
+  }));
+  const transport = makeTransport({
+    searchEpisodes: async () =>
+      envelope({
+        body: JSON.stringify({
+          errorCode: 0,
+          success: true,
+          animes: [{ animeId: 99, animeTitle: "Long Anime", episodes }],
+        }),
+      }),
+  });
+
+  const result = await searchDanDanPlayEpisodesDetailed("Long Anime", undefined, transport);
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  expect(result.data.length).toBe(25);
+  expect(result.data[24]?.episodeId).toBe(50025);
 });

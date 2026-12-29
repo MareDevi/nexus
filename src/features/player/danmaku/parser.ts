@@ -1,6 +1,7 @@
 export type DanmakuMode = "scroll" | "top" | "bottom";
 
 export interface DanmakuComment {
+  cid?: number;
   time: number;
   mode: DanmakuMode;
   color: number;

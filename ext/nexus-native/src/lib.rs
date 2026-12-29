@@ -4,6 +4,7 @@ mod ai_packs;
 mod blocking;
 mod cache;
 mod config;
+mod danmaku_client;
 mod db;
 mod device;
 mod diagnostics;
@@ -20,6 +21,7 @@ use nsh_core::prelude::*;
 pub use ai_packs::AiPackManager;
 pub use cache::CacheStore;
 pub use config::ConfigStore;
+pub use danmaku_client::DanmakuClient;
 pub use db::StateStore;
 pub use device::DeviceInfo;
 pub use diagnostics::Diagnostics;
@@ -44,5 +46,6 @@ fn native(registry: &mut Registry) {
         .module::<OAuthCallback>()
         .module::<SystemMedia>()
         .module::<PowerInhibit>()
-        .module::<StreamTransport>();
+        .module::<StreamTransport>()
+        .module::<DanmakuClient>();
 }
