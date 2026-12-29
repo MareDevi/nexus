@@ -321,7 +321,7 @@ jobs:
     steps:
       - name: Install Arch packaging tools
         run: |
-          pacman -Syu --noconfirm --needed base-devel pacman-contrib tar zstd
+          pacman -Syu --noconfirm --needed base-devel pacman-contrib tar zstd git
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -336,102 +336,19 @@ jobs:
         run: |
           TARBALL_NAME="Nexus-${APP_VERSION}-linux-x86_64.tar.gz"
           test -f "dist/in/${TARBALL_NAME}" || { echo "Missing ${TARBALL_NAME}"; exit 1; }
-          TARBALL_SHA256="$(sha256sum "dist/in/${TARBALL_NAME}" | awk '{print $1}')"
-
-          # Arch pkgver cannot contain hyphens; normalize e.g. 1.0.0-rc.1 -> 1.0.0_rc.1
-          PKGVER="${APP_VERSION//-/_}"
-
-          mkdir -p dist/arch-build dist/arch-release
-          cp "dist/in/${TARBALL_NAME}" dist/arch-build/
-          cp LICENSE dist/arch-build/
-          cp assets/shaders/THIRD_PARTY_LICENSES.md dist/arch-build/
-
-          sed 's/^          //' > dist/arch-build/PKGBUILD <<EOF
-          pkgname=nexus-bin
-          pkgver=${PKGVER}
-          pkgrel=1
-          pkgdesc="A native Linux media client for Emby and Jellyfin, built with NSH, GTK 4, Rust, and libmpv"
-          arch=('x86_64')
-          url="https://github.com/MareDevi/nexus"
-          license=('MIT')
-          depends=('gtk4' 'mpv')
-          provides=('nexus')
-          conflicts=('nexus')
-          options=('!strip')
-          source=("${TARBALL_NAME}" "LICENSE" "THIRD_PARTY_LICENSES.md")
-          sha256sums=('${TARBALL_SHA256}' 'SKIP' 'SKIP')
-
-          package() {
-            install -dm755 "\${pkgdir}/opt/nexus"
-            cp -a "\${srcdir}/Nexus/Nexus" "\${srcdir}/Nexus/nsh" "\${pkgdir}/opt/nexus/"
-            chmod 755 "\${pkgdir}/opt/nexus/Nexus"
-
-            install -dm755 "\${pkgdir}/usr/bin"
-            ln -s /opt/nexus/Nexus "\${pkgdir}/usr/bin/nexus"
-            ln -s /opt/nexus/Nexus "\${pkgdir}/usr/bin/Nexus"
-
-            install -Dm644 "\${srcdir}/Nexus/moe.maredevi.nexus.desktop" \
-              "\${pkgdir}/usr/share/applications/moe.maredevi.nexus.desktop"
-            install -Dm644 "\${srcdir}/Nexus/moe.maredevi.nexus.metainfo.xml" \
-              "\${pkgdir}/usr/share/metainfo/moe.maredevi.nexus.metainfo.xml"
-            install -Dm644 "\${srcdir}/Nexus/moe.maredevi.nexus.png" \
-              "\${pkgdir}/usr/share/icons/hicolor/512x512/apps/moe.maredevi.nexus.png"
-            install -Dm644 "\${srcdir}/Nexus/moe.maredevi.nexus.png" \
-              "\${pkgdir}/usr/share/pixmaps/moe.maredevi.nexus.png"
-
-            install -Dm644 "\${srcdir}/LICENSE" \
-              "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE"
-            install -Dm644 "\${srcdir}/THIRD_PARTY_LICENSES.md" \
-              "\${pkgdir}/usr/share/licenses/\${pkgname}/THIRD_PARTY_LICENSES.md"
-          }
-          EOF
-
+          bash scripts/arch-release.sh "$APP_VERSION" "dist/in/$TARBALL_NAME" dist/aur
+          mkdir -p dist/arch-release
+          cp "dist/in/$TARBALL_NAME" dist/aur/nexus-player-bin/
+          cp dist/aur/nexus-player-bin/PKGBUILD dist/arch-release/PKGBUILD
+          cp dist/aur/nexus-player-git/PKGBUILD dist/arch-release/PKGBUILD.git
           useradd -m builder
-          chown -R builder:builder dist/arch-build
-          su - builder -c "cd '$PWD/dist/arch-build' && makepkg -f --noconfirm --nodeps"
-
-          PKG_FILE="$(find dist/arch-build -maxdepth 1 -type f -name '*.pkg.tar.zst' | head -n 1)"
-          test -n "$PKG_FILE" || { echo "Missing .pkg.tar.zst output"; exit 1; }
-          cp "$PKG_FILE" "dist/arch-release/Nexus-${APP_VERSION}-linux-x86_64.pkg.tar.zst"
-
-          # Generate standalone release/AUR-ready PKGBUILD pointing to the GitHub Release URL
-          sed 's/^          //' > dist/arch-release/PKGBUILD <<EOF
-          pkgname=nexus-bin
-          pkgver=${PKGVER}
-          _appver=${APP_VERSION}
-          pkgrel=1
-          pkgdesc="A native Linux media client for Emby and Jellyfin, built with NSH, GTK 4, Rust, and libmpv"
-          arch=('x86_64')
-          url="https://github.com/MareDevi/nexus"
-          license=('MIT')
-          depends=('gtk4' 'mpv')
-          provides=('nexus')
-          conflicts=('nexus')
-          options=('!strip')
-          source=("https://github.com/MareDevi/nexus/releases/download/v\${_appver}/Nexus-\${_appver}-linux-x86_64.tar.gz")
-          sha256sums=('${TARBALL_SHA256}')
-
-          package() {
-            install -dm755 "\${pkgdir}/opt/nexus"
-            cp -a "\${srcdir}/Nexus/Nexus" "\${srcdir}/Nexus/nsh" "\${pkgdir}/opt/nexus/"
-            chmod 755 "\${pkgdir}/opt/nexus/Nexus"
-
-            install -dm755 "\${pkgdir}/usr/bin"
-            ln -s /opt/nexus/Nexus "\${pkgdir}/usr/bin/nexus"
-            ln -s /opt/nexus/Nexus "\${pkgdir}/usr/bin/Nexus"
-
-            install -Dm644 "\${srcdir}/Nexus/moe.maredevi.nexus.desktop" \
-              "\${pkgdir}/usr/share/applications/moe.maredevi.nexus.desktop"
-            install -Dm644 "\${srcdir}/Nexus/moe.maredevi.nexus.metainfo.xml" \
-              "\${pkgdir}/usr/share/metainfo/moe.maredevi.nexus.metainfo.xml"
-            install -Dm644 "\${srcdir}/Nexus/moe.maredevi.nexus.png" \
-              "\${pkgdir}/usr/share/icons/hicolor/512x512/apps/moe.maredevi.nexus.png"
-            install -Dm644 "\${srcdir}/Nexus/moe.maredevi.nexus.png" \
-              "\${pkgdir}/usr/share/pixmaps/moe.maredevi.nexus.png"
-          }
-          EOF
-
-          ls -lh dist/arch-release
+          chown -R builder:builder dist/aur
+          for pkg in nexus-player-bin nexus-player-git; do
+            su - builder -c "cd '$PWD/dist/aur/$pkg' && makepkg --printsrcinfo" > "dist/aur/$pkg/.SRCINFO"
+            grep -Fx "pkgbase = $pkg" "dist/aur/$pkg/.SRCINFO"
+          done
+          su - builder -c "cd '$PWD/dist/aur/nexus-player-bin' && makepkg -f --noconfirm --nodeps"
+          cp dist/aur/nexus-player-bin/*.pkg.tar.zst "dist/arch-release/Nexus-${APP_VERSION}-linux-x86_64.pkg.tar.zst"
 
       - name: Upload Arch Linux artifacts
         uses: actions/upload-artifact@v4
