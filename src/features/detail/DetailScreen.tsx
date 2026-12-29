@@ -660,12 +660,13 @@ export function DetailScreen(props: DetailScreenProps) {
                           </View>
                         </View>
 
-                        <View style={{ flexDirection: "row", gap: 16 }}>
-                          <View style={{ flex: 1, gap: 5 }}>
-                            <Text class="text-foreground/65" style={{ fontSize: 11 }}>
+                        <View class="w-full min-w-0" style={{ flexDirection: "row", gap: 16 }}>
+                          <View class="min-w-0 overflow-hidden" style={{ flex: 1.4, minWidth: 0, gap: 5 }}>
+                            <Text class="text-foreground/65 line-clamp-1" style={{ fontSize: 11 }}>
                               {t("detail.versionVideoTrack")}
                             </Text>
                             <Select
+                              class="w-full min-w-0"
                               items={sourceOptions}
                               value={activeSource?.Id ?? null}
                               size="sm"
@@ -677,11 +678,12 @@ export function DetailScreen(props: DetailScreenProps) {
                               }}
                             />
                           </View>
-                          <View style={{ flex: 1, gap: 5 }}>
-                            <Text class="text-foreground/65" style={{ fontSize: 11 }}>
+                          <View class="min-w-0 overflow-hidden" style={{ flex: 1, minWidth: 0, gap: 5 }}>
+                            <Text class="text-foreground/65 line-clamp-1" style={{ fontSize: 11 }}>
                               {t("detail.audioTrack")}
                             </Text>
                             <Select
+                              class="w-full min-w-0"
                               items={audioOptions}
                               value={selectedAudioIdx() ?? defaultAudioVal}
                               size="sm"
@@ -689,11 +691,12 @@ export function DetailScreen(props: DetailScreenProps) {
                               onValueChange={(e) => selectedAudioIdx.set(e.value)}
                             />
                           </View>
-                          <View style={{ flex: 1, gap: 5 }}>
-                            <Text class="text-foreground/65" style={{ fontSize: 11 }}>
+                          <View class="min-w-0 overflow-hidden" style={{ flex: 1, minWidth: 0, gap: 5 }}>
+                            <Text class="text-foreground/65 line-clamp-1" style={{ fontSize: 11 }}>
                               {t("detail.subtitleTrack")}
                             </Text>
                             <Select
+                              class="w-full min-w-0"
                               items={subOptions}
                               value={selectedSubIdx() ?? defaultSubVal}
                               size="sm"
