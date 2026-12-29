@@ -74,8 +74,10 @@ jobs:
           uv python install 3.12
           py="$(uv python find --managed-python 3.12)"
           cp -a "$(dirname "$py")/../." stage/runtime/
+          rm -f stage/runtime/lib/python*/EXTERNALLY-MANAGED
           uv pip install --python stage/runtime/bin/python3 --only-binary :all: vapoursynth==75
           stage/runtime/bin/python3 -I -c 'import vapoursynth as vs; print(vs.core)'
+          test -f stage/runtime/lib/python3.12/site-packages/vapoursynth/libvsscript.so
           curl -fSL "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/master/scripts/vsmlrt.py" \
             -o stage/runtime/vsmlrt.py
           tar -czf dist/ai-packs/linux-x86_64/vs-runtime-linux-x86_64.tar.gz -C stage/runtime .
