@@ -2,8 +2,12 @@ import { MpvInfo } from "nexus-mpv";
 import { nativeComponent } from "nsh";
 import type { DanmakuPreferences } from "./danmaku/store";
 
+export interface DanmakuOverlayConfig extends DanmakuPreferences {
+  offsetSec?: number;
+}
+
 export interface DanmakuOverlayProps {
-  config?: DanmakuPreferences;
+  config?: DanmakuOverlayConfig;
 }
 
 export function isDanmakuSupported(): boolean {

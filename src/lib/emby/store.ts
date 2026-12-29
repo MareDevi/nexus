@@ -56,6 +56,7 @@ import {
 } from "../mediabrowser/routes";
 import { shouldReauthenticateOnEdit } from "../../features/servers/serverEdit";
 import { purgeVersionSelectionsForAccount } from "../../features/detail/versionPreferences";
+import { clearDanmakuSourceData } from "../../features/player/danmaku/store";
 
 export const activeLibraryViews = signal<EmbyLibraryView[]>([]);
 export const discoveredServers = signal<DiscoveredEmbyServer[]>([]);
@@ -377,6 +378,7 @@ export function removeSavedServer(serverId: string, kind?: MediaServerKind): voi
   }
   invalidateAccountGeneration(removed.id, removed.userId);
   purgeVersionSelectionsForAccount(removed.id, removed.userId);
+  clearDanmakuSourceData(removed.id);
   if (wasActive) {
     endSourceSession?.();
     changeTrackerSource(null);

@@ -26,6 +26,7 @@ import {
 import { MpvSurface, type MpvOutputEvent } from "./MpvSurface";
 import { isActiveRecoveryPhase } from "./recovery";
 import { DanmakuOverlay, isDanmakuSupported } from "./DanmakuOverlay";
+import { DanmakuPopover } from "./DanmakuPopover";
 import { DanmakuPlaybackSync } from "./danmaku/playbackSync";
 import {
   applyTaskRifeDowngrade,
@@ -44,10 +45,9 @@ import {
   clearDanmakuSession,
   danmakuComments,
   danmakuLoading,
-  danmakuMatchedTitle,
+  danmakuOffsetSec,
   danmakuPrefs,
   loadDanmakuForWork,
-  updateDanmakuPrefs,
 } from "./danmaku/store";
 import {
   isExternalMpvConfigActive,
@@ -348,9 +348,17 @@ export function PlayerScreen(props: PlayerScreenProps) {
     });
   });
 
+  const danmakuOverlayConfig = computed(() => ({
+    ...danmakuPrefs(),
+    offsetSec: danmakuOffsetSec(),
+  }));
+
   effect(() => {
     if (!danmakuSupported) return;
-    danmakuRef?.command("setConfig", danmakuPrefs() as unknown as Record<string, unknown>);
+    danmakuRef?.command(
+      "setConfig",
+      danmakuOverlayConfig() as unknown as Record<string, unknown>,
+    );
   });
 
   const dropWatchdog = new FrameDropWatchdog();
@@ -874,7 +882,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
             danmakuRef = node;
             danmakuSync.attach(node);
           }}
-          config={danmakuPrefs()}
+          config={danmakuOverlayConfig()}
           style={{
             position: "absolute",
             top: 0,
@@ -1424,44 +1432,11 @@ export function PlayerScreen(props: PlayerScreenProps) {
                     />
                   }
                 >
-                  <PopoverContent class="w-64 p-3 gap-2.5">
-                    <View class="flex-row items-center justify-between">
-                      <Text class="text-xs font-medium text-foreground">{t("danmaku.label")}</Text>
-                      <Button
-                        label={danmakuPrefs().enabled ? t("danmaku.enabled") : t("danmaku.disabled")}
-                        size="xs"
-                        variant={danmakuPrefs().enabled ? "default" : "outline"}
-                        onPress={() => updateDanmakuPrefs({ enabled: !danmakuPrefs().enabled })}
-                      />
-                    </View>
-                    <Text class="text-xs text-muted-foreground truncate">
-                      {danmakuLoading()
-                        ? t("danmaku.loading")
-                        : danmakuMatchedTitle()
-                          ? t("danmaku.matched", {
-                              title: danmakuMatchedTitle() ?? "",
-                              count: danmakuComments().length,
-                            })
-                          : t("danmaku.unmatched")}
-                    </Text>
-                    <View class="gap-1">
-                      <Text class="text-xs text-muted-foreground">{t("danmaku.area")}</Text>
-                      <View class="flex-row items-center gap-1.5">
-                        {([
-                          [0.25, t("danmaku.areaQuarter")],
-                          [0.5, t("danmaku.areaHalf")],
-                          [1.0, t("danmaku.areaFull")],
-                        ] as const).map(([ratio, label]) => (
-                          <Button
-                            label={label}
-                            size="xs"
-                            variant={Math.abs(danmakuPrefs().areaRatio - ratio) < 0.05 ? "secondary" : "outline"}
-                            onPress={() => updateDanmakuPrefs({ areaRatio: ratio })}
-                          />
-                        ))}
-                      </View>
-                    </View>
-                  </PopoverContent>
+                  <DanmakuPopover
+                    item={playerCurrentItem()}
+                    sourceId={playerActiveSource()?.sourceId ?? null}
+                    durationSeconds={playerDuration()}
+                  />
                 </MotionPopover>
               ) : null}
               {availableRoutes().length > 1 ? (

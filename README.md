@@ -166,6 +166,7 @@ Thanks to the following projects and tools referenced during the design and deve
 - **[NSH](https://nsh.dev)** & **[nsh-shadcn](https://github.com/caoxing9/nsh-shadcn)** — Native desktop TSX runtime and UI component library
 - **[mpv](https://mpv.io)** (`libmpv`), **[GTK 4](https://www.gtk.org)** / **[gtk4-rs](https://gtk-rs.org)**, and **[wl-proxy](https://crates.io/crates/wl-proxy)** — Video playback and native Linux Wayland/GTK rendering
 - **[Emby](https://emby.media)** & **[Jellyfin](https://jellyfin.org)** — Media server platforms
+- **[DanDanPlay Open Danmaku Network](https://www.dandanplay.com)** (`www.dandanplay.com`) — Danmaku episode matching and comment data provider
 - **[mise](https://mise.jdx.dev)** — Reproducible toolchain and task management
 
 ## License

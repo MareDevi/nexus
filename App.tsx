@@ -27,6 +27,7 @@ import {
   selectedSmartCategory,
 } from "./src/features/media/store";
 import { PlayerScreen } from "./src/features/player/PlayerScreen";
+import { hydrateDanmakuPreferences } from "./src/features/player/danmaku/store";
 import { shaderShortcutRecording } from "./src/features/player/preferences";
 import { startPlaybackSession, stopPlaybackSession } from "./src/features/player/store";
 import { AddServerDialog } from "./src/features/servers/AddServerDialog";
@@ -45,6 +46,7 @@ Application.on("quit", async () => {
   await Diagnostics.query('{"quit":true}').catch(() => undefined);
 });
 bootstrapAppState();
+hydrateDanmakuPreferences();
 if (activeServer()) void loadHomeFeed();
 
 type AppScreen = "connect" | "shell" | "search" | "detail" | "player" | "settings";

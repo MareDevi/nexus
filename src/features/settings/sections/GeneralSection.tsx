@@ -66,6 +66,17 @@ export function GeneralSection() {
           </View>
         </View>
       </View>
+
+      <View class="border-t border-border/70 pt-5 gap-3">
+        <Text class="text-foreground font-semibold text-sm">{t("settings.aboutTitle")}</Text>
+        <View class="gap-1.5">
+          <View class="flex-row items-center justify-between gap-3 py-1 flex-wrap">
+            <Text class="text-foreground text-xs font-medium">{t("danmaku.attributionService")}</Text>
+            <Badge label="www.dandanplay.com" variant="secondary" />
+          </View>
+          <Text class="text-muted-foreground text-xs">{t("danmaku.attributionAbout")}</Text>
+        </View>
+      </View>
     </View>
   );
 }

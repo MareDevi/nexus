@@ -1,8 +1,15 @@
 import { signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Button, Input, Slider, Switch, toast } from "nsh-shadcn";
+import { Badge, Button, Input, Slider, Switch, toast } from "nsh-shadcn";
 import { ConfigStore } from "nexus-native";
 import { persistAppConfig } from "../../../lib/config";
+import {
+  clearDanmakuCredentials,
+  getDanmakuCredentialStatus,
+  setDanmakuCredentials,
+  type DanmakuCredentialStatus,
+} from "../../player/danmaku/dandanplay";
+import { clearDanmakuContentCache } from "../../player/danmaku/store";
 import {
   HWDEC_OPTIONS,
   playbackAutoPlayNext,
@@ -34,6 +41,46 @@ const VERSION_MODE_OPTIONS: ReadonlyArray<{
 
 export function PlaybackSection() {
   const pickingDir = signal<"mpv" | "fonts" | null>(null);
+  const danmakuCredStatus = signal<DanmakuCredentialStatus>(getDanmakuCredentialStatus());
+  const danmakuAppIdDraft = signal<string>("");
+  const danmakuAppSecretDraft = signal<string>("");
+  const danmakuCredError = signal<string | null>(null);
+
+  function handleSaveDanmakuCredentials() {
+    const appId = danmakuAppIdDraft().trim();
+    const appSecret = danmakuAppSecretDraft().trim();
+    if (!appId || !appSecret) return;
+    const res = setDanmakuCredentials(appId, appSecret);
+    if (res.ok) {
+      danmakuAppIdDraft.set("");
+      danmakuAppSecretDraft.set("");
+      danmakuCredError.set(null);
+      danmakuCredStatus.set(getDanmakuCredentialStatus());
+      clearDanmakuContentCache();
+      toast(
+        res.usesFallback
+          ? t("danmaku.credSavedFallbackToast")
+          : t("danmaku.credSavedToast"),
+      );
+    } else {
+      const msg = res.error || t("danmaku.credSaveFailed");
+      danmakuCredError.set(msg);
+      toast(msg);
+    }
+  }
+
+  function handleClearDanmakuCredentials() {
+    if (clearDanmakuCredentials()) {
+      danmakuCredError.set(null);
+      danmakuCredStatus.set(getDanmakuCredentialStatus());
+      clearDanmakuContentCache();
+      toast(t("danmaku.credClearedToast"));
+    } else {
+      const msg = t("danmaku.credClearFailed");
+      danmakuCredError.set(msg);
+      toast(msg);
+    }
+  }
 
   function handleHwdec(mode: HwdecMode) {
     playbackHwdec.set(mode);
@@ -295,6 +342,80 @@ export function PlaybackSection() {
             )}
           </View>
         </View>
+      </View>
+
+      <View class="border-t border-border/70 pt-5 gap-3">
+        <View class="gap-1">
+          <View class="flex-row items-center gap-2 flex-wrap">
+            <Text class="text-foreground font-semibold text-sm">
+              {t("danmaku.settingsTitle")}
+            </Text>
+            {(() => {
+              const status = danmakuCredStatus();
+              const label =
+                status.source === "builtin"
+                  ? t("danmaku.credStatusBuiltin")
+                  : status.source === "user"
+                    ? t("danmaku.credStatusUser", { preview: status.appIdPreview ?? "" })
+                    : t("danmaku.credStatusNone");
+              const variant =
+                status.source === "user"
+                  ? "default"
+                  : status.source === "builtin"
+                    ? "secondary"
+                    : "outline";
+              return <Badge label={label} variant={variant} />;
+            })()}
+          </View>
+          <Text class="text-muted-foreground text-xs">{t("danmaku.settingsHint")}</Text>
+          {danmakuCredStatus().usesFallback ? (
+            <Text class="text-destructive text-xs">{t("danmaku.credFallbackWarning")}</Text>
+          ) : null}
+        </View>
+
+        <View class="flex-row gap-2.5 flex-wrap">
+          <View class="flex-1 min-w-0 gap-1">
+            <Text class="text-muted-foreground text-xs">{t("danmaku.appIdLabel")}</Text>
+            <Input
+              value={danmakuAppIdDraft()}
+              placeholder={t("danmaku.appIdPlaceholder")}
+              onChange={(e) => danmakuAppIdDraft.set(e.value)}
+            />
+          </View>
+          <View class="flex-1 min-w-0 gap-1">
+            <Text class="text-muted-foreground text-xs">{t("danmaku.appSecretLabel")}</Text>
+            <Input
+              value={danmakuAppSecretDraft()}
+              type="password"
+              placeholder={t("danmaku.appSecretPlaceholder")}
+              onChange={(e) => danmakuAppSecretDraft.set(e.value)}
+            />
+          </View>
+        </View>
+
+        {danmakuCredError() ? (
+          <Text class="text-destructive text-xs">{danmakuCredError()}</Text>
+        ) : null}
+
+        <View class="flex-row items-center gap-2 flex-wrap">
+          <Button
+            label={t("danmaku.saveCredentials")}
+            size="sm"
+            variant="outline"
+            disabled={!danmakuAppIdDraft().trim() || !danmakuAppSecretDraft().trim()}
+            onPress={handleSaveDanmakuCredentials}
+          />
+          {danmakuCredStatus().source === "user" ? (
+            <Button
+              label={t("danmaku.clearCredentials")}
+              size="sm"
+              variant="ghost"
+              onPress={handleClearDanmakuCredentials}
+            />
+          ) : null}
+        </View>
+
+        <Text class="text-muted-foreground text-xs">{t("danmaku.attributionLine")}</Text>
       </View>
     </View>
   );

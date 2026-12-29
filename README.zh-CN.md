@@ -166,6 +166,7 @@ mise run dev
 - **[NSH](https://nsh.dev)** 与 **[nsh-shadcn](https://github.com/caoxing9/nsh-shadcn)** — 原生桌面 TSX 运行时与 UI 组件库
 - **[mpv](https://mpv.io)**（`libmpv`）、**[GTK 4](https://www.gtk.org)** / **[gtk4-rs](https://gtk-rs.org)** 与 **[wl-proxy](https://crates.io/crates/wl-proxy)** — 视频播放与 Linux Wayland / GTK 原生渲染
 - **[Emby](https://emby.media)** 与 **[Jellyfin](https://jellyfin.org)** — 媒体服务器平台
+- **[弹弹play开放弹幕网络](https://www.dandanplay.com)**（`www.dandanplay.com`）— 弹幕剧集匹配与弹幕数据服务提供方
 - **[mise](https://mise.jdx.dev)** — 可复现的工具链与任务管理
 
 ## 开源协议
