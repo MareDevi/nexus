@@ -474,38 +474,3 @@ export async function fetchDanDanPlayCommentsDetailed(
   if (!env.ok) return env;
   return parseCommentsResponse(env.data, offsetSeconds);
 }
-
-/** Thin compatibility wrapper for store.ts until Phase 3 migrates callers. */
-export async function matchDanDanPlayEpisode(
-  item: WorkMetadata,
-  durationSeconds: number,
-  transport: DanmakuTransport = defaultNativeTransport,
-): Promise<DanDanPlayMatchCandidate | null> {
-  const result = await matchDanDanPlayEpisodeDetailed(item, durationSeconds, transport);
-  if (!result.ok || !result.data.isMatched) return null;
-  return result.data.candidates[0] ?? null;
-}
-
-/** Thin compatibility wrapper for store.ts until Phase 3 migrates callers. */
-export async function searchDanDanPlayEpisodes(
-  animeQuery: string,
-  episodeNumber?: number,
-  transport: DanmakuTransport = defaultNativeTransport,
-): Promise<DanDanPlayMatchCandidate[]> {
-  const result = await searchDanDanPlayEpisodesDetailed(animeQuery, episodeNumber, transport);
-  return result.ok ? result.data : [];
-}
-
-/** Thin compatibility wrapper for store.ts until Phase 3 migrates callers. */
-export async function fetchDanDanPlayComments(
-  episodeId: number,
-  offsetSeconds = 0,
-  transport: DanmakuTransport = defaultNativeTransport,
-): Promise<DanmakuComment[]> {
-  const result = await fetchDanDanPlayCommentsDetailed(
-    episodeId,
-    { offsetSeconds },
-    transport,
-  );
-  return result.ok ? result.data : [];
-}
