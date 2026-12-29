@@ -72,7 +72,7 @@ test("resolveSourceSession resolves per-server active route URL and never falls 
     expect(
       saveMediaServer({
         id: srvAId,
-        externalId: "ext-a",
+        externalId: `ext-${srvAId}`,
         kind: "emby",
         name: "NAS Emby",
         url: "http://10.0.0.1:8096",
@@ -89,7 +89,7 @@ test("resolveSourceSession resolves per-server active route URL and never falls 
     expect(
       saveMediaServer({
         id: srvBId,
-        externalId: "ext-b",
+        externalId: `ext-${srvBId}`,
         kind: "jellyfin",
         name: "Remote Jellyfin",
         url: "https://jf.example.com",
@@ -106,7 +106,7 @@ test("resolveSourceSession resolves per-server active route URL and never falls 
     expect(
       saveMediaServer({
         id: srvLoggedOutId,
-        externalId: "ext-out",
+        externalId: `ext-${srvLoggedOutId}`,
         kind: "emby",
         name: "Logged Out",
         url: "http://10.0.0.9:8096",
@@ -171,7 +171,7 @@ test("invalidateAccountGeneration and removeSavedServer mark prior sessions not 
     expect(
       saveMediaServer({
         id: srvId,
-        externalId: "ext-gen",
+        externalId: `ext-${srvId}`,
         kind: "emby",
         name: "Gen Server",
         url: "http://10.0.0.2:8096",

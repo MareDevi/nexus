@@ -49,7 +49,7 @@ import {
   syncPlaybackProgressToTrackers,
   trackerAutoSyncThreshold,
 } from "../../lib/trackers/store";
-import type { SourceIdentity, SourceItemRef } from "../../sources/catalog";
+import { sourceItemKey, type SourceIdentity, type SourceItemRef } from "../../sources/catalog";
 import { detailEpisodes, detailSource } from "../media/store";
 import type {
   MpvErrorEvent,
@@ -85,6 +85,16 @@ import {
   playbackSkipIntroEnabled,
 } from "./preferences";
 import { recordLastPlayedItemVersion } from "../detail/versionPreferences";
+import {
+  buildRuntimeTrackMapping,
+  resetSubtitleDelayOnSwitch,
+  resolveReportedTrackIndices,
+  setSubtitleDelay,
+  type RuntimeTrackMapping,
+  type SeriesTrackPreference,
+  type SubtitleDelayBindingKey,
+  type TrackPreferenceLayer,
+} from "./tracks";
 
 export const SPEED_PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as const;
 
@@ -177,11 +187,52 @@ export const playerMuted = signal<boolean>(false);
 export const playerSpeed = signal<number>(1.0);
 
 export const playerTracks = signal<MpvTrackItem[]>([]);
+export const playerTrackMapping = signal<RuntimeTrackMapping | null>(null);
+export const playerSubtitleDelay = signal<number>(0);
 export const playerStats = signal<MpvStatsEvent | null>(null);
 export const playerStatsVisible = signal<boolean>(false);
 
 export const playerSelectedAudioId = signal<number | null>(null);
 export const playerSelectedSubId = signal<string>("no");
+export const seriesTrackMemory = signal<Record<string, SeriesTrackPreference>>({});
+
+export function recordSeriesTrackPreference(
+  seriesKey: string,
+  preference: TrackPreferenceLayer,
+): void {
+  const key = seriesKey.trim();
+  if (!key) return;
+  const prevMap = seriesTrackMemory();
+  const prevEntry = prevMap[key];
+  const nextEntry: SeriesTrackPreference = {
+    ...(prevEntry?.audio !== undefined ? { audio: prevEntry.audio } : {}),
+    ...(prevEntry?.subtitle !== undefined ? { subtitle: prevEntry.subtitle } : {}),
+    ...(preference.audio !== undefined ? { audio: preference.audio } : {}),
+    ...(preference.subtitle !== undefined ? { subtitle: preference.subtitle } : {}),
+    updatedAt: Date.now(),
+  };
+  seriesTrackMemory.set({ ...prevMap, [key]: nextEntry });
+}
+
+export function getSeriesTrackPreference(seriesKey: string): SeriesTrackPreference | null {
+  const key = seriesKey.trim();
+  if (!key) return null;
+  return seriesTrackMemory()[key] ?? null;
+}
+
+export function clearSeriesTrackMemory(seriesKey?: string): void {
+  if (seriesKey === undefined) {
+    seriesTrackMemory.set({});
+    return;
+  }
+  const key = seriesKey.trim();
+  if (!key) return;
+  const prevMap = seriesTrackMemory();
+  if (!(key in prevMap)) return;
+  const nextMap = { ...prevMap };
+  delete nextMap[key];
+  seriesTrackMemory.set(nextMap);
+}
 
 export const playerOsdVisible = signal<boolean>(true);
 export const playerPointerInOsd = signal<boolean>(false);
@@ -193,6 +244,7 @@ export const playerRecoveryNotice = signal<string | null>(null);
 let activeTask: PlaybackTask | null = null;
 let activeReporter: PlaybackReporter | null = null;
 let activeTransportStreamId: string | null = null;
+let activeSubtitleDelayKey: SubtitleDelayBindingKey | null = null;
 let osdHideTimer: ReturnType<typeof setTimeout> | null = null;
 let nextEpisodeTimer: ReturnType<typeof setInterval> | null = null;
 let trackerSyncedForSession = false;
@@ -616,6 +668,17 @@ export function applyMpvState(ev: MpvStateEvent): void {
   }
 }
 
+export function setPlayerSubtitleDelay(delaySeconds: number): number {
+  const sanitized = Number.isFinite(delaySeconds) ? (delaySeconds === 0 ? 0 : delaySeconds) : 0;
+  if (activeSubtitleDelayKey) {
+    const bound = setSubtitleDelay(activeSubtitleDelayKey, sanitized);
+    playerSubtitleDelay.set(bound);
+    return bound;
+  }
+  playerSubtitleDelay.set(sanitized);
+  return sanitized;
+}
+
 export function applyMpvTracks(input: MpvTrackItem[] | MpvTracksEvent): void {
   let tracks: MpvTrackItem[];
   if (Array.isArray(input)) {
@@ -625,12 +688,37 @@ export function applyMpvTracks(input: MpvTrackItem[] | MpvTracksEvent): void {
     tracks = input.tracks;
   }
   playerTracks.set(tracks);
+  const plan = playerPlan();
+  const mapping = plan ? buildRuntimeTrackMapping(plan, tracks) : null;
+  playerTrackMapping.set(mapping);
+
   const selectedAudio = tracks.find((t) => t.type === "audio" && t.selected);
   if (selectedAudio) {
     playerSelectedAudioId.set(selectedAudio.id);
   }
   const selectedSub = tracks.find((t) => t.type === "sub" && t.selected);
-  playerSelectedSubId.set(selectedSub ? String(selectedSub.id) : "no");
+  const nextSubId = selectedSub ? String(selectedSub.id) : "no";
+  playerSelectedSubId.set(nextSubId);
+
+  const task = activeTask;
+  if (task && mapping && nextSubId !== "no") {
+    const mappedSubIndex = mapping.subtitleByMpvId.get(nextSubId);
+    const nextDelayKey: SubtitleDelayBindingKey | null =
+      typeof mappedSubIndex === "number"
+        ? {
+            sourceItemKey: sourceItemKey(task.sourceRef),
+            mediaSourceId: task.mediaSourceId,
+            embyIndex: mappedSubIndex,
+          }
+        : null;
+    const delay = resetSubtitleDelayOnSwitch(activeSubtitleDelayKey, nextDelayKey, false);
+    activeSubtitleDelayKey = nextDelayKey;
+    playerSubtitleDelay.set(delay);
+  } else {
+    const delay = resetSubtitleDelayOnSwitch(activeSubtitleDelayKey, null, false);
+    activeSubtitleDelayKey = null;
+    playerSubtitleDelay.set(delay);
+  }
 }
 
 export function rewritePlanForRoute(
@@ -799,6 +887,7 @@ export async function switchPlaybackRoute(
       };
     }
 
+    playerTrackMapping.set(null);
     playerError.set(null);
     playerBuffering.set(true);
     playerPlan.set(nextPlan);
@@ -839,6 +928,7 @@ export function retryCurrentPlaybackRoute(): boolean {
     loadGeneration: task.loadGeneration,
     startPaused: wasPaused,
   };
+  playerTrackMapping.set(null);
   playerError.set(null);
   playerBuffering.set(true);
   playerPlan.set(nextPlan);
@@ -915,6 +1005,7 @@ export async function refreshTemporaryPlaybackLink(): Promise<boolean> {
     loadGeneration: task.loadGeneration,
     startPaused: wasPaused,
   };
+  playerTrackMapping.set(null);
   playerError.set(null);
   playerBuffering.set(true);
   playerPlan.set(nextPlan);
@@ -1129,6 +1220,9 @@ export async function startPlaybackSession(
   playerStats.set(null);
   playerStatsVisible.set(false);
   playerTracks.set([]);
+  playerTrackMapping.set(null);
+  playerSubtitleDelay.set(resetSubtitleDelayOnSwitch(activeSubtitleDelayKey, null, false));
+  activeSubtitleDelayKey = null;
   playerActivePopover.set(null);
   playerOsdVisible.set(true);
   playerSkipSegments.set([]);
@@ -1302,21 +1396,18 @@ export async function startPlaybackSession(
       task.session,
       plan,
       () => {
-        const audioId = playerSelectedAudioId();
-        const subId = playerSelectedSubId();
-        const matchedAudio = plan.audioTracks.find((t) => t.mpvId === audioId);
-        const matchedSub =
-          subId !== "no"
-            ? plan.subtitleTracks.find((t) => String(t.mpvId) === subId)
-            : undefined;
+        const { audioStreamIndex, subtitleStreamIndex } = resolveReportedTrackIndices(
+          playerTrackMapping(),
+          playerSelectedAudioId(),
+          playerSelectedSubId(),
+        );
         return {
           positionSeconds: playerPosition(),
           paused: playerPaused(),
           muted: playerMuted(),
           volume: playerVolume(),
-          audioStreamIndex: matchedAudio?.embyIndex ?? plan.initialAudioEmbyIndex,
-          subtitleStreamIndex:
-            subId === "no" ? -1 : (matchedSub?.embyIndex ?? plan.initialSubtitleEmbyIndex),
+          audioStreamIndex,
+          subtitleStreamIndex,
         };
       },
       { intervalMs: 10_000, observe: (code, fields) => record(code, sid, fields) },
@@ -1423,6 +1514,10 @@ async function clearPlaybackSession(generation: number): Promise<void> {
   playerLoadGeneration.set(0);
   playerSourceUnavailable.set(null);
   playerError.set(null);
+  playerTracks.set([]);
+  playerTrackMapping.set(null);
+  playerSubtitleDelay.set(resetSubtitleDelayOnSwitch(activeSubtitleDelayKey, null, false));
+  activeSubtitleDelayKey = null;
   playerBuffering.set(false);
   playerActivePopover.set(null);
   resetOsdInteractionState();
