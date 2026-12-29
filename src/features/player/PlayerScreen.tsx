@@ -167,7 +167,6 @@ export function PlayerScreen(props: PlayerScreenProps) {
     }
   }
 
-  const isFullscreen = signal<boolean>(false);
   const output = signal<MpvOutputEvent | null>(null);
   const outputStats = computed(() => {
     const info = output();
@@ -223,6 +222,8 @@ export function PlayerScreen(props: PlayerScreenProps) {
       return null;
     }
   })();
+
+  const isFullscreen = computed(() => win?.state()?.mode === "fullScreen");
 
   function dispatchLoad() {
     const plan = playerPlan();
@@ -508,7 +509,6 @@ export function PlayerScreen(props: PlayerScreenProps) {
 
   function handleToggleFullscreen() {
     const next = !isFullscreen();
-    isFullscreen.set(next);
     lastPointerPos = null;
     resetOsdInteractionState();
     focusPlayerRoot();
@@ -522,7 +522,6 @@ export function PlayerScreen(props: PlayerScreenProps) {
       danmakuSync.clear();
     }
     if (isFullscreen()) {
-      isFullscreen.set(false);
       win?.setMode("normal");
     }
     sendCommand("stop");
