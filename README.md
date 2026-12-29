@@ -1,145 +1,99 @@
 <div align="center">
   <img src="assets/nexus.png" alt="Nexus Logo" width="120" height="120" />
   <h1>Nexus</h1>
-  <p>A native media client for <strong>Emby</strong> and <strong>Jellyfin</strong>, built with NSH, Rust, and <code>libmpv</code>.</p>
+  <p><strong>Your Emby and Jellyfin libraries on one home screen</strong></p>
+  <p>Cross-server browsing · Native HDR · Real-time RIFE interpolation · 49 bundled shaders</p>
   <p>
     <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
   </p>
   <p>
-    <a href="https://github.com/maredevi/nexus/actions/workflows/ci.yml"><img src="https://github.com/maredevi/nexus/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-    <a href="https://github.com/maredevi/nexus/releases/latest"><img src="https://img.shields.io/github/v/release/maredevi/nexus?sort=semver" alt="Latest Release" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/maredevi/nexus" alt="License: MIT" /></a>
-    <img src="https://img.shields.io/badge/platform-Linux%20(GTK%204.16%2B)-blue" alt="Platform: Linux (GTK 4.16+)" />
+    <a href="https://github.com/MareDevi/nexus/actions/workflows/ci.yml"><img src="https://github.com/MareDevi/nexus/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="https://github.com/MareDevi/nexus/releases/latest"><img src="https://img.shields.io/github/v/release/MareDevi/nexus?sort=semver" alt="Latest Release" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/MareDevi/nexus" alt="License: MIT" /></a>
+    <img src="https://img.shields.io/badge/Windows-x64-0078D4" alt="Windows x64" />
+    <img src="https://img.shields.io/badge/Linux-x86__64-blue" alt="Linux x86_64" />
   </p>
+  <p><a href="https://github.com/MareDevi/nexus/releases"><strong>Download Nexus</strong></a> · <a href="#install">Installation</a> · <a href="docs/development.md">Development</a></p>
 </div>
 
-## Overview & Features
+![Nexus home with Continue Watching and recently added movies](screenshots/home.png)
 
-Nexus pairs a native desktop shell ([NSH](https://nsh.dev)) with custom Rust extensions and `libmpv` to deliver fast library browsing and high-quality local video playback for Emby and Jellyfin servers.
+## One search across your Emby and Jellyfin libraries
 
-- **Emby & Jellyfin Support**: Shared MediaBrowser protocol core with dedicated Emby and Jellyfin adapters, multi-server profiles, and secure credential storage (Windows Credential Manager or Linux `secret-tool` with local fallback).
-- **LAN Auto-Discovery**: Dual-probe UDP `7359` discovery for finding Emby and Jellyfin servers on your local network.
-- **Native `libmpv` Playback on Linux**:
-  - Wayland DMA-BUF / HDR video surface with automatic fallback to `GtkGLArea`, preserving SDR output and aspect ratio across fullscreen transitions.
-  - Direct playback with embedded and external subtitles, audio track switching, intro/outro chapter & MediaSegments skipping, and custom `mpv` config / font directory overrides.
-- **Built-in Shader Pipeline**: 49 bundled GLSL / hook shaders embedded into the binary, 8 curated presets, custom pipeline builder, and configurable keyboard shortcuts.
-- **Bilingual UI & Diagnostics**: Built-in English (`en`) and Simplified Chinese (`zh-CN`) localization, plus structured diagnostics logging and export for playback and server troubleshooting.
+Keep films on a Jellyfin server and follow a series on Emby? Turn on **Cross-server browsing** to bring Continue Watching, Next Up, recent additions and libraries together on one home screen. Switch back to a single server at any time. If one server goes offline, you can keep browsing the others and retry just the failed connection.
 
-## Platform Support & Requirements
+- **Find a title.** Search every server or just the current one. Nexus groups matches using IDs from TMDB, IMDb and TVDB, keeps the sources available and separates results when their IDs conflict.
+- **Pick a version.** Compare video quality, audio tracks and subtitles, then pin a favorite. Choose the 4K copy at home and a smaller encode when you travel.
+- **Choose a route.** Add LAN and reverse proxy addresses for the same server. Test them in parallel or let Nexus choose a route. It checks the server identity before sending credentials.
 
-Release packages target **Linux x86_64**. Experimental **Windows x64** builds are available from source.
+![CITY THE ANIMATION episode list, playback options and cast](screenshots/detail.png)
 
-### Windows development preview
+## Native HDR playback on Windows and Wayland
 
-Install mise, Visual Studio C++ Build Tools and the Windows SDK. Run these commands in PowerShell from the checkout.
+Nexus plays video through **libmpv**. Open playback statistics during a film to see which hardware decoder is active and whether the player is outputting HDR.
 
-```powershell
-mise install
-mise run dev
-```
-
-The `dev`, `check:types` and `build` tasks download and verify the [official libmpv 0.42.0 x64 LGPL build](https://github.com/mpv-player/mpv/releases/tag/v0.42.0) on first use and cache it under `.nsh/libmpv-0.42.0`. The player uses D3D11 and DirectComposition to composite SDR and HDR10 video (plus Dolby Vision mapping via `libplacebo`) with the playback controls. Check playback statistics for the active decoder and HDR output status. Windows installers are still pending.
-
-New credentials go to Windows Credential Manager. Saving fails if Windows rejects the write or a single credential exceeds 2560 bytes.
-
-### Linux runtime requirements
-
-- **GTK 4.16+** (`libgtk-4`)
-- **`libmpv`** (dynamic library linked at runtime)
-- **Wayland** (recommended for DMA-BUF / HDR) or X11 fallback
-
-Example dependency installation on common distributions:
-
-```sh
-# Fedora 41+ (with RPM Fusion Free enabled for mpv-libs)
-sudo dnf install gtk4 mpv-libs
-
-# Arch Linux
-sudo pacman -S gtk4 mpv
-```
-
-> **Note for Ubuntu 24.04 / Debian 12 users**: Their default system repositories ship GTK 4.14 or older. Because the AppImage also relies on host GTK 4.16+ and `libmpv`, use the **Flatpak** bundle (when available) or run on a distribution providing GTK 4.16+ (such as Fedora 41+, Arch Linux, Debian testing/sid, or Ubuntu 25.04+).
-
-## Installation
-
-Download the latest Linux packages from [GitHub Releases](https://github.com/maredevi/nexus/releases/latest):
-
-| Format | Best for | Usage |
-| --- | --- | --- |
-| **AppImage** (`.AppImage`) | Most Linux distributions | `chmod +x Nexus-*.AppImage && ./Nexus-*.AppImage` |
-| **Arch Linux** (`.pkg.tar.zst` / `PKGBUILD`) | Arch Linux & derivatives | `sudo pacman -U ./Nexus-*.pkg.tar.zst` (or `makepkg -si` with `PKGBUILD`) |
-| **Debian / Ubuntu** (`.deb`) | Debian testing / Ubuntu 25.04+ | `sudo apt install ./Nexus-*.deb` |
-| **Fedora / RHEL** (`.rpm`) | Fedora 41+ | `sudo dnf install ./Nexus-*.rpm` |
-| **Flatpak** (`.flatpak` / manifest) | Sandboxed desktop install | `flatpak install --user ./Nexus-*.flatpak` |
-| **Portable Tarball** (`.tar.gz`) | Manual install / custom setups | Extract and run the bundled executable |
-
-Verify downloads against the published checksums:
-
-```sh
-sha256sum -c SHA256SUMS.txt --ignore-missing
-```
-
-## Development & Build
-
-Nexus uses [mise](https://mise.jdx.dev) to manage its development toolchain (`nsh`, `rust`, `oxlint`) and tasks.
-
-### 1. Install system build dependencies
-
-```sh
-# Fedora 41+ (with RPM Fusion Free enabled)
-sudo dnf install gtk4-devel mpv-libs-devel wayland-devel wayland-protocols-devel pkgconf-pkg-config gcc gcc-c++ clang
-
-# Arch Linux
-sudo pacman -S gtk4 mpv wayland wayland-protocols pkgconf base-devel
-```
-
-### 2. Install toolchain & run
-
-```sh
-mise install
-
-# Launch the development host with hot reload and verbose logs
-mise run dev
-```
-
-### Common Tasks
-
-| Command | Description |
+| Platform | Video output |
 | --- | --- |
-| `mise run check` | Run TSX type checking (`nsh check`), visual literal guard (`scripts/check-visuals`), and Rust checks |
-| `mise run check:rust` | Run `cargo check` across all three Rust extension crates |
-| `mise run test` | Run isolated headless app tests (`scripts/test-isolated`) and Rust unit tests |
-| `mise run test:rust` | Run `cargo test` across all three Rust extension crates |
-| `mise run build` | Bundle the app and compile to QuickJS bytecode (`nsh build`) |
-| `mise run package -- --target linux` | Package Linux artifacts (`--format appimage`, `deb`, `rpm`, or `flatpak`) |
+| **Windows x64** | D3D11 and DirectComposition combine video and controls. With system HDR enabled on a compatible display, a 10-bit DXGI swap chain carries HDR10 in PQ and BT.2020. |
+| **Linux · Wayland** | Under a color-managed compositor, fullscreen playback can send PQ video to a dedicated Wayland surface via DMA-BUF. GTK controls stay in SDR, keeping menus at normal brightness when you seek. |
 
-## Project Structure
+HDR output depends on the source, display, drivers and system settings. SDR playback is available on both platforms, with an X11 fallback on Linux.
 
-```text
-.
-├── App.tsx                       # Application entry point
-├── src/
-│   ├── app/                      # App shell, routing, and catalog wiring
-│   ├── components/               # Reusable UI components
-│   ├── features/                 # Connect, library, detail, player, and settings screens
-│   ├── lib/                      # MediaBrowser protocol core (Emby/Jellyfin), config, and stores
-│   ├── sources/                  # Source adapters (Emby, Jellyfin)
-│   └── theme/                    # Theme tokens and visual primitives
-├── ext/
-│   ├── nexus-mpv/                # Shared libmpv core and Wayland, GTK and D3D11 surfaces
-│   ├── nexus-native/             # Native services nshm crate (blocking, cache, config, device,
-│   │                             #   diagnostics, discovery, oauth, secret, storage)
-│   └── nexus-diagnostics/        # Shared structured diagnostics crate (SQLite-backed)
-├── assets/
-│   ├── nexus.png                 # Application icon
-│   └── shaders/                  # 49 bundled GLSL/hook shaders + THIRD_PARTY_LICENSES.md
-├── locales/                      # en.json and zh-CN.json translations
-├── scripts/                      # Isolated test runner and visual literal checker
-├── mise.toml                     # Toolchain and task definitions
-└── nsh.json                      # NSH application manifest
-```
+![Fullscreen video with subtitles, timeline and playback controls](screenshots/player.png)
 
-## Bundled Shaders & Acknowledgments
+## Real-time RIFE AI frame interpolation
+
+Find a slow camera pan and compare three modes in **Settings → RIFE Interpolation**. Off preserves the original cadence. Native Smooth reduces judder without an extra download. AI Interpolation uses RIFE to synthesize intermediate frames at **2× the source frame rate** or a target of **60 fps**.
+
+- Depending on the system and GPU, Nexus can use TensorRT, NCNN Vulkan, OpenVINO or DirectML. Download a matching pack, build the inference cache and run a self-test directly in the app.
+- Balanced uses RIFE v4.22 Lite and High Quality uses v4.26. AI interpolation needs a compatible inference backend and a libmpv build with VapourSynth support.
+- Sources above 1080p bypass AI by default. Sustained frame drops trigger a temporary switch to Native Smooth for the current episode, preserving your global preference.
+
+## 49 bundled shaders and 8 presets
+
+For a soft, heavily compressed anime episode, press **Ctrl+6** to try Anime4K Mode A, then **Ctrl+0** to compare it with mpv's scaler. Switch during playback and Nexus remembers your last choice.
+
+| Default shortcut | Try it on | Processing |
+| --- | --- | --- |
+| Ctrl+0 | A reference frame | Disable extra shaders and keep mpv's high-quality scaling and debanding |
+| Ctrl+1 | Mixed libraries | RAVU-Zoom upscaling, CfL chroma reconstruction and SSimDownscaler |
+| Ctrl+2 | Lower-resolution live action | FSRCNNX super-resolution with CfL and SSimDownscaler |
+| Ctrl+3 | A laptop on battery | Lightweight CfL, SSimDownscaler and SSimSuperRes |
+| Ctrl+4 / Ctrl+5 | Animated line art | ArtCNN C4F32 for quality or C4F16 for lower GPU load |
+| Ctrl+6 / Ctrl+7 | Older anime or cleaner modern sources | Anime4K Mode A for restoration or Mode B for a softer pass |
+
+In **Quality & Shaders**, clone a preset, arrange denoising, line repair, scaling and sharpening in your preferred order, and assign a shortcut. You can also point Nexus to an existing mpv directory to load `mpv.conf`, `input.conf`, shaders and fonts. The external configuration takes over presets and shortcuts.
+
+![Quality and shader settings with built-in presets and custom shortcut controls](screenshots/settings.png)
+
+## From one episode to the next
+
+- **Playback.** Choose embedded or external subtitles, switch audio tracks and jump between chapters. Skip intros and credits when the server supplies segment markers. Adjust when the next episode prompt appears and how long it counts down.
+- **Danmaku.** Match episodes with DanDanPlay or correct a match manually. Online matching shares the title, season, episode and duration with the selected service.
+- **Watch history.** Connect Bangumi, AniList or MyAnimeList and choose how much of an episode to watch before syncing progress. Failed submissions stay in a local retry queue.
+
+<a id="install"></a>
+
+## Download and install
+
+Choose a release whose name starts with **Nexus v** on [GitHub Releases](https://github.com/MareDevi/nexus/releases). The separate `ai-packs` releases contain optional interpolation components available from within Nexus.
+
+| System | Installation and updates |
+| --- | --- |
+| **Windows x64** | **Run `*-windows-x86_64-Setup.exe`** for the recommended per-user install. For a portable copy, extract the entire ZIP into an empty folder and run `Nexus.exe`. Both include libmpv 0.42.0. |
+| **Linux x86_64** | Install the matching `.deb` or `.rpm`, or unpack the `.tar.gz`. Make the AppImage executable; to update it, quit Nexus and replace the file manually. |
+| **Arch Linux** | Install the `.pkg.tar.zst` package directly. Once published to the AUR, `nexus-player-bin` installs the stable binary and `nexus-player-git` builds from main (pick one; both conflict with the older `nexus-bin` package). |
+
+**Windows updates.** Upgrade manually once from an older beta. Release builds with the built-in updater check daily while idle. Disable automatic checks or check manually in Settings → About. Downloads start after confirmation. Once verified, install on restart or on quit. Keep personal files outside the app folder. If Nexus finds extra files, it directs you to a manual update.
+
+**Linux requirements.** GTK 4.16+ and `libmpv.so.2` are required, including for AppImage. Linux builds do not use the built-in updater. The `flatpak-manifest.tar.gz` archive contains build inputs. Only a separate `.flatpak` bundle can be installed directly with Flatpak.
+
+On first launch, choose a discovered LAN server or enter its address, then sign in to Emby or Jellyfin. For playback problems, copy environment details from Settings → About and include playback statistics. Remove private addresses and account details from logs before [opening an issue](https://github.com/MareDevi/nexus/issues).
+
+[Development guide](docs/development.md) · [Release guide](docs/releasing.md) · [Shader licenses](assets/shaders/THIRD_PARTY_LICENSES.md)
+
+<details>
+<summary>Bundled Shaders & Acknowledgments</summary>
 
 ### Bundled Shaders
 
@@ -169,9 +123,12 @@ Thanks to the following projects and tools referenced during the design and deve
 - **[DanDanPlay Open Danmaku Network](https://www.dandanplay.com)** (`www.dandanplay.com`) — Danmaku episode matching and comment data provider
 - **[mise](https://mise.jdx.dev)** — Reproducible toolchain and task management
 
+</details>
+
 ## License
 
 Nexus's own source code is licensed under the **[MIT License](LICENSE)**.
 
-- Bundled third-party shaders under `assets/shaders/` remain under their respective upstream open-source licenses (MIT, Public Domain, BSD-2-Clause, and LGPL-3.0-or-later); see [assets/shaders/THIRD_PARTY_LICENSES.md](assets/shaders/THIRD_PARTY_LICENSES.md).
+- Bundled third-party shaders under `assets/shaders/` remain under their respective upstream open-source licenses (MIT, Public Domain, BSD-2-Clause, and LGPL-3.0-or-later). See [assets/shaders/THIRD_PARTY_LICENSES.md](assets/shaders/THIRD_PARTY_LICENSES.md).
 - At runtime on Linux, Nexus dynamically links against **GTK 4** (LGPL-2.1-or-later) and **`libmpv`** (typically built with GPL-2.0-or-later components by Linux distributions). Standalone release bundles that include a GPL-enabled `libmpv` are distributed subject to the corresponding upstream license terms.
+- Windows packages include the [x64 LGPL build of libmpv 0.42.0](https://github.com/mpv-player/mpv/releases/tag/v0.42.0).

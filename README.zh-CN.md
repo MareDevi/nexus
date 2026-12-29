@@ -1,145 +1,99 @@
 <div align="center">
   <img src="assets/nexus.png" alt="Nexus Logo" width="120" height="120" />
   <h1>Nexus</h1>
-  <p>基于 NSH、Rust 与 <code>libmpv</code> 构建的原生 <strong>Emby</strong> / <strong>Jellyfin</strong> 媒体客户端。</p>
+  <p><strong>把分散的 Emby 和 Jellyfin 片库放在同一个首页</strong></p>
+  <p>多服务器聚合 · 原生 HDR · RIFE 实时 AI 插帧 · 49 个内置着色器</p>
   <p>
     <a href="README.md">English</a> | <strong>简体中文</strong>
   </p>
   <p>
-    <a href="https://github.com/maredevi/nexus/actions/workflows/ci.yml"><img src="https://github.com/maredevi/nexus/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-    <a href="https://github.com/maredevi/nexus/releases/latest"><img src="https://img.shields.io/github/v/release/maredevi/nexus?sort=semver" alt="Latest Release" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/github/license/maredevi/nexus" alt="License: MIT" /></a>
-    <img src="https://img.shields.io/badge/platform-Linux%20(GTK%204.16%2B)-blue" alt="Platform: Linux (GTK 4.16+)" />
+    <a href="https://github.com/MareDevi/nexus/actions/workflows/ci.yml"><img src="https://github.com/MareDevi/nexus/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="https://github.com/MareDevi/nexus/releases/latest"><img src="https://img.shields.io/github/v/release/MareDevi/nexus?sort=semver" alt="Latest Release" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/MareDevi/nexus" alt="License: MIT" /></a>
+    <img src="https://img.shields.io/badge/Windows-x64-0078D4" alt="Windows x64" />
+    <img src="https://img.shields.io/badge/Linux-x86__64-blue" alt="Linux x86_64" />
   </p>
+  <p><a href="https://github.com/MareDevi/nexus/releases"><strong>下载 Nexus</strong></a> · <a href="#install">安装与更新</a> · <a href="docs/development.zh-CN.md">开发指南</a></p>
 </div>
 
-## 简介与核心特性
+![Nexus 首页 · 从继续观看回到上次的进度，或浏览最近入库的电影](screenshots/home.png)
 
-Nexus 结合了原生桌面壳层（[NSH](https://nsh.dev)）、Rust 原生扩展与 `libmpv` 播放引擎，为 Emby 与 Jellyfin 用户提供流畅的媒体库浏览与高质量本地视频播放体验。
+## 服务器聚合模式 · 搜一次，选想看的版本
 
-- **Emby 与 Jellyfin 双后端**：共享 MediaBrowser 协议核心与独立适配器，支持多服务器配置与系统凭据安全存储（Windows 凭据管理器，Linux `secret-tool` 与本地回退）。
-- **局域网自动发现**：内置 UDP `7359` 双探针，自动发现局域网内的 Emby 与 Jellyfin 服务器。
-- **Linux 原生 `libmpv` 播放体验**：
-  - 优先采用 Wayland DMA-BUF / HDR 视频平面并自动回退至 `GtkGLArea`，全屏切换时保持 SDR 输出与视频宽高比。
-  - 支持直连播放、内封与外挂字幕、音轨切换、章节与 MediaSegments 片头/片尾跳过，以及自定义 `mpv` 配置目录与字体目录。
-- **内置 Shader 管线**：二进制内嵌 49 个社区 GLSL / Hook Shader，提供 8 套内置预设、自定义管线编排与快捷键切换。
-- **中英双语与诊断面板**：内置简体中文（`zh-CN`）与英文（`en`）界面，并提供结构化诊断日志查看与导出，方便定位播放与连接问题。
+家里的 Jellyfin 存着电影，另一台 Emby 上还有没追完的剧。打开 **跨服务器聚合浏览**，两台服务器的「继续观看」「下一集」「最近入库」和媒体库就会出现在同一个首页。也可以随时切回单台服务器。某台暂时离线时，其他片库仍可浏览，稍后单独重试失败项即可。
 
-## 平台支持与运行依赖
+- **找片**　搜索范围可选全部服务器或当前服务器。Nexus 参考 TMDB、IMDb、TVDB 等条目标识归并同一作品，保留各个来源。标识有冲突的结果会分开显示。
+- **选版**　在详情页对比画质、音轨和字幕，挑出喜欢的版本并固定。比如在家看 4K 原盘，出门时换成更省流量的版本。
+- **选线路**　为同一服务器添加局域网和反向代理地址，并发测速或自动择优。Nexus 会先核对服务器身份，再发送凭据。
 
-正式发行包面向 **Linux x86_64**。**Windows x64** 目前提供实验性源码构建。
+![剧集详情 · CITY THE ANIMATION 的分集、播放版本与演职员](screenshots/detail.png)
 
-### Windows 开发预览
+## Windows 和 Wayland 原生 HDR 播放
 
-安装 mise、Visual Studio C++ 生成工具和 Windows SDK。在仓库根目录用 PowerShell 运行以下命令。
+Nexus 用 **libmpv** 播放视频。看 HDR 电影时，打开播放统计就能查看实际使用的硬件解码器和 HDR 输出状态。
 
-```powershell
-mise install
-mise run dev
-```
-
-首次运行 `dev`、`check:types` 或 `build` 任务时，mise 会下载并校验 [libmpv 0.42.0 官方 x64 LGPL 包](https://github.com/mpv-player/mpv/releases/tag/v0.42.0)，缓存到 `.nsh/libmpv-0.42.0`。播放器使用 D3D11 和 DirectComposition 合成 SDR 与 HDR10 画面（并通过 `libplacebo` 映射杜比视界）及控制栏，可在播放统计中查看实际硬解与 HDR 输出状态。Windows 安装包尚未提供。
-
-新凭据存入 Windows 凭据管理器。系统拒绝写入或单条凭据超过 2560 字节时，保存会失败。
-
-### Linux 运行环境要求
-
-- **GTK 4.16+**（`libgtk-4`）
-- **`libmpv`**（运行时动态链接）
-- **Wayland**（推荐，支持 DMA-BUF / HDR）或 X11 回退
-
-常见发行版运行时依赖安装示例：
-
-```sh
-# Fedora 41+（需启用 RPM Fusion Free 以安装 mpv-libs）
-sudo dnf install gtk4 mpv-libs
-
-# Arch Linux
-sudo pacman -S gtk4 mpv
-```
-
-> **Ubuntu 24.04 / Debian 12 用户提示**：这些系统默认官方源的 GTK 版本为 4.14 或更低。由于 AppImage 同样依赖宿主系统的 GTK 4.16+ 与 `libmpv`，建议在旧版系统上使用 **Flatpak** 安装包（若当前版本包含 `.flatpak` bundle），或在提供 GTK 4.16+ 的发行版（如 Fedora 41+、Arch Linux、Debian testing/sid、Ubuntu 25.04+）上运行。
-
-## 安装方式
-
-前往 [GitHub Releases](https://github.com/maredevi/nexus/releases/latest) 下载最新的 Linux 安装包：
-
-| 格式 | 适用场景 | 使用方式 |
-| --- | --- | --- |
-| **AppImage**（`.AppImage`） | 绝大多数 Linux 发行版 | `chmod +x Nexus-*.AppImage && ./Nexus-*.AppImage` |
-| **Arch Linux**（`.pkg.tar.zst` / `PKGBUILD`） | Arch Linux 及衍生发行版 | `sudo pacman -U ./Nexus-*.pkg.tar.zst`（或用 `PKGBUILD` 执行 `makepkg -si`） |
-| **Debian / Ubuntu**（`.deb`） | Debian testing / Ubuntu 25.04+ | `sudo apt install ./Nexus-*.deb` |
-| **Fedora / RHEL**（`.rpm`） | Fedora 41+ | `sudo dnf install ./Nexus-*.rpm` |
-| **Flatpak**（`.flatpak` / manifest） | 沙箱化桌面安装 | `flatpak install --user ./Nexus-*.flatpak` |
-| **便携压缩包**（`.tar.gz`） | 手动解压 / 自定义部署 | 解压后直接运行内置可执行文件 |
-
-可使用随版本发布的校验文件验证完整性：
-
-```sh
-sha256sum -c SHA256SUMS.txt --ignore-missing
-```
-
-## 本地开发与构建
-
-项目使用 [mise](https://mise.jdx.dev) 统一管理开发工具链（`nsh`、`rust`、`oxlint`）与常用任务。
-
-### 1. 安装系统编译依赖
-
-```sh
-# Fedora 41+（需启用 RPM Fusion Free）
-sudo dnf install gtk4-devel mpv-libs-devel wayland-devel wayland-protocols-devel pkgconf-pkg-config gcc gcc-c++ clang
-
-# Arch Linux
-sudo pacman -S gtk4 mpv wayland wayland-protocols pkgconf base-devel
-```
-
-### 2. 安装工具链并启动开发模式
-
-```sh
-mise install
-
-# 启动带热更新与详细日志的开发宿主
-mise run dev
-```
-
-### 常用开发任务
-
-| 命令 | 说明 |
+| 平台 | 视频输出 |
 | --- | --- |
-| `mise run check` | 运行 TSX 类型检查（`nsh check`）、视觉字面量检查（`scripts/check-visuals`）与 Rust 检查 |
-| `mise run check:rust` | 对全部 3 个 Rust 扩展 crate 执行 `cargo check` |
-| `mise run test` | 运行隔离 XDG 无头应用测试（`scripts/test-isolated`）与 Rust 单元测试 |
-| `mise run test:rust` | 对全部 3 个 Rust 扩展 crate 执行 `cargo test` |
-| `mise run build` | 打包应用并编译为 QuickJS 字节码（`nsh build`） |
-| `mise run package -- --target linux` | 打包 Linux 发行产物（支持 `--format appimage` / `deb` / `rpm` / `flatpak`） |
+| **Windows x64** | D3D11 与 DirectComposition 合成视频和控件。开启系统 HDR 后，在兼容显示器上通过 10 位 DXGI 交换链输出 HDR10，使用 PQ 和 BT.2020。 |
+| **Linux · Wayland** | 在支持色彩管理的合成器上，全屏播放可通过 DMA-BUF 将 PQ 视频送到独立的 Wayland 表面。GTK 控件保持 SDR 亮度，拖动进度条时菜单不会随高光一起变亮。 |
 
-## 仓库目录结构
+HDR 输出取决于片源、显示器、驱动和系统设置。也可以使用 SDR 播放，Linux 另有 X11 兼容路径。
 
-```text
-.
-├── App.tsx                       # 应用入口
-├── src/
-│   ├── app/                      # 应用外壳、路由与媒体源注册
-│   ├── components/               # 通用 UI 组件
-│   ├── features/                 # 连接、媒体库、详情、播放器与设置页面
-│   ├── lib/                      # MediaBrowser 协议核心（Emby/Jellyfin）、配置与状态
-│   ├── sources/                  # 播放源适配器（Emby、Jellyfin）
-│   └── theme/                    # 主题 token 与视觉基础定义
-├── ext/
-│   ├── nexus-mpv/                # libmpv 播放核心和 Wayland、GTK、D3D11 视频后端
-│   ├── nexus-native/             # 原生服务扩展（blocking、cache、config、device、
-│   │                             #   diagnostics、discovery、oauth、secret、storage）
-│   └── nexus-diagnostics/        # 共享结构化诊断日志 crate（SQLite 存储）
-├── assets/
-│   ├── nexus.png                 # 应用图标
-│   └── shaders/                  # 49 个内置 GLSL/Hook Shader 与 THIRD_PARTY_LICENSES.md
-├── locales/                      # en.json 与 zh-CN.json 多语言文案
-├── scripts/                      # 隔离测试脚本与视觉字面量检查脚本
-├── mise.toml                     # 工具链与任务配置
-└── nsh.json                      # NSH 应用清单
-```
+![全屏播放 · 字幕、时间轴和底部播放控件](screenshots/player.png)
 
-## 内置 Shader 来源与致谢
+## RIFE 实时 AI 插帧
+
+挑一个镜头缓慢横移的片段，在 **设置 → RIFE 补帧** 里试试三种模式。选「关闭」保留原始帧率，选「原生流畅」可在不下载扩展包的情况下改善低帧率画面的顿挫。选「AI 补帧」则由 RIFE 在相邻帧之间合成新画面，目标可设为 **2 倍帧率** 或 **60 fps**。
+
+- 按硬件和系统选择 TensorRT、NCNN Vulkan、OpenVINO 或 DirectML。可在应用内下载匹配的扩展包、预建推理缓存并运行自检。
+- 均衡模式使用 RIFE v4.22 Lite，高画质模式使用 v4.26。AI 插帧需要支持 VapourSynth 的 libmpv 和兼容的推理后端。
+- 默认跳过超过 1080p 的片源。持续掉帧时，本集会暂时退回「原生流畅」，保留全局偏好。
+
+## 49 个内置着色器，8 种预设
+
+放大一集画面模糊的老番时，按 **Ctrl+6** 试试 Anime4K Mode A，再按 **Ctrl+0** 对照 mpv 的默认缩放效果。播放中可以直接切换，Nexus 会记住上次的选择。
+
+| 默认快捷键 | 适合的片源或场景 | 处理方案 |
+| --- | --- | --- |
+| Ctrl+0 | 原始画面对照 | 关闭额外着色器，保留 mpv 高质量缩放与去色带 |
+| Ctrl+1 | 日常混合片源 | RAVU-Zoom 放大、CfL 色度重建、SSimDownscaler 缩小 |
+| Ctrl+2 | 低分辨率实拍电影 | FSRCNNX 超分，配合 CfL 和 SSimDownscaler |
+| Ctrl+3 | 笔记本电池供电 | 轻量组合 CfL、SSimDownscaler 和 SSimSuperRes |
+| Ctrl+4 / Ctrl+5 | 动画线条放大 | ArtCNN C4F32 高画质 / C4F16 轻量 |
+| Ctrl+6 / Ctrl+7 | 老番修复 / 清晰新番 | Anime4K Mode A 强化修复 / Mode B 柔和修复 |
+
+在 **画质与着色器** 里复制预设，按顺序组合降噪、线条修复、放大和锐化步骤，再绑定自己的快捷键。已有 mpv 配置的用户可指定外部目录，加载其中的 `mpv.conf`、`input.conf`、着色器和字体。此时内置预设与快捷键会停用。
+
+![画质与着色器设置 · 切换内置预设、绑定快捷键或新建自定义组合](screenshots/settings.png)
+
+## 从这一集追到下一集
+
+- **连播与跳过**　选择内封或外挂字幕，切换音轨和章节。片源提供片段标记时可跳过片头片尾，也能调整下一集提示时机与倒计时。
+- **弹幕**　可通过弹弹play 匹配剧集，也可以手动纠正匹配。在线匹配会向服务方发送片名、集数、时长等信息。
+- **观影同步**　按需绑定 Bangumi、AniList 或 MyAnimeList，设置自动同步进度的观看阈值。发送失败的记录可在本地队列重试。
+
+<a id="install"></a>
+
+## 下载安装
+
+从 [GitHub Releases](https://github.com/MareDevi/nexus/releases) 选择以 **Nexus v** 开头的应用发行版。`ai-packs` 是补帧扩展包，可在应用内按需下载。
+
+| 系统 | 安装与更新 |
+| --- | --- |
+| **Windows x64** | **推荐下载 `*-windows-x86_64-Setup.exe`**，按当前用户安装。便携版用户可将 ZIP 整包解压到独立空目录，运行 `Nexus.exe`。两者均附带 libmpv 0.42.0。 |
+| **Linux x86_64** | 选择对应发行版的 `.deb` 或 `.rpm`，也可解压 `.tar.gz`。AppImage 需要执行权限，升级时退出程序并手动替换文件。 |
+| **Arch Linux** | 可直接安装 `.pkg.tar.zst` 软件包。AUR 发布后，`nexus-player-bin` 使用稳定版二进制，`nexus-player-git` 从 main 编译（二选一，安装时留意与旧包 `nexus-bin` 的冲突）。 |
+
+**Windows 更新**　从旧 beta 升级需手动安装一次。带内置更新器的正式版默认每天在空闲时检查一次，可在「设置 → 关于」关闭或手动检查。确认后才下载，校验通过后可选择立即重启或退出时安装。请把私人文件放在程序目录外，目录混有其他文件时会提示手动更新。
+
+**Linux 运行环境**　需要 GTK 4.16+ 和 `libmpv.so.2`，AppImage 也依赖这两项。Linux 各包都不使用内置更新器。`flatpak-manifest.tar.gz` 是构建清单和源归档，只有 `.flatpak` 文件可直接作为 Flatpak 安装包使用。
+
+首次打开时，选择局域网自动发现的服务器或手动填写地址，登录 Emby 或 Jellyfin 即可浏览。遇到播放问题，可从「设置 → 关于」复制环境信息，附上播放统计并在[反馈问题](https://github.com/MareDevi/nexus/issues)前删去日志里的私人地址和账号信息。
+
+[开发指南](docs/development.zh-CN.md) · [发布流程](docs/releasing.md) · [第三方着色器许可](assets/shaders/THIRD_PARTY_LICENSES.md)
+
+<details>
+<summary>内置 Shader 来源与致谢</summary>
 
 ### 内置 Shader 来源
 
@@ -169,9 +123,12 @@ mise run dev
 - **[弹弹play开放弹幕网络](https://www.dandanplay.com)**（`www.dandanplay.com`）— 弹幕剧集匹配与弹幕数据服务提供方
 - **[mise](https://mise.jdx.dev)** — 可复现的工具链与任务管理
 
+</details>
+
 ## 开源协议
 
 Nexus 项目本体源码采用 **[MIT License](LICENSE)** 开源。
 
 - `assets/shaders/` 中内置的第三方 Shader 继续遵循各自上游开源协议（MIT、Public Domain、BSD-2-Clause 与 LGPL-3.0-or-later），详见 [assets/shaders/THIRD_PARTY_LICENSES.md](assets/shaders/THIRD_PARTY_LICENSES.md)。
 - 在 Linux 运行时，Nexus 动态链接 **GTK 4**（LGPL-2.1-or-later）与 **`libmpv`**（Linux 发行版通常默认启用 GPL-2.0-or-later 组件）。若独立发行包（如 AppImage 或 Flatpak）捆绑了启用 GPL 组件的 `libmpv`，该组合发行包将同时遵循对应上游许可条款。
+- Windows 版随附 [libmpv 0.42.0 的 x64 LGPL 构建](https://github.com/mpv-player/mpv/releases/tag/v0.42.0)。
