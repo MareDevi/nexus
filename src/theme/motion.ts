@@ -289,13 +289,23 @@ export function heroDotTrackStyle(active: boolean) {
 }
 
 export function heroDotFillStyle(progress: number) {
+  if (reducedMotion()) {
+    return {
+      height: 4,
+      width: "100%" as `${number}%`,
+      borderRadius: 99,
+      transitionProperty: "width",
+      transitionDuration: 0,
+      transitionTimingFunction: "linear",
+    } as const;
+  }
   const clamped = Math.max(0, Math.min(1, progress));
   return {
     height: 4,
     width: `${Math.round(clamped * 100)}%` as `${number}%`,
     borderRadius: 99,
     transitionProperty: "width",
-    transitionDuration: reducedMotion() ? 0 : 120,
+    transitionDuration: clamped <= 0.01 ? 0 : 120,
     transitionTimingFunction: "linear",
   } as const;
 }

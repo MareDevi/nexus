@@ -77,4 +77,22 @@ test("parseCustomThemeJson accepts valid theme and rejects incomplete tokens", (
       }),
     ),
   ).toThrow(t("theme.missingLightToken", { token: "foreground" }));
+
+  const darkOnly = parseCustomThemeJson(
+    JSON.stringify({
+      name: "Midnight Only",
+      cssVars: { dark: BUILTIN_THEME_PRESETS[0].cssVars.dark },
+    }),
+  );
+  expect(darkOnly.supportsDark).toBe(true);
+  expect(darkOnly.supportsLight).toBe(false);
+
+  const lightOnly = parseCustomThemeJson(
+    JSON.stringify({
+      name: "Paper Only",
+      cssVars: { light: BUILTIN_THEME_PRESETS[0].cssVars.light },
+    }),
+  );
+  expect(lightOnly.supportsLight).toBe(true);
+  expect(lightOnly.supportsDark).toBe(false);
 });

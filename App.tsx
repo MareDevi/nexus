@@ -250,7 +250,7 @@ function App() {
       return;
     }
     const win = Window.open(() => (
-      <View class="flex-1 text-foreground">
+      <View class="flex-1 text-foreground font-sans">
         <Toaster />
         <PlayerScreen onExit={() => win.close()} />
       </View>

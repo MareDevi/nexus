@@ -79,25 +79,28 @@ export function HomeSkeleton() {
         class="w-full bg-muted/20 justify-end px-8 pb-12"
         style={{ height: heroH() }}
       >
-        <View class="gap-3.5">
+        <View class="w-full gap-3.5">
           <Skeleton
             class="rounded-sm"
             style={{
-              width: uiLayout.skeleton.heroMetaWidth,
+              width: "100%",
+              maxWidth: uiLayout.skeleton.heroMetaWidth,
               height: uiLayout.skeleton.heroMetaHeight,
             }}
           />
           <Skeleton
             class="rounded-md"
             style={{
-              width: uiLayout.skeleton.heroTitleWidth,
+              width: "100%",
+              maxWidth: uiLayout.skeleton.heroTitleWidth,
               height: uiLayout.skeleton.heroTitleHeight,
             }}
           />
           <Skeleton
             class="rounded-sm"
             style={{
-              width: uiLayout.skeleton.heroOverviewWidth,
+              width: "100%",
+              maxWidth: uiLayout.skeleton.heroOverviewWidth,
               height: uiLayout.skeleton.heroOverviewHeight,
             }}
           />
@@ -180,29 +183,33 @@ export function DetailSkeleton() {
             <Skeleton
               class="rounded-md"
               style={{
-                width: uiLayout.skeleton.heroTitleWidth,
+                width: "100%",
+                maxWidth: uiLayout.skeleton.heroTitleWidth,
                 height: uiLayout.skeleton.heroTitleHeight,
               }}
             />
             <Skeleton
               class="rounded-sm"
               style={{
-                width: uiLayout.skeleton.heroMetaWidth,
+                width: "100%",
+                maxWidth: uiLayout.skeleton.heroMetaWidth,
                 height: uiLayout.skeleton.heroMetaHeight,
               }}
             />
-            <View class="gap-2 pt-1">
+            <View class="w-full gap-2 pt-1">
               <Skeleton
                 class="rounded-sm"
                 style={{
-                  width: uiLayout.skeleton.detailOverviewWidth,
+                  width: "100%",
+                  maxWidth: uiLayout.skeleton.detailOverviewWidth,
                   height: uiLayout.skeleton.heroOverviewHeight,
                 }}
               />
               <Skeleton
                 class="rounded-sm"
                 style={{
-                  width: uiLayout.skeleton.detailOverviewShortWidth,
+                  width: "100%",
+                  maxWidth: uiLayout.skeleton.detailOverviewShortWidth,
                   height: uiLayout.skeleton.heroOverviewHeight,
                 }}
               />

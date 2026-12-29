@@ -138,12 +138,21 @@ export function HomeScreen(props: HomeScreenProps) {
     },
   });
 
-  carousel.setScrolledAway(browsePosition.home > heroHeight() * uiLayout.heroBanner.scrollPauseRatio);
+  const heroScrollY = signal(browsePosition.home);
+
   effect(() => {
     carousel.setItemCount(featuredItems().length);
   });
   effect(() => {
     carousel.setFocused(lifecycle() === "active");
+  });
+  effect(() => {
+    carousel.setScrolledAway(heroScrollY() > heroHeight() * uiLayout.heroBanner.scrollPauseRatio);
+  });
+  effect(() => {
+    if (showHomeSkeleton() || !activeHero()) {
+      carousel.setHovered(false);
+    }
   });
   const stopCarousel = carousel.start();
   cleanup(stopCarousel);
@@ -168,7 +177,7 @@ export function HomeScreen(props: HomeScreenProps) {
       contentOffset={{ y: browsePosition.home }}
       onScroll={e => {
         browsePosition.home = e.offset.y;
-        carousel.setScrolledAway(e.offset.y > heroHeight() * uiLayout.heroBanner.scrollPauseRatio);
+        heroScrollY.set(e.offset.y);
         notifyPageScroll();
         props.onScrolledChange?.(e.offset.y > uiLayout.scrollThreshold);
       }}

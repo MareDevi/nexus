@@ -11,10 +11,10 @@ pub struct SystemFonts;
 
 #[module]
 impl SystemFonts {
-    /// Returns deduplicated, case-insensitively sorted system font family names.
-    /// Gracefully returns an empty list if enumeration fails on the host OS.
-    pub fn list_families() -> Vec<String> {
-        query_host_font_families().unwrap_or_default()
+    /// Returns deduplicated, case-insensitively sorted system font family names
+    /// on a background worker thread so UI rendering never stalls.
+    pub async fn list_families() -> Vec<String> {
+        crate::blocking::run_on_thread(|| query_host_font_families().unwrap_or_default()).await
     }
 }
 
@@ -44,19 +44,25 @@ fn query_host_font_families() -> Option<Vec<String>> {
         use std::os::windows::process::CommandExt;
 
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let out = Command::new("reg")
-            .args([
-                "query",
-                r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .ok()?;
-        if !out.status.success() {
+        let mut combined = String::new();
+        for key in [
+            r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts",
+            r"HKCU\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts",
+        ] {
+            if let Ok(out) = Command::new("reg")
+                .args(["query", key])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                && out.status.success()
+            {
+                combined.push_str(&String::from_utf8_lossy(&out.stdout));
+                combined.push('\n');
+            }
+        }
+        if combined.is_empty() {
             return None;
         }
-        let text = String::from_utf8_lossy(&out.stdout);
-        Some(parse_windows_reg_fonts(&text))
+        Some(parse_windows_reg_fonts(&combined))
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
@@ -65,16 +71,20 @@ fn query_host_font_families() -> Option<Vec<String>> {
     }
 }
 
+fn insert_family(seen: &mut BTreeMap<String, String>, raw: &str) {
+    let trimmed = raw.trim().trim_matches('"');
+    if trimmed.is_empty() || trimmed.starts_with('.') || trimmed.contains('\u{FFFD}') {
+        return;
+    }
+    let key = trimmed.to_lowercase();
+    seen.entry(key).or_insert_with(|| trimmed.to_owned());
+}
+
 pub(crate) fn parse_fc_list_output(raw: &str) -> Vec<String> {
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
     for line in raw.lines() {
         for part in line.split(',') {
-            let trimmed = part.trim().trim_matches('"');
-            if trimmed.is_empty() || trimmed.starts_with('.') {
-                continue;
-            }
-            let key = trimmed.to_ascii_lowercase();
-            seen.entry(key).or_insert_with(|| trimmed.to_owned());
+            insert_family(&mut seen, part);
         }
     }
     seen.into_values().collect()
@@ -93,11 +103,10 @@ pub(crate) fn parse_macos_font_list(raw: &str) -> Vec<String> {
         if trimmed.eq_ignore_ascii_case("System Fonts:") {
             break;
         }
-        if !in_families || trimmed.is_empty() || trimmed.starts_with('.') {
+        if !in_families {
             continue;
         }
-        let key = trimmed.to_ascii_lowercase();
-        seen.entry(key).or_insert_with(|| trimmed.to_owned());
+        insert_family(&mut seen, trimmed);
     }
     seen.into_values().collect()
 }
@@ -115,11 +124,7 @@ pub(crate) fn parse_windows_reg_fonts(raw: &str) -> Vec<String> {
                 name = stripped.trim();
             }
         }
-        if name.is_empty() {
-            continue;
-        }
-        let key = name.to_ascii_lowercase();
-        seen.entry(key).or_insert_with(|| name.to_owned());
+        insert_family(&mut seen, name);
     }
     seen.into_values().collect()
 }
@@ -130,7 +135,7 @@ mod tests {
 
     #[test]
     fn parses_and_deduplicates_fc_list_families() {
-        let sample = "Noto Sans CJK SC,Noto Sans CJK SC Regular\nInter\ninter\n.LastResort\nJetBrains Mono,JetBrains Mono NL\n";
+        let sample = "Noto Sans CJK SC,Noto Sans CJK SC Regular\nInter\ninter\n.LastResort\nBad\u{FFFD}Font\nJetBrains Mono,JetBrains Mono NL\n";
         let list = parse_fc_list_output(sample);
         assert_eq!(
             list,

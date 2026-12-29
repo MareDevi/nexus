@@ -42,6 +42,8 @@ export interface ThemePreset {
   readonly name: string;
   readonly description: string;
   readonly swatches: readonly [string, string, string];
+  readonly supportsLight?: boolean;
+  readonly supportsDark?: boolean;
   readonly cssVars: {
     readonly theme?: Record<string, string | number>;
     readonly light: Record<string, string>;
@@ -400,28 +402,40 @@ export function parseCustomThemeJson(raw: string): ThemePreset {
 
   const light = cssVars.light as Record<string, unknown> | undefined;
   const dark = cssVars.dark as Record<string, unknown> | undefined;
-  if (!light || typeof light !== "object" || !dark || typeof dark !== "object") {
+  const hasLight = Boolean(light && typeof light === "object");
+  const hasDark = Boolean(dark && typeof dark === "object");
+  if (!hasLight && !hasDark) {
     throw new Error(t("theme.missingThemes"));
   }
 
   const cleanLight: Record<string, string> = {};
   const cleanDark: Record<string, string> = {};
 
-  for (const [k, v] of Object.entries(light)) {
-    if (typeof v === "string") cleanLight[k] = v;
+  if (hasLight) {
+    for (const [k, v] of Object.entries(light!)) {
+      if (typeof v === "string") cleanLight[k] = v;
+    }
+    for (const token of REQUIRED_SEMANTIC_TOKENS) {
+      if (!cleanLight[token]) {
+        throw new Error(t("theme.missingLightToken", { token }));
+      }
+    }
   }
-  for (const [k, v] of Object.entries(dark)) {
-    if (typeof v === "string") cleanDark[k] = v;
+  if (hasDark) {
+    for (const [k, v] of Object.entries(dark!)) {
+      if (typeof v === "string") cleanDark[k] = v;
+    }
+    for (const token of REQUIRED_SEMANTIC_TOKENS) {
+      if (!cleanDark[token]) {
+        throw new Error(t("theme.missingDarkToken", { token }));
+      }
+    }
   }
 
-  for (const token of REQUIRED_SEMANTIC_TOKENS) {
-    if (!cleanLight[token]) {
-      throw new Error(t("theme.missingLightToken", { token }));
-    }
-    if (!cleanDark[token]) {
-      throw new Error(t("theme.missingDarkToken", { token }));
-    }
-  }
+  const fallback = BUILTIN_THEME_PRESETS[0];
+  const resolvedLight = hasLight ? cleanLight : { ...fallback.cssVars.light };
+  const resolvedDark = hasDark ? cleanDark : { ...fallback.cssVars.dark };
+  const swatchSource = hasDark ? resolvedDark : resolvedLight;
 
   return {
     id,
@@ -430,10 +444,12 @@ export function parseCustomThemeJson(raw: string): ThemePreset {
       typeof obj.description === "string" && obj.description.trim()
         ? obj.description.trim()
         : t("theme.customDescription"),
-    swatches: [cleanDark.background, cleanDark.card, cleanDark.primary],
+    swatches: [swatchSource.background, swatchSource.card, swatchSource.primary],
+    supportsLight: hasLight,
+    supportsDark: hasDark,
     cssVars: {
-      light: cleanLight,
-      dark: cleanDark,
+      light: resolvedLight,
+      dark: resolvedDark,
     },
   };
 }

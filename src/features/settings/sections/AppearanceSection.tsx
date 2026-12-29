@@ -192,7 +192,7 @@ export function AppearanceSection() {
             title={t("settings.lightPaletteTitle")}
             subtitle={t("settings.lightPaletteHint")}
             tone="light"
-            presets={presets()}
+            presets={presets().filter((p) => p.supportsLight !== false)}
             activeId={activeLightPaletteId()}
             onSelect={handleLightPalette}
           />
@@ -200,7 +200,7 @@ export function AppearanceSection() {
             title={t("settings.darkPaletteTitle")}
             subtitle={t("settings.darkPaletteHint")}
             tone="dark"
-            presets={presets()}
+            presets={presets().filter((p) => p.supportsDark !== false)}
             activeId={activeDarkPaletteId()}
             onSelect={handleDarkPalette}
           />

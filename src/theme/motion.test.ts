@@ -2,6 +2,7 @@ import { signal } from "nsh";
 import { expect, test } from "nsh/test";
 import {
   duration,
+  heroDotFillStyle,
   heroDotStyle,
   overlayMotion,
   posterInnerStyle,
@@ -18,6 +19,7 @@ test("reducedMotion zeroes transition durations and suppresses transform offsets
     expect(reducedMotion()).toBe(true);
     expect(transition().transitionDuration).toBe(0);
     expect(heroDotStyle(true).transitionDuration).toBe(0);
+    expect(heroDotFillStyle(0.35)).toMatchObject({ width: "100%", transitionDuration: 0 });
     expect(posterInnerStyle(true, false)).toEqual({
       transitionProperty: "opacity",
       transitionDuration: 0,
@@ -25,6 +27,8 @@ test("reducedMotion zeroes transition durations and suppresses transform offsets
     expect(scrubTrackStyle(true)).toEqual({});
 
     reduceAppMotion.set(false);
+    expect(heroDotFillStyle(0)).toMatchObject({ width: "0%", transitionDuration: 0 });
+    expect(heroDotFillStyle(0.5)).toMatchObject({ width: "50%", transitionDuration: 120 });
     expect(posterInnerStyle(true, false)).toMatchObject({
       transform: [{ translateY: -3 }, { scale: 1.025 }],
     });

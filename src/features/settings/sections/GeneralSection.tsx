@@ -9,7 +9,7 @@ export function GeneralSection() {
     <View class="gap-6">
       <View class="gap-1">
         <Text class="text-foreground font-semibold text-xl">{t("settings.navLanguageMotion")}</Text>
-        <Text class="text-muted-foreground text-xs">{t("settings.generalDescription")}</Text>
+        <Text class="text-muted-foreground text-xs">{t("settings.subDescLanguageMotion")}</Text>
       </View>
 
       <View class="border-t border-border/70 pt-5 gap-5">

@@ -2,6 +2,7 @@ import { appInfo, Clipboard, openUrl, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Button, toast } from "nsh-shadcn";
 import { DeviceInfo } from "nexus-native";
+import { MpvInfo } from "nexus-mpv";
 import { NexusBrand } from "../../../components/NexusBrand";
 
 const REPO_URL = "https://github.com/MareDevi/nexus";
@@ -15,10 +16,12 @@ export function AboutSection() {
   const platform = DeviceInfo.platform();
   const arch = DeviceInfo.arch();
   const buildMode = info.development ? "Development" : "Release";
+  const mpvVersion = MpvInfo.apiVersion();
 
   const envLines = [
     `${appName} v${version} (build ${build})`,
     `Platform: ${platform} (${arch})`,
+    `mpv: ${mpvVersion}`,
     `Build: ${buildMode}`,
   ];
 
@@ -67,6 +70,10 @@ export function AboutSection() {
           <View class="flex-row items-center justify-between py-2 border-b border-border/50">
             <Text class="text-muted-foreground text-xs">{t("settings.aboutPlatformLabel")}</Text>
             <Text class="text-foreground text-xs font-mono">{`${platform} / ${arch}`}</Text>
+          </View>
+          <View class="flex-row items-center justify-between py-2 border-b border-border/50">
+            <Text class="text-muted-foreground text-xs">{t("settings.aboutMpvLabel")}</Text>
+            <Text class="text-foreground text-xs font-mono">{mpvVersion}</Text>
           </View>
           <View class="flex-row items-center justify-between py-2 border-b border-border/50">
             <Text class="text-muted-foreground text-xs">{t("settings.aboutBuildModeLabel")}</Text>

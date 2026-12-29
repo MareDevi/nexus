@@ -24,15 +24,17 @@ import {
 
 let cachedSystemFonts: string[] | null = null;
 
-function getSystemFonts(): string[] {
-  if (cachedSystemFonts === null) {
-    try {
-      cachedSystemFonts = SystemFonts.listFamilies();
-    } catch {
-      cachedSystemFonts = [];
-    }
+async function loadSystemFonts(): Promise<string[]> {
+  if (cachedSystemFonts !== null && cachedSystemFonts.length > 0) {
+    return cachedSystemFonts;
   }
-  return cachedSystemFonts;
+  try {
+    const list = await SystemFonts.listFamilies();
+    cachedSystemFonts = list;
+    return list;
+  } catch {
+    return [];
+  }
 }
 
 function FontFamilyPicker(props: {
@@ -46,13 +48,13 @@ function FontFamilyPicker(props: {
   const query = signal("");
   const pickerOpen = signal(false);
 
-  const filtered = () => {
+  const matched = () => {
     const q = query().trim().toLowerCase();
-    if (!q) return props.families.slice(0, uiLayout.settingsPage.fontListLimit);
-    return props.families
-      .filter((f) => f.toLowerCase().includes(q))
-      .slice(0, uiLayout.settingsPage.fontListLimit);
+    if (!q) return props.families;
+    return props.families.filter((f) => f.toLowerCase().includes(q));
   };
+
+  const filtered = () => matched().slice(0, uiLayout.settingsPage.fontListLimit);
 
   return (
     <View class="gap-2.5">
@@ -150,6 +152,13 @@ function FontFamilyPicker(props: {
                 <Text class="text-muted-foreground text-xs px-2.5 py-2">
                   {t("settings.fontNoMatch")}
                 </Text>
+              ) : matched().length > uiLayout.settingsPage.fontListLimit ? (
+                <Text class="text-muted-foreground text-xs px-2.5 py-1.5">
+                  {t("settings.fontListTruncated", {
+                    shown: uiLayout.settingsPage.fontListLimit,
+                    total: matched().length,
+                  })}
+                </Text>
               ) : null}
             </View>
           </Scroll>
@@ -165,7 +174,8 @@ function fontScaleLabel(scale: FontScalePreference): string {
 }
 
 export function TypographySection() {
-  const families = getSystemFonts();
+  const families = signal<string[]>(cachedSystemFonts ?? []);
+  void loadSystemFonts().then((list) => families.set(list));
 
   function handleUiFont(family: string | null) {
     setUiFontFamilyPreference(family);
@@ -203,7 +213,7 @@ export function TypographySection() {
           hint={t("settings.uiFontHint")}
           value={uiFontFamily()}
           placeholder={t("settings.fontSearchPlaceholder")}
-          families={families}
+          families={families()}
           onChange={handleUiFont}
         />
 
@@ -212,7 +222,7 @@ export function TypographySection() {
           hint={t("settings.monoFontHint")}
           value={monoFontFamily()}
           placeholder={t("settings.fontSearchPlaceholder")}
-          families={families}
+          families={families()}
           onChange={handleMonoFont}
         />
       </View>
