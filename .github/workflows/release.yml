@@ -17,7 +17,7 @@ on:
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -26,6 +26,9 @@ concurrency:
 jobs:
   resolve-version:
     name: Resolve Release Version
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -57,8 +60,17 @@ jobs:
             SHOULD_PUBLISH="$PUBLISH_INPUT"
           fi
 
-          if [ "$APP_VERSION" != "$MANIFEST_VERSION" ]; then
-            echo "::warning::Release version ($APP_VERSION) differs from nsh.json version ($MANIFEST_VERSION); overriding via --app-version."
+          if [[ ! "$APP_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+            echo "::error::Expected a release version such as 1.0.0 or 1.0.0-rc.1"
+            exit 1
+          fi
+          if [[ "$SHOULD_PUBLISH" == true && "$GITHUB_REF" != "refs/tags/$TAG_NAME" ]]; then
+            echo "::error::Publishing requires running on the matching existing tag"
+            exit 1
+          fi
+          if [[ "$APP_VERSION" != *-* && "$APP_VERSION" != "$MANIFEST_VERSION" ]]; then
+            echo "::error::Stable version must match nsh.json"
+            exit 1
           fi
 
           if [[ "$APP_VERSION" == *-* ]]; then
@@ -71,6 +83,21 @@ jobs:
           echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
           echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Check release configuration and CI before publishing
+        if: steps.meta.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_SIGNING_KEY: ${{ secrets.NSH_UPDATE_SECRET_KEY != '' && vars.NSH_UPDATE_PUBLIC_KEY != '' }}
+          HAS_AUR: ${{ secrets.AUR_SSH_PRIVATE_KEY != '' && vars.AUR_USERNAME != '' && vars.AUR_EMAIL != '' }}
+          PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+        run: |
+          [[ "$HAS_SIGNING_KEY" == true ]] || { echo "::error::Missing NSH signing configuration"; exit 1; }
+          if [[ "$PRERELEASE" == false ]]; then
+            [[ "$HAS_AUR" == true ]] || { echo "::error::Missing AUR publisher configuration"; exit 1; }
+            status=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --branch main --event push --limit 1 --json conclusion --jq '.[0].conclusion')
+            [[ "$status" == success ]] || { echo "::error::Wait for main CI on this commit"; exit 1; }
+          fi
 
   package-linux:
     name: Package Linux (.tar.gz, AppImage, .deb, .rpm)
@@ -448,6 +475,8 @@ jobs:
           if-no-files-found: error
 
   publish-release:
+    permissions:
+      contents: write
     name: Publish GitHub Release
     needs:
       - resolve-version
@@ -478,22 +507,82 @@ jobs:
           name: nexus-${{ needs.resolve-version.outputs.version }}-release
           path: release-assets/*
 
-      - name: Publish GitHub Release
+      - name: Publish verified release
         if: needs.resolve-version.outputs.should_publish == 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.resolve-version.outputs.tag }}
-          name: Nexus ${{ needs.resolve-version.outputs.tag }}
-          prerelease: ${{ needs.resolve-version.outputs.is_prerelease == 'true' }}
-          generate_release_notes: true
-          body: |
-            ### Verification
-            ```sh
-            sha256sum -c SHA256SUMS.txt --ignore-missing
-            ```
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.resolve-version.outputs.tag }}
+          PRERELEASE: ${{ needs.resolve-version.outputs.is_prerelease }}
+        working-directory: release-assets
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          cat > "$RUNNER_TEMP/notes.md" <<'EOF'
+          **Windows x64** · Run the Setup.exe installer (recommended) or extract the entire portable ZIP into a new folder and start Nexus.exe. Includes libmpv 0.42.0 (LGPL). Upgrade from beta manually once. Keep personal files outside this folder.
 
-            ### Runtime & License Notes
-            - **Linux (`x86_64`)**: Requires GTK 4.16+ and `libmpv` (including the AppImage, which uses the host GTK 4 and `libmpv`; use Flatpak when a `.flatpak` bundle is available on older-GTK distributions).
-            - **Windows (`x64`)**: Experimental portable `.zip` with `libmpv 0.42.0` (LGPL) bundled beside `Nexus.exe`. Extract and run `Nexus.exe`.
-            - Nexus source code is licensed under MIT; bundled shaders and dynamically linked / bundled system libraries (`libmpv`, `GTK 4`) remain under their respective upstream open-source licenses (see `assets/shaders/THIRD_PARTY_LICENSES.md`).
-          files: release-assets/*
+          **Linux x86_64** · GTK 4.16+ and libmpv are required, including for AppImage. Upgrade AppImage manually. A Flatpak manifest alone is not an installable bundle.
+
+          Check downloaded files with `sha256sum -c SHA256SUMS.txt --ignore-missing`. Nexus is MIT licensed. See THIRD_PARTY_LICENSES.md for shader licenses.
+          EOF
+          gh release create "$TAG" --draft --verify-tag --title "Nexus $TAG" --generate-notes \
+            --notes-file "$RUNNER_TEMP/notes.md" --prerelease="$PRERELEASE" ./*
+          gh release view "$TAG" --json assets --jq '.assets[] | [.name, .digest] | @tsv' > "$RUNNER_TEMP/uploaded"
+          for file in *; do
+            grep -Fx "$file"$'\t'"sha256:$(sha256sum "$file" | cut -d' ' -f1)" "$RUNNER_TEMP/uploaded"
+          done
+          if [[ "$PRERELEASE" == true ]]; then
+            gh release edit "$TAG" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$TAG" --draft=false --latest
+            test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$TAG"
+            for file in latest.json latest.json.sig; do
+              curl -fsSL --retry 4 --retry-all-errors "https://github.com/$GH_REPO/releases/latest/download/$file" | cmp - "$file"
+            done
+          fi
+
+  publish-aur:
+    needs: [resolve-version, publish-release]
+    if: needs.resolve-version.outputs.should_publish == 'true' && needs.resolve-version.outputs.is_prerelease == 'false'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [nexus-player-bin, nexus-player-git]
+    concurrency: aur-${{ matrix.package }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-arch
+          path: arch
+      - name: Verify published inputs and skip unchanged VCS recipes
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.resolve-version.outputs.tag }}
+          PKG: ${{ matrix.package }}
+        run: |
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$TAG"
+          if [[ "$PKG" == nexus-player-bin ]]; then
+            cp arch/PKGBUILD PKGBUILD
+            file="Nexus-${TAG#v}-linux-x86_64.tar.gz"
+            gh release download "$TAG" -p "$file"
+            grep -Fx "sha256sums=('$(sha256sum "$file" | cut -d' ' -f1)')" PKGBUILD
+          else
+            cp arch/PKGBUILD.git PKGBUILD
+            if git clone --depth=1 "https://aur.archlinux.org/$PKG.git" previous && [[ -f previous/PKGBUILD ]]; then
+              if diff -I '^pkgver=' previous/PKGBUILD PKGBUILD; then
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+              fi
+            fi
+          fi
+      - name: Publish PKGBUILD and .SRCINFO
+        if: steps.prepare.outputs.skip != 'true'
+        uses: KSXGitHub/github-actions-deploy-aur@084b0d9b15415bf9cdb65d44dad1efe37a354050 # v4.2.0
+        with:
+          pkgname: ${{ matrix.package }}
+          pkgbuild: ./PKGBUILD
+          commit_username: ${{ vars.AUR_USERNAME }}
+          commit_email: ${{ vars.AUR_EMAIL }}
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: "Update ${{ matrix.package }} for ${{ needs.resolve-version.outputs.tag }}"
