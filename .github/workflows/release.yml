@@ -168,7 +168,7 @@ jobs:
 
       - name: Package .rpm
         run: |
-          nsh package --target linux --app-version "$APP_VERSION" --format rpm --out dist/rpm
+          bash scripts/linux-packages.sh dist/deb/*.deb dist/rpm
 
       - name: Collect and normalize release artifacts
         run: |
@@ -184,7 +184,10 @@ jobs:
           test -n "$DEB" || { echo "Missing .deb artifact"; exit 1; }
           test -n "$RPM" || { echo "Missing .rpm artifact"; exit 1; }
 
-          cp "$TARBALL" "dist/release/Nexus-${APP_VERSION}-linux-x86_64.tar.gz"
+          mkdir -p dist/with-licenses
+          tar -xzf "$TARBALL" -C dist/with-licenses
+          cp LICENSE assets/shaders/THIRD_PARTY_LICENSES.md dist/with-licenses/Nexus/
+          tar -czf "dist/release/Nexus-${APP_VERSION}-linux-x86_64.tar.gz" -C dist/with-licenses Nexus
           cp "$APPIMAGE" "dist/release/Nexus-${APP_VERSION}-linux-x86_64.AppImage"
           cp "$DEB" "dist/release/Nexus-${APP_VERSION}-linux-x86_64.deb"
           cp "$RPM" "dist/release/Nexus-${APP_VERSION}-linux-x86_64.rpm"
@@ -292,7 +295,7 @@ jobs:
 
           MANIFEST_FILES="$(find dist/flatpak -maxdepth 3 -type f \( -name '*.yml' -o -name '*.yaml' -o -name '*.json' \) || true)"
           if [ -n "$MANIFEST_FILES" ]; then
-            tar -czf "dist/flatpak-release/Nexus-${APP_VERSION}-flatpak-manifest.tar.gz" -C dist/flatpak .
+            tar -czf "dist/flatpak-release/Nexus-${APP_VERSION}-flatpak-manifest.tar.gz" -C dist/flatpak flatpak Nexus.tar.gz
           fi
 
           test -n "$(ls -A dist/flatpak-release)" || { echo "No Flatpak bundle or manifest produced"; exit 1; }
