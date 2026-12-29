@@ -39,6 +39,7 @@ import {
   probeRoute,
   probeServerRoutes,
   recordRoutePlaybackFailure,
+  recordRouteThroughputSample,
   resolveActiveRoute,
   rewriteUrlBase,
   selectBestRoute,
@@ -74,6 +75,7 @@ import {
   clearPreloadedNext,
   consumePreloadedNext,
   createNativeTransportHooks,
+  preloadedNextState,
   prepareNextEpisodePreload,
   releaseTransportStream,
   shouldTriggerNextPreload,
@@ -251,6 +253,7 @@ let nextEpisodeTimer: ReturnType<typeof setInterval> | null = null;
 let trackerSyncedForSession = false;
 let endingSession = false;
 let lastSample: { position: number; time: number } | null = null;
+let lastThroughputSample: { cacheBytes: number; positionSeconds: number; timeMs: number } | null = null;
 
 export function getActivePlaybackTask(): PlaybackTask | null {
   return activeTask;
@@ -258,6 +261,7 @@ export function getActivePlaybackTask(): PlaybackTask | null {
 
 export function notePlayerSeek(): void {
   lastSample = null;
+  lastThroughputSample = null;
   if (playerRecoveryState().phase !== "idle") {
     playerRecoveryState.set(resetRecoveryState());
   }
@@ -530,11 +534,65 @@ export function isCurrentOutputEvent(ev: MpvOutputEvent): boolean {
   return !endingSession && Boolean(playerPlan()) && isCurrentPlaybackEvent(ev);
 }
 
-export function applyMpvStats(ev: MpvStatsEvent): boolean {
+export function applyMpvStats(ev: MpvStatsEvent, nowMs = Date.now()): boolean {
   if (endingSession || !playerPlan() || !isCurrentPlaybackEvent(ev)) {
     return false;
   }
   playerStats.set(ev);
+
+  // Sample sustainable route throughput only during active direct playback
+  // (exclude paused state, scrubbing, route switching, proxy cache hits, and prefetch contention).
+  const task = activeTask;
+  const item = playerCurrentItem();
+  const unreliable =
+    !task ||
+    playerPaused() ||
+    playerScrubPreview() !== null ||
+    playerRouteSwitching() ||
+    activeTransportStreamId !== null ||
+    preloadedNextState()?.status === "caching" ||
+    !Number.isFinite(ev.cacheBytes) ||
+    ev.cacheBytes < 0;
+
+  if (unreliable) {
+    lastThroughputSample = null;
+    return true;
+  }
+
+  const positionSeconds = playerPosition();
+  const prev = lastThroughputSample;
+  if (!prev || nowMs <= prev.timeMs) {
+    lastThroughputSample = { cacheBytes: ev.cacheBytes, positionSeconds, timeMs: nowMs };
+    return true;
+  }
+
+  const elapsedSec = (nowMs - prev.timeMs) / 1000;
+  if (elapsedSec < 0.8) {
+    return true;
+  }
+
+  const deltaCacheBytes = ev.cacheBytes - prev.cacheBytes;
+  const activeSource = item?.MediaSources?.find((s) => s.Id === task.mediaSourceId);
+  const mediaBitrateBps =
+    typeof activeSource?.Bitrate === "number" && Number.isFinite(activeSource.Bitrate) && activeSource.Bitrate > 0
+      ? activeSource.Bitrate
+      : 0;
+  const advancedSec = Math.max(0, positionSeconds - prev.positionSeconds);
+  const consumedBytes = mediaBitrateBps > 0 ? (advancedSec * mediaBitrateBps) / 8 : 0;
+  const effectiveBytes = deltaCacheBytes + consumedBytes;
+  lastThroughputSample = { cacheBytes: ev.cacheBytes, positionSeconds, timeMs: nowMs };
+
+  if (effectiveBytes >= 256 * 1024) {
+    const mbps = (effectiveBytes * 8) / (elapsedSec * 1_000_000);
+    if (Number.isFinite(mbps) && mbps >= 0.5 && mbps <= 2000) {
+      const server = resolveServerForSource(task.sourceRef);
+      if (server) {
+        const route = resolveActiveRoute(server);
+        recordRouteThroughputSample(task.sourceRef.sourceId, route.id, mbps, nowMs);
+      }
+    }
+  }
+
   return true;
 }
 
@@ -1479,6 +1537,7 @@ async function clearPlaybackSession(generation: number): Promise<void> {
   }
   endingSession = true;
   lastSample = null;
+  lastThroughputSample = null;
   playerScrubPreview.set(null);
   clearOsdHideTimer();
   clearNextEpisodeTimer();

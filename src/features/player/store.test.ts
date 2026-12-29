@@ -16,6 +16,7 @@ import {
   resetAccountGenerations,
 } from "../../lib/emby/sourceSession";
 import {
+  getRouteMetrics,
   resetRouteRuntimeState,
   setActiveRouteForServer,
 } from "../../lib/mediabrowser/routes";
@@ -1207,6 +1208,141 @@ test("proxy-stream route failover updates upstream via updateUpstream or falls b
   } finally {
     await stopPlaybackSession();
     clearPreloadedNext();
+    resetPlaybackStoreDepsForTest();
+    deleteCredential(credId);
+    cleanupTestSources([srvId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("applyMpvStats records route throughput during active direct playback and skips paused samples", async () => {
+  const srvId = `test-tp-${crypto.randomUUID()}`;
+  const credId = crypto.randomUUID();
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+
+  try {
+    expect(saveCredential(credId, { type: "token", token: "tok-tp" })).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvId,
+        externalId: `ext-${srvId}`,
+        kind: "emby",
+        name: "Throughput Server",
+        url: "https://tp.example.com",
+        routes: [{ id: "primary", name: "Primary", url: "https://tp.example.com" }],
+        userId: "u-tp",
+        username: "tp",
+        credentialId: credId,
+      }),
+    ).toBe(true);
+
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async () => ({
+        PlaySessionId: "ps-tp",
+        MediaSources: [{ Id: "ms-tp", Bitrate: 20_000_000, MediaStreams: [] }],
+      }),
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [],
+      createPlaybackReporter: () => ({
+        start: async () => {},
+        reportEvent: async () => {},
+        stop: async () => {},
+      }),
+    });
+
+    const item = {
+      Id: "item-tp",
+      Name: "Throughput Movie",
+      Type: "Movie",
+      RunTimeTicks: 36_000_000_000,
+      MediaSources: [{ Id: "ms-tp", Bitrate: 20_000_000, MediaStreams: [] }],
+    };
+
+    const plan = await startPlaybackSession(item, {
+      fromStart: true,
+      targetSource: {
+        sourceId: srvId,
+        sourceName: "Throughput Server",
+        serverKind: "emby",
+        userId: "u-tp",
+      },
+    });
+    expect(plan).not.toBeNull();
+    const diagId = playbackDiagnosticId();
+    const loadGen = playerLoadGeneration();
+
+    // Paused samples must not record throughput
+    applyMpvState({
+      diagnosticId: diagId,
+      loadGeneration: loadGen,
+      position: 10,
+      duration: 3600,
+      paused: true,
+      eof: false,
+      buffering: false,
+      bufferPercent: 100,
+      cacheDuration: 30,
+      volume: 100,
+      muted: false,
+      speed: 1,
+    });
+    const sampleWidth = 3840;
+    const sampleHeight = 2160;
+    const statsBase = {
+      diagnosticId: diagId,
+      loadGeneration: loadGen,
+      videoCodec: "hevc",
+      width: sampleWidth,
+      height: sampleHeight,
+      fps: 24,
+      hwdec: "vaapi",
+      droppedFrames: 0,
+      audioCodec: "eac3",
+    };
+
+    applyMpvStats({ ...statsBase, cacheBytes: 4 * 1024 * 1024 }, 1000);
+    applyMpvStats({ ...statsBase, cacheBytes: 12 * 1024 * 1024 }, 2500);
+    expect(getRouteMetrics(srvId, "primary")?.throughputMbps).toBeUndefined();
+
+    // Resume playback and feed two stats samples 1s apart (+4 MiB cache growth + 20 Mbps media consumption)
+    applyMpvState({
+      diagnosticId: diagId,
+      loadGeneration: loadGen,
+      position: 10,
+      duration: 3600,
+      paused: false,
+      eof: false,
+      buffering: false,
+      bufferPercent: 100,
+      cacheDuration: 30,
+      volume: 100,
+      muted: false,
+      speed: 1,
+    });
+    applyMpvStats({ ...statsBase, cacheBytes: 12 * 1024 * 1024 }, 3000);
+    applyMpvState({
+      diagnosticId: diagId,
+      loadGeneration: loadGen,
+      position: 11,
+      duration: 3600,
+      paused: false,
+      eof: false,
+      buffering: false,
+      bufferPercent: 100,
+      cacheDuration: 31,
+      volume: 100,
+      muted: false,
+      speed: 1,
+    });
+    applyMpvStats({ ...statsBase, cacheBytes: 16 * 1024 * 1024 }, 4000);
+
+    const sampled = getRouteMetrics(srvId, "primary")?.throughputMbps;
+    expect(typeof sampled).toBe("number");
+    expect((sampled ?? 0) > 40).toBe(true);
+  } finally {
+    await stopPlaybackSession();
     resetPlaybackStoreDepsForTest();
     deleteCredential(credId);
     cleanupTestSources([srvId]);

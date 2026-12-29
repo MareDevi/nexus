@@ -1,5 +1,6 @@
 import { contentMotion, favoriteAccentMotion, staggeredReveal, transition } from "../../theme/motion";
 import { notifyPageScroll, uiLayout } from "../../theme/layout";
+import { MotionDialog } from "../../components/MotionDialog";
 import { MotionPopover } from "../../components/MotionPopover";
 import { t } from "nsh/i18n";
 import { sources as sourceAdapters } from "../../sources";
@@ -645,13 +646,9 @@ export function DetailScreen(props: DetailScreenProps) {
                             ) : null}
                             {showCompareToggle ? (
                               <Button
-                                label={
-                                  isCompareOpen
-                                    ? t("detail.hideCompareVersions")
-                                    : t("detail.compareVersions", {
-                                        count: decision.candidates.length,
-                                      })
-                                }
+                                label={t("detail.compareVersions", {
+                                  count: decision.candidates.length,
+                                })}
                                 size="sm"
                                 variant="outline"
                                 onPress={() => compareExpanded.set(!isCompareOpen)}
@@ -706,130 +703,163 @@ export function DetailScreen(props: DetailScreenProps) {
                           </View>
                         </View>
 
-                        {showCompareToggle && isCompareOpen ? (
-                          <View class="rounded-md border border-border bg-card/80 p-3 gap-2">
-                            {decision.candidates.map((ev) => {
-                              const cand = ev.candidate;
-                              const isSelected = decision.selected?.candidate.key === cand.key;
-                              const isPinned = Boolean(
-                                pinnedRef &&
-                                  pinnedRef.sourceId === cand.source.sourceId &&
-                                  pinnedRef.userId === cand.source.userId &&
-                                  pinnedRef.itemId === cand.itemId &&
-                                  pinnedRef.mediaSourceId === cand.mediaSourceId,
-                              );
-                              const videoSpec = [
-                                cand.video?.height ? `${cand.video.height}p` : "",
-                                cand.video?.dolbyVisionProfile
-                                  ? `DV ${cand.video.dolbyVisionProfile}`
-                                  : (cand.video?.videoRange ?? ""),
-                                cand.video?.codec?.toUpperCase() ?? "",
-                              ]
-                                .filter(Boolean)
-                                .join(" · ");
-                              const primaryCandAudio =
-                                cand.audioTracks.find((a) => a.isDefault) ?? cand.audioTracks[0];
-                              const audioSpec = primaryCandAudio
-                                ? [
-                                    primaryCandAudio.codec?.toUpperCase() ?? "",
-                                    primaryCandAudio.channels
-                                      ? `${primaryCandAudio.channels}ch`
-                                      : "",
-                                    primaryCandAudio.language ?? "",
-                                  ]
-                                    .filter(Boolean)
-                                    .join(" ")
-                                : "";
-                              const bitrateText = cand.totalBitrateMbps
-                                ? `${cand.totalBitrateMbps.toFixed(1)} Mbps`
-                                : "";
+                        {showCompareToggle ? (
+                          <MotionDialog
+                            open={isCompareOpen}
+                            label={t("detail.compareVersions", {
+                              count: decision.candidates.length,
+                            })}
+                            onOpenChange={(open) => compareExpanded.set(open)}
+                          >
+                            <View class="w-full max-w-2xl rounded-lg border border-border bg-card p-5 gap-4 shadow-lg">
+                              <View class="flex-row items-center justify-between gap-3">
+                                <View class="flex-1 min-w-0 gap-0.5">
+                                  <Text class="text-foreground font-semibold text-base line-clamp-1">
+                                    {t("detail.compareVersions", {
+                                      count: decision.candidates.length,
+                                    })}
+                                  </Text>
+                                  <Text class="text-muted-foreground text-xs line-clamp-1">
+                                    {playableTarget.Name}
+                                  </Text>
+                                </View>
+                                <Button
+                                  icon="x"
+                                  size="icon-sm"
+                                  variant="ghost"
+                                  accessibilityLabel={t("common.close")}
+                                  onPress={() => compareExpanded.set(false)}
+                                />
+                              </View>
 
-                              return (
-                                <View
-                                  class={
-                                    isSelected
-                                      ? "rounded-md border border-primary bg-muted/40 p-2.5 gap-1.5"
-                                      : "rounded-md border border-border/60 p-2.5 gap-1.5"
-                                  }
-                                >
-                                  <View class="flex-row items-center justify-between gap-2">
-                                    <View class="flex-1 min-w-0 gap-0.5">
-                                      <Text class="text-xs font-medium text-foreground line-clamp-1">
-                                        {[cand.source.sourceName, cand.label]
-                                          .filter(Boolean)
-                                          .join(" · ")}
-                                      </Text>
-                                      <Text class="text-xs text-muted-foreground line-clamp-1">
-                                        {[
-                                          videoSpec,
-                                          audioSpec,
-                                          bitrateText,
-                                          bandwidthLabel(ev.bandwidthStatus),
+                              <Scroll class="max-h-96" smoothWheel>
+                                <View class="gap-2 pr-1">
+                                  {decision.candidates.map((ev) => {
+                                    const cand = ev.candidate;
+                                    const isSelected = decision.selected?.candidate.key === cand.key;
+                                    const isPinned = Boolean(
+                                      pinnedRef &&
+                                        pinnedRef.sourceId === cand.source.sourceId &&
+                                        pinnedRef.userId === cand.source.userId &&
+                                        pinnedRef.itemId === cand.itemId &&
+                                        pinnedRef.mediaSourceId === cand.mediaSourceId,
+                                    );
+                                    const videoSpec = [
+                                      cand.video?.height ? `${cand.video.height}p` : "",
+                                      cand.video?.dolbyVisionProfile
+                                        ? `DV ${cand.video.dolbyVisionProfile}`
+                                        : (cand.video?.videoRange ?? ""),
+                                      cand.video?.codec?.toUpperCase() ?? "",
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · ");
+                                    const primaryCandAudio =
+                                      cand.audioTracks.find((a) => a.isDefault) ?? cand.audioTracks[0];
+                                    const audioSpec = primaryCandAudio
+                                      ? [
+                                          primaryCandAudio.codec?.toUpperCase() ?? "",
+                                          primaryCandAudio.channels
+                                            ? `${primaryCandAudio.channels}ch`
+                                            : "",
+                                          primaryCandAudio.language ?? "",
                                         ]
                                           .filter(Boolean)
-                                          .join(" · ")}
-                                      </Text>
-                                      {ev.constraintFailures.length > 0 ? (
-                                        <Text class="text-xs text-destructive">
-                                          {ev.constraintFailures.join(", ")}
-                                        </Text>
-                                      ) : null}
-                                    </View>
-                                    <View class="flex-row items-center gap-1.5">
-                                      <Button
-                                        label={
+                                          .join(" ")
+                                      : "";
+                                    const bitrateText = cand.totalBitrateMbps
+                                      ? `${cand.totalBitrateMbps.toFixed(1)} Mbps`
+                                      : "";
+
+                                    return (
+                                      <View
+                                        class={
                                           isSelected
-                                            ? t("detail.selectedVersion")
-                                            : t("detail.selectVersion")
+                                            ? "rounded-md border border-primary bg-muted/40 p-3 gap-1.5"
+                                            : "rounded-md border border-border/60 p-3 gap-1.5"
                                         }
-                                        size="sm"
-                                        variant={isSelected ? "secondary" : "outline"}
-                                        disabled={!ev.eligible || isSelected}
-                                        onPress={() => {
-                                          selectedSourceId.set(cand.mediaSourceId);
-                                          selectedAudioIdx.set(null);
-                                          selectedSubIdx.set(null);
-                                        }}
-                                      />
-                                      <Button
-                                        label={
-                                          isPinned
-                                            ? t("detail.unpinVersion")
-                                            : t("detail.pinVersion")
-                                        }
-                                        size="sm"
-                                        variant={isPinned ? "default" : "ghost"}
-                                        disabled={!canPinWork}
-                                        onPress={() => {
-                                          if (isPinned) {
-                                            if (clearPinnedWorkVersion(workKey)) {
-                                              toast(t("detail.versionUnpinnedToast"));
-                                            }
-                                          } else {
-                                            const ok = setPinnedWorkVersion(workKey, {
-                                              sourceId: cand.source.sourceId,
-                                              userId: cand.source.userId,
-                                              serverKind: cand.source.serverKind,
-                                              itemId: cand.itemId,
-                                              mediaSourceId: cand.mediaSourceId,
-                                            });
-                                            if (ok) {
-                                              toast(t("detail.versionPinnedToast"));
-                                            }
-                                          }
-                                        }}
-                                      />
-                                    </View>
-                                  </View>
+                                      >
+                                        <View class="flex-row items-center justify-between gap-2">
+                                          <View class="flex-1 min-w-0 gap-0.5">
+                                            <Text class="text-xs font-medium text-foreground line-clamp-1">
+                                              {[cand.source.sourceName, cand.label]
+                                                .filter(Boolean)
+                                                .join(" · ")}
+                                            </Text>
+                                            <Text class="text-xs text-muted-foreground line-clamp-1">
+                                              {[
+                                                videoSpec,
+                                                audioSpec,
+                                                bitrateText,
+                                                bandwidthLabel(ev.bandwidthStatus),
+                                              ]
+                                                .filter(Boolean)
+                                                .join(" · ")}
+                                            </Text>
+                                            {ev.constraintFailures.length > 0 ? (
+                                              <Text class="text-xs text-destructive">
+                                                {ev.constraintFailures.join(", ")}
+                                              </Text>
+                                            ) : null}
+                                          </View>
+                                          <View class="flex-row items-center gap-1.5 shrink-0">
+                                            <Button
+                                              label={
+                                                isSelected
+                                                  ? t("detail.selectedVersion")
+                                                  : t("detail.selectVersion")
+                                              }
+                                              size="sm"
+                                              variant={isSelected ? "secondary" : "outline"}
+                                              disabled={!ev.eligible || isSelected}
+                                              onPress={() => {
+                                                selectedSourceId.set(cand.mediaSourceId);
+                                                selectedAudioIdx.set(null);
+                                                selectedSubIdx.set(null);
+                                              }}
+                                            />
+                                            <Button
+                                              label={
+                                                isPinned
+                                                  ? t("detail.unpinVersion")
+                                                  : t("detail.pinVersion")
+                                              }
+                                              size="sm"
+                                              variant={isPinned ? "default" : "ghost"}
+                                              disabled={!canPinWork}
+                                              onPress={() => {
+                                                if (isPinned) {
+                                                  if (clearPinnedWorkVersion(workKey)) {
+                                                    toast(t("detail.versionUnpinnedToast"));
+                                                  }
+                                                } else {
+                                                  const ok = setPinnedWorkVersion(workKey, {
+                                                    sourceId: cand.source.sourceId,
+                                                    userId: cand.source.userId,
+                                                    serverKind: cand.source.serverKind,
+                                                    itemId: cand.itemId,
+                                                    mediaSourceId: cand.mediaSourceId,
+                                                  });
+                                                  if (ok) {
+                                                    toast(t("detail.versionPinnedToast"));
+                                                  }
+                                                }
+                                              }}
+                                            />
+                                          </View>
+                                        </View>
+                                      </View>
+                                    );
+                                  })}
                                 </View>
-                              );
-                            })}
-                            {!canPinWork ? (
-                              <Text class="text-xs text-muted-foreground">
-                                {t("detail.versionPinWeakHint")}
-                              </Text>
-                            ) : null}
-                          </View>
+                              </Scroll>
+
+                              {!canPinWork ? (
+                                <Text class="text-xs text-muted-foreground">
+                                  {t("detail.versionPinWeakHint")}
+                                </Text>
+                              ) : null}
+                            </View>
+                          </MotionDialog>
                         ) : null}
                       </View>
                     ) : null}
