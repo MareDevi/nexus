@@ -10,7 +10,7 @@ const fromTrigger = {
 };
 
 export function MotionPopover(props: Pick<PopoverProps,
-  "open" | "onOpenChange" | "placement" | "align" | "offset" | "trigger" | "children"
+  "open" | "onOpenChange" | "onPosition" | "placement" | "align" | "offset" | "trigger" | "children"
 >) {
   const side = signal<Placement>(props.placement ?? "bottom");
   return (
@@ -21,7 +21,10 @@ export function MotionPopover(props: Pick<PopoverProps,
       align={props.align}
       offset={props.offset}
       trigger={props.trigger}
-      onPosition={event => side.set(event.placement)}
+      onPosition={event => {
+        side.set(event.placement);
+        props.onPosition?.(event);
+      }}
       popupStyle={popupTransition(true)}
       popupStartingClass={reducedMotion() ? null : `opacity-0 ${fromTrigger[side()]}`}
       popupEndingStyle={reducedMotion() ? {} : { ...popupTransition(false), opacity: 0 }}

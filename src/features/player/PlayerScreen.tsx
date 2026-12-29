@@ -167,6 +167,11 @@ export function PlayerScreen(props: PlayerScreenProps) {
     }
   }
 
+  const menuHeight = signal(360);
+  function sizePlayerMenu({ available }: { available: { height: number } }) {
+    // Reserve the popover padding and border outside the scrolling content.
+    menuHeight.set(Math.max(0, Math.min(360, available.height - 22)));
+  }
   const output = signal<MpvOutputEvent | null>(null);
   const outputStats = computed(() => {
     const info = output();
@@ -1442,6 +1447,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
               {availableRoutes().length > 1 ? (
                 <MotionPopover
                   open={playerActivePopover() === "routes"}
+                  onPosition={sizePlayerMenu}
                   onOpenChange={(e) => setActivePlayerPopover(e.open ? "routes" : null)}
                   placement="top"
                   align="end"
@@ -1459,37 +1465,41 @@ export function PlayerScreen(props: PlayerScreenProps) {
                     />
                   }
                 >
-                  <PopoverContent class="w-64 p-2 gap-1.5">
-                    <View class="flex-row items-center justify-between px-1 pb-1">
-                      <Text class="text-xs font-medium text-muted-foreground">
-                        {t("routes.popoverTitle")}
-                      </Text>
-                      <Button
-                        label={probingPlayerRoutes() ? t("routes.probing") : t("routes.probeAll")}
-                        size="xs"
-                        variant="ghost"
-                        disabled={probingPlayerRoutes()}
-                        onPress={() => void handleProbePlayerRoutes()}
-                      />
-                    </View>
-                    {availableRoutes().map((route) => {
-                      const srv = activeBaseServer();
-                      const isCurrent = currentActiveRoute()?.id === route.id;
-                      const metrics = srv ? getRouteMetrics(srv.id, route.id) : null;
-                      const detail = metrics?.lastError
-                        ? t("routes.unreachable")
-                        : typeof metrics?.apiLatencyMs === "number"
-                          ? `${metrics.apiLatencyMs}ms`
-                          : t("routes.noLatency");
-                      return (
-                        <Button
-                          label={`${route.name} · ${detail}`}
-                          variant={isCurrent ? "secondary" : "ghost"}
-                          size="sm"
-                          onPress={() => void handleSwitchRoute(route.id)}
-                        />
-                      );
-                    })}
+                  <PopoverContent class="w-64 p-2">
+                    <Scroll style={{ maxHeight: menuHeight() }} smoothWheel>
+                      <View class="gap-1.5">
+                        <View class="flex-row items-center justify-between px-1 pb-1">
+                          <Text class="text-xs font-medium text-muted-foreground">
+                            {t("routes.popoverTitle")}
+                          </Text>
+                          <Button
+                            label={probingPlayerRoutes() ? t("routes.probing") : t("routes.probeAll")}
+                            size="xs"
+                            variant="ghost"
+                            disabled={probingPlayerRoutes()}
+                            onPress={() => void handleProbePlayerRoutes()}
+                          />
+                        </View>
+                        {availableRoutes().map((route) => {
+                          const srv = activeBaseServer();
+                          const isCurrent = currentActiveRoute()?.id === route.id;
+                          const metrics = srv ? getRouteMetrics(srv.id, route.id) : null;
+                          const detail = metrics?.lastError
+                            ? t("routes.unreachable")
+                            : typeof metrics?.apiLatencyMs === "number"
+                              ? `${metrics.apiLatencyMs}ms`
+                              : t("routes.noLatency");
+                          return (
+                            <Button
+                              label={`${route.name} · ${detail}`}
+                              variant={isCurrent ? "secondary" : "ghost"}
+                              size="sm"
+                              onPress={() => void handleSwitchRoute(route.id)}
+                            />
+                          );
+                        })}
+                      </View>
+                    </Scroll>
                   </PopoverContent>
                 </MotionPopover>
               ) : null}
@@ -1531,6 +1541,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
 
               <MotionPopover
                 open={playerActivePopover() === "tracks"}
+                onPosition={sizePlayerMenu}
                 onOpenChange={(e) => setActivePlayerPopover(e.open ? "tracks" : null)}
                 placement="top"
                 align="end"
@@ -1548,51 +1559,56 @@ export function PlayerScreen(props: PlayerScreenProps) {
                   />
                 }
               >
-                <PopoverContent style={{ width: 300, maxHeight: 380, padding: 10, gap: 8 }}>
-                  <Text
-                    class="text-muted-foreground font-semibold px-2"
-                    style={{ fontSize: 11 }}
-                  >
-                    {t("player.subtitleTracksInstant")}
-                  </Text>
-                  <Button
-                    label={t("player.subtitlesOff")}
-                    variant={playerSelectedSubId() === "no" ? "secondary" : "ghost"}
-                    size="sm"
-                    onPress={() => handleSelectSubtitle("no")}
-                  />
-                  {subItems().map((sub) => (
-                    <Button
-                      label={sub.badge ? `${sub.label} · ${sub.badge}` : sub.label}
-                      variant={playerSelectedSubId() === sub.mpvId ? "secondary" : "ghost"}
-                      size="sm"
-                      onPress={() => handleSelectSubtitle(sub.mpvId)}
-                    />
-                  ))}
+                <PopoverContent style={{ width: 300, padding: 10 }}>
+                  <Scroll style={{ maxHeight: menuHeight() }} smoothWheel>
+                    <View class="gap-2">
+                      <Text
+                        class="text-muted-foreground font-semibold px-2"
+                        style={{ fontSize: 11 }}
+                      >
+                        {t("player.subtitleTracksInstant")}
+                      </Text>
+                      <Button
+                        label={t("player.subtitlesOff")}
+                        variant={playerSelectedSubId() === "no" ? "secondary" : "ghost"}
+                        size="sm"
+                        onPress={() => handleSelectSubtitle("no")}
+                      />
+                      {subItems().map((sub) => (
+                        <Button
+                          label={sub.badge ? `${sub.label} · ${sub.badge}` : sub.label}
+                          variant={playerSelectedSubId() === sub.mpvId ? "secondary" : "ghost"}
+                          size="sm"
+                          onPress={() => handleSelectSubtitle(sub.mpvId)}
+                        />
+                      ))}
 
-                  {audioItems().length > 0 ? <Separator /> : null}
-                  {audioItems().length > 0 ? (
-                    <Text
-                      class="text-muted-foreground font-semibold px-2"
-                      style={{ fontSize: 11 }}
-                    >
-                      {t("player.audioTracks")}
-                    </Text>
-                  ) : null}
-                  {audioItems().map((aud) => (
-                    <Button
-                      label={aud.label}
-                      variant={playerSelectedAudioId() === aud.mpvId ? "secondary" : "ghost"}
-                      size="sm"
-                      onPress={() => handleSelectAudio(aud.mpvId)}
-                    />
-                  ))}
+                      {audioItems().length > 0 ? <Separator /> : null}
+                      {audioItems().length > 0 ? (
+                        <Text
+                          class="text-muted-foreground font-semibold px-2"
+                          style={{ fontSize: 11 }}
+                        >
+                          {t("player.audioTracks")}
+                        </Text>
+                      ) : null}
+                      {audioItems().map((aud) => (
+                        <Button
+                          label={aud.label}
+                          variant={playerSelectedAudioId() === aud.mpvId ? "secondary" : "ghost"}
+                          size="sm"
+                          onPress={() => handleSelectAudio(aud.mpvId)}
+                        />
+                      ))}
+                    </View>
+                  </Scroll>
                 </PopoverContent>
               </MotionPopover>
 
               {!isExternalMpv() ? (
                 <MotionPopover
                   open={playerActivePopover() === "shaders"}
+                  onPosition={sizePlayerMenu}
                   onOpenChange={(e) => setActivePlayerPopover(e.open ? "shaders" : null)}
                   placement="top"
                   align="end"
@@ -1614,58 +1630,60 @@ export function PlayerScreen(props: PlayerScreenProps) {
                     />
                   }
                 >
-                  <PopoverContent class="w-80 max-h-96 p-2.5 gap-2">
-                    <View class="px-2 py-1 gap-0.5">
-                      <Text class="text-muted-foreground font-semibold text-xs">
-                        {t("shaders.popoverTitle")}
-                      </Text>
-                      <Text class="text-muted-foreground text-xs">
-                        {activeShaderPreset().shaders.length > 0
-                          ? formatShaderSummary(activeShaderPreset().shaders)
-                          : t("shaders.currentOff")}
-                      </Text>
-                    </View>
-                    <Separator />
-                    <Scroll class="max-h-72" smoothWheel>
-                      <View class="gap-1">
-                        {allShaderPresets()
-                          .filter((p) => p.builtin)
-                          .map((preset) => {
-                            const label = preset.shortcut
-                              ? `${shaderPresetDisplayName(preset)}  [${preset.shortcut}]`
-                              : shaderPresetDisplayName(preset);
-                            return (
-                              <Button
-                                label={label}
-                                variant={activeShaderPreset().id === preset.id ? "secondary" : "ghost"}
-                                size="sm"
-                                onPress={() => handleSelectShaderPreset(preset)}
-                              />
-                            );
-                          })}
-                        {allShaderPresets().some((p) => !p.builtin) ? (
-                          <View class="gap-1 pt-1">
-                            <Separator />
-                            <Text class="text-muted-foreground font-semibold text-xs px-2 py-1">
-                              {t("shaders.customGroup")}
-                            </Text>
-                            {allShaderPresets()
-                              .filter((p) => !p.builtin)
-                              .map((preset) => {
-                                const label = preset.shortcut
-                                  ? `${preset.name}  [${preset.shortcut}]`
-                                  : preset.name;
-                                return (
-                                  <Button
-                                    label={label}
-                                    variant={activeShaderPreset().id === preset.id ? "secondary" : "ghost"}
-                                    size="sm"
-                                    onPress={() => handleSelectShaderPreset(preset)}
-                                  />
-                                );
-                              })}
-                          </View>
-                        ) : null}
+                  <PopoverContent class="w-80 p-2.5">
+                    <Scroll style={{ maxHeight: menuHeight() }} smoothWheel>
+                      <View class="gap-2">
+                        <View class="px-2 py-1 gap-0.5">
+                          <Text class="text-muted-foreground font-semibold text-xs">
+                            {t("shaders.popoverTitle")}
+                          </Text>
+                          <Text class="text-muted-foreground text-xs">
+                            {activeShaderPreset().shaders.length > 0
+                              ? formatShaderSummary(activeShaderPreset().shaders)
+                              : t("shaders.currentOff")}
+                          </Text>
+                        </View>
+                        <Separator />
+                        <View class="gap-1">
+                          {allShaderPresets()
+                            .filter((p) => p.builtin)
+                            .map((preset) => {
+                              const label = preset.shortcut
+                                ? `${shaderPresetDisplayName(preset)}  [${preset.shortcut}]`
+                                : shaderPresetDisplayName(preset);
+                              return (
+                                <Button
+                                  label={label}
+                                  variant={activeShaderPreset().id === preset.id ? "secondary" : "ghost"}
+                                  size="sm"
+                                  onPress={() => handleSelectShaderPreset(preset)}
+                                />
+                              );
+                            })}
+                          {allShaderPresets().some((p) => !p.builtin) ? (
+                            <View class="gap-1 pt-1">
+                              <Separator />
+                              <Text class="text-muted-foreground font-semibold text-xs px-2 py-1">
+                                {t("shaders.customGroup")}
+                              </Text>
+                              {allShaderPresets()
+                                .filter((p) => !p.builtin)
+                                .map((preset) => {
+                                  const label = preset.shortcut
+                                    ? `${preset.name}  [${preset.shortcut}]`
+                                    : preset.name;
+                                  return (
+                                    <Button
+                                      label={label}
+                                      variant={activeShaderPreset().id === preset.id ? "secondary" : "ghost"}
+                                      size="sm"
+                                      onPress={() => handleSelectShaderPreset(preset)}
+                                    />
+                                  );
+                                })}
+                            </View>
+                          ) : null}
+                        </View>
                       </View>
                     </Scroll>
                   </PopoverContent>
