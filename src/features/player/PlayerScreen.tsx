@@ -9,6 +9,7 @@ import {
   Scroll,
   signal,
   Text,
+  untracked,
   View,
   type KeyEvent,
   type NativeComponentRef,
@@ -24,7 +25,8 @@ import {
 } from "nsh-shadcn";
 import { MpvSurface, type MpvOutputEvent } from "./MpvSurface";
 import { isActiveRecoveryPhase } from "./recovery";
-import { DanmakuOverlay } from "./DanmakuOverlay";
+import { DanmakuOverlay, isDanmakuSupported } from "./DanmakuOverlay";
+import { DanmakuPlaybackSync } from "./danmaku/playbackSync";
 import {
   applyTaskRifeDowngrade,
   confirmTaskRifeApplied,
@@ -142,9 +144,13 @@ export function PlayerScreen(props: PlayerScreenProps) {
   const popoverTriggerRefs: Partial<Record<PlayerPopoverId, { focus: () => void } | null>> = {};
   let surfaceRef: NativeComponentRef | null = null;
   let danmakuRef: NativeComponentRef | null = null;
+  const danmakuSupported = isDanmakuSupported();
+  const danmakuSync = new DanmakuPlaybackSync();
+  let danmakuListVersion = 0;
   let lastLoadedKey: string | null = null;
   let lastPreloadedUrl: string | null = null;
-  let lastDanmakuItemId: string | null = null;
+  let lastDanmakuWorkKey: string | null = null;
+  let lastDanmakuEnabled = danmakuPrefs().enabled;
   let lastAutoSkippedKey: string | null = null;
   let lastPointerPos: { x: number; y: number } | null = null;
 
@@ -272,53 +278,78 @@ export function PlayerScreen(props: PlayerScreenProps) {
     }
   });
 
-  // Load danmaku when current item changes
+  // Load danmaku bound to the playback task's source identity (not global activeServer)
   effect(() => {
+    if (!danmakuSupported) return;
     const item = playerCurrentItem();
-    const srv = activeServer();
+    const source = playerActiveSource();
     const dur = playerDuration();
-    if (!item || !srv) {
-      lastDanmakuItemId = null;
+    const enabled = danmakuPrefs().enabled;
+
+    if (!item || !source) {
+      lastDanmakuWorkKey = null;
+      lastDanmakuEnabled = enabled;
       clearDanmakuSession();
-      danmakuRef?.command("clear", {});
+      danmakuSync.clear();
       return;
     }
-    if (item.Id !== lastDanmakuItemId && dur > 0) {
-      lastDanmakuItemId = item.Id;
-      void loadDanmakuForWork(srv.id, item, dur);
+
+    const workKey = `${source.sourceId}:${source.userId ?? ""}:${item.Id}`;
+    const becameEnabled = enabled && !lastDanmakuEnabled;
+    lastDanmakuEnabled = enabled;
+
+    if (workKey !== lastDanmakuWorkKey) {
+      if (dur > 0) {
+        lastDanmakuWorkKey = workKey;
+        danmakuSync.clear();
+        if (enabled) {
+          void loadDanmakuForWork(source.sourceId, item, dur);
+        } else {
+          clearDanmakuSession();
+        }
+      }
+      return;
+    }
+
+    if (
+      becameEnabled &&
+      dur > 0 &&
+      untracked(danmakuComments).length === 0 &&
+      !untracked(danmakuLoading)
+    ) {
+      void loadDanmakuForWork(source.sourceId, item, dur);
     }
   });
 
-  // Push loaded danmaku list to native overlay
+  // Push loaded danmaku list to native overlay (decoupled from playback position ticks)
   effect(() => {
+    if (!danmakuSupported) return;
     const comments = danmakuComments();
-    if (!danmakuRef) return;
-    if (comments.length > 0) {
-      danmakuRef.command("loadDanmaku", { items: comments });
-      danmakuRef.command("syncClock", {
-        position: playerPosition(),
-        paused: playerPaused(),
-        rate: playerSpeed(),
-        seek: true,
-      });
-    } else {
-      danmakuRef.command("clear", {});
-    }
+    danmakuListVersion += 1;
+    danmakuSync.loadList(danmakuListVersion, comments, {
+      position: untracked(playerPosition),
+      paused: untracked(playerPaused),
+      buffering: untracked(playerBuffering),
+      rate: untracked(playerSpeed),
+    });
   });
 
-  // Discrete clock anchor sync (pause/resume/rate only; Rust monotonic clock drives frames)
+  // Discrete clock anchor sync (pause/resume/buffering/rate only; Rust monotonic clock drives frames)
   effect(() => {
+    if (!danmakuSupported) return;
     const paused = playerPaused();
+    const buffering = playerBuffering();
     const rate = playerSpeed();
-    danmakuRef?.command("syncClock", {
-      position: playerPosition(),
+    danmakuSync.syncClock({
+      position: untracked(playerPosition),
       paused,
+      buffering,
       rate,
-      seek: false,
     });
   });
 
   effect(() => {
+    if (!danmakuSupported) return;
     danmakuRef?.command("setConfig", danmakuPrefs() as unknown as Record<string, unknown>);
   });
 
@@ -390,12 +421,13 @@ export function PlayerScreen(props: PlayerScreenProps) {
     playerPosition.set(clamped);
     notePlayerSeek();
     sendCommand("seek", { seconds: clamped });
-    danmakuRef?.command("syncClock", {
-      position: clamped,
-      paused: playerPaused(),
-      rate: playerSpeed(),
-      seek: true,
-    });
+    if (danmakuSupported) {
+      danmakuSync.seek(clamped, {
+        paused: playerPaused(),
+        buffering: playerBuffering(),
+        rate: playerSpeed(),
+      });
+    }
     systemMediaBridge.notifySeeked(clamped);
     reportDiscretePlayerEvent("TimeUpdate");
     focusPlayerRoot();
@@ -409,12 +441,13 @@ export function PlayerScreen(props: PlayerScreenProps) {
     playerPosition.set(clamped);
     notePlayerSeek();
     sendCommand("seekRelative", { seconds: delta });
-    danmakuRef?.command("syncClock", {
-      position: clamped,
-      paused: playerPaused(),
-      rate: playerSpeed(),
-      seek: true,
-    });
+    if (danmakuSupported) {
+      danmakuSync.seek(clamped, {
+        paused: playerPaused(),
+        buffering: playerBuffering(),
+        rate: playerSpeed(),
+      });
+    }
     systemMediaBridge.notifySeeked(clamped);
     reportDiscretePlayerEvent("TimeUpdate");
     focusPlayerRoot();
@@ -476,6 +509,9 @@ export function PlayerScreen(props: PlayerScreenProps) {
 
   function handleExitPlayer() {
     systemMediaBridge.stop();
+    if (danmakuSupported) {
+      danmakuSync.clear();
+    }
     if (isFullscreen()) {
       isFullscreen.set(false);
       win?.setMode("normal");
@@ -832,19 +868,22 @@ export function PlayerScreen(props: PlayerScreenProps) {
       />
 
       {/* Transparent, pointer-transparent GPU-composited danmaku overlay */}
-      <DanmakuOverlay
-        ref={(node) => {
-          danmakuRef = node;
-        }}
-        config={danmakuPrefs()}
-        style={{
-          position: "absolute",
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-        }}
-      />
+      {danmakuSupported ? (
+        <DanmakuOverlay
+          ref={(node) => {
+            danmakuRef = node;
+            danmakuSync.attach(node);
+          }}
+          config={danmakuPrefs()}
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+          }}
+        />
+      ) : null}
 
       {/* Clickable center stage for play/pause toggle */}
       <View
@@ -1366,63 +1405,65 @@ export function PlayerScreen(props: PlayerScreenProps) {
 
             {/* Right group: danmaku, routes, speed, tracks, stats HUD, fullscreen */}
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <MotionPopover
-                open={playerActivePopover() === "danmaku"}
-                onOpenChange={(e) => setActivePlayerPopover(e.open ? "danmaku" : null)}
-                placement="top"
-                align="end"
-                offset={10}
-                trigger={
-                  <Button
-                    ref={(node) => {
-                      popoverTriggerRefs.danmaku = node as { focus: () => void } | null;
-                    }}
-                    label={danmakuPrefs().enabled ? t("danmaku.label") : `${t("danmaku.label")} · ${t("danmaku.disabled")}`}
-                    onPress={() => setActivePlayerPopover("danmaku")}
-                    variant={playerActivePopover() === "danmaku" ? "secondary" : "ghost"}
-                    size="sm"
-                  />
-                }
-              >
-                <PopoverContent class="w-64 p-3 gap-2.5">
-                  <View class="flex-row items-center justify-between">
-                    <Text class="text-xs font-medium text-foreground">{t("danmaku.label")}</Text>
+              {danmakuSupported ? (
+                <MotionPopover
+                  open={playerActivePopover() === "danmaku"}
+                  onOpenChange={(e) => setActivePlayerPopover(e.open ? "danmaku" : null)}
+                  placement="top"
+                  align="end"
+                  offset={10}
+                  trigger={
                     <Button
-                      label={danmakuPrefs().enabled ? t("danmaku.enabled") : t("danmaku.disabled")}
-                      size="xs"
-                      variant={danmakuPrefs().enabled ? "default" : "outline"}
-                      onPress={() => updateDanmakuPrefs({ enabled: !danmakuPrefs().enabled })}
+                      ref={(node) => {
+                        popoverTriggerRefs.danmaku = node as { focus: () => void } | null;
+                      }}
+                      label={danmakuPrefs().enabled ? t("danmaku.label") : `${t("danmaku.label")} · ${t("danmaku.disabled")}`}
+                      onPress={() => setActivePlayerPopover("danmaku")}
+                      variant={playerActivePopover() === "danmaku" ? "secondary" : "ghost"}
+                      size="sm"
                     />
-                  </View>
-                  <Text class="text-xs text-muted-foreground truncate">
-                    {danmakuLoading()
-                      ? t("danmaku.loading")
-                      : danmakuMatchedTitle()
-                        ? t("danmaku.matched", {
-                            title: danmakuMatchedTitle() ?? "",
-                            count: danmakuComments().length,
-                          })
-                        : t("danmaku.unmatched")}
-                  </Text>
-                  <View class="gap-1">
-                    <Text class="text-xs text-muted-foreground">{t("danmaku.area")}</Text>
-                    <View class="flex-row items-center gap-1.5">
-                      {([
-                        [0.25, t("danmaku.areaQuarter")],
-                        [0.5, t("danmaku.areaHalf")],
-                        [1.0, t("danmaku.areaFull")],
-                      ] as const).map(([ratio, label]) => (
-                        <Button
-                          label={label}
-                          size="xs"
-                          variant={Math.abs(danmakuPrefs().areaRatio - ratio) < 0.05 ? "secondary" : "outline"}
-                          onPress={() => updateDanmakuPrefs({ areaRatio: ratio })}
-                        />
-                      ))}
+                  }
+                >
+                  <PopoverContent class="w-64 p-3 gap-2.5">
+                    <View class="flex-row items-center justify-between">
+                      <Text class="text-xs font-medium text-foreground">{t("danmaku.label")}</Text>
+                      <Button
+                        label={danmakuPrefs().enabled ? t("danmaku.enabled") : t("danmaku.disabled")}
+                        size="xs"
+                        variant={danmakuPrefs().enabled ? "default" : "outline"}
+                        onPress={() => updateDanmakuPrefs({ enabled: !danmakuPrefs().enabled })}
+                      />
                     </View>
-                  </View>
-                </PopoverContent>
-              </MotionPopover>
+                    <Text class="text-xs text-muted-foreground truncate">
+                      {danmakuLoading()
+                        ? t("danmaku.loading")
+                        : danmakuMatchedTitle()
+                          ? t("danmaku.matched", {
+                              title: danmakuMatchedTitle() ?? "",
+                              count: danmakuComments().length,
+                            })
+                          : t("danmaku.unmatched")}
+                    </Text>
+                    <View class="gap-1">
+                      <Text class="text-xs text-muted-foreground">{t("danmaku.area")}</Text>
+                      <View class="flex-row items-center gap-1.5">
+                        {([
+                          [0.25, t("danmaku.areaQuarter")],
+                          [0.5, t("danmaku.areaHalf")],
+                          [1.0, t("danmaku.areaFull")],
+                        ] as const).map(([ratio, label]) => (
+                          <Button
+                            label={label}
+                            size="xs"
+                            variant={Math.abs(danmakuPrefs().areaRatio - ratio) < 0.05 ? "secondary" : "outline"}
+                            onPress={() => updateDanmakuPrefs({ areaRatio: ratio })}
+                          />
+                        ))}
+                      </View>
+                    </View>
+                  </PopoverContent>
+                </MotionPopover>
+              ) : null}
               {availableRoutes().length > 1 ? (
                 <MotionPopover
                   open={playerActivePopover() === "routes"}

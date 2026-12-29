@@ -6,7 +6,6 @@
 //! - `platform::linux`: Wayland DMA-BUF/HDR subsurface (`gpu-next` + `wl-proxy`) and GTK4 GL fallback
 //! - `platform::windows`: D3D11 + DirectComposition surface with HDR10 and Dolby Vision mapping
 
-#[cfg(any(target_os = "linux", test))]
 pub(crate) mod danmaku;
 mod mpv;
 #[cfg(any(target_os = "linux", windows))]
@@ -34,6 +33,11 @@ impl MpvInfo {
     /// Returns whether the native video surface is compiled in.
     pub fn is_supported() -> bool {
         cfg!(any(target_os = "linux", windows))
+    }
+
+    /// Returns whether the native danmaku overlay is supported on this platform.
+    pub fn is_danmaku_supported() -> bool {
+        cfg!(target_os = "linux")
     }
 
     /// Probes linked libmpv VapourSynth support, GPU vendor, managed vs-mlrt pack, and cache state (JSON).
