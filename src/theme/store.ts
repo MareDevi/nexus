@@ -139,10 +139,14 @@ export function hydrateThemePreferences(prefs: Partial<ThemePreferences> | null 
   }
   const legacyPreset =
     typeof prefs?.presetId === "string" && prefs.presetId.trim() ? prefs.presetId.trim() : null;
-  const lightId =
+  const rawLightId =
     typeof prefs?.lightPaletteId === "string" && prefs.lightPaletteId.trim()
       ? prefs.lightPaletteId.trim()
       : (legacyPreset ?? DEFAULT_THEME_PREFERENCES.lightPaletteId);
+  const lightId =
+    rawLightId === "catppuccin-macchiato" || rawLightId === "catppuccin-frappe"
+      ? "catppuccin"
+      : rawLightId;
   const darkId =
     typeof prefs?.darkPaletteId === "string" && prefs.darkPaletteId.trim()
       ? prefs.darkPaletteId.trim()

@@ -6,7 +6,7 @@ import { persistAppConfig } from "../../../lib/config";
 import { uiLayout } from "../../../theme/layout";
 import {
   findThemePreset,
-  themePresetName,
+  themePresetToneName,
   type AppearanceMode,
   type ThemePreset,
 } from "../../../theme/presets";
@@ -69,7 +69,7 @@ function PaletteColumn(props: {
                   />
                 </View>
                 <Text class="text-foreground text-xs font-medium line-clamp-1">
-                  {themePresetName(preset)}
+                  {themePresetToneName(preset, props.tone)}
                 </Text>
               </View>
               {active ? (
@@ -105,8 +105,8 @@ export function AppearanceSection() {
   }
 
   const presets = () => allThemePresets();
-  const lightName = () => themePresetName(findThemePreset(activeLightPaletteId(), presets()));
-  const darkName = () => themePresetName(findThemePreset(activeDarkPaletteId(), presets()));
+  const lightName = () => themePresetToneName(findThemePreset(activeLightPaletteId(), presets()), "light");
+  const darkName = () => themePresetToneName(findThemePreset(activeDarkPaletteId(), presets()), "dark");
 
   return (
     <View class="gap-6">

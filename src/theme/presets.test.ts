@@ -21,7 +21,20 @@ test("all builtin theme presets satisfy required light and dark semantic tokens"
   const ids = BUILTIN_THEME_PRESETS.map((p) => p.id);
   expect(ids).toContain("nexus-neutral");
   expect(ids).toContain("catppuccin");
+  expect(ids).toContain("catppuccin-macchiato");
+  expect(ids).toContain("catppuccin-frappe");
   expect(ids).toContain("nord");
+
+  const lightIds = BUILTIN_THEME_PRESETS.filter((p) => p.supportsLight !== false).map((p) => p.id);
+  const darkIds = BUILTIN_THEME_PRESETS.filter((p) => p.supportsDark !== false).map((p) => p.id);
+  expect(lightIds).toEqual(["nexus-neutral", "catppuccin", "nord"]);
+  expect(darkIds).toEqual([
+    "nexus-neutral",
+    "catppuccin",
+    "catppuccin-macchiato",
+    "catppuccin-frappe",
+    "nord",
+  ]);
 
   for (const preset of BUILTIN_THEME_PRESETS) {
     for (const token of REQUIRED_SEMANTIC_TOKENS) {

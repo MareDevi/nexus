@@ -203,8 +203,10 @@ export const BUILTIN_THEME_PRESETS: readonly ThemePreset[] = [
   {
     id: "catppuccin-macchiato",
     name: "Catppuccin Macchiato",
-    description: "Latte light / Macchiato soft dark",
+    description: "Catppuccin Macchiato soft dark",
     swatches: ["#24273a", "#363a4f", "#8aadf4"],
+    supportsLight: false,
+    supportsDark: true,
     cssVars: {
       light: {
         background: "#eff1f5",
@@ -247,6 +249,58 @@ export const BUILTIN_THEME_PRESETS: readonly ThemePreset[] = [
         border: "#363a4f",
         input: "#494d64",
         ring: "#8aadf4",
+      },
+    },
+  },
+  {
+    id: "catppuccin-frappe",
+    name: "Catppuccin Frappé",
+    description: "Catppuccin Frappé muted dark",
+    swatches: ["#303446", "#414559", "#8caaee"],
+    supportsLight: false,
+    supportsDark: true,
+    cssVars: {
+      light: {
+        background: "#eff1f5",
+        foreground: "#4c4f69",
+        card: "#e6e9ef",
+        "card-foreground": "#4c4f69",
+        popover: "#e6e9ef",
+        "popover-foreground": "#4c4f69",
+        primary: "#1e66f5",
+        "primary-foreground": "#eff1f5",
+        secondary: "#dce0e8",
+        "secondary-foreground": "#4c4f69",
+        muted: "#dce0e8",
+        "muted-foreground": "#6c6f85",
+        accent: "#ccd0da",
+        "accent-foreground": "#4c4f69",
+        destructive: "#d20f39",
+        "destructive-foreground": "#eff1f5",
+        border: "#bcc0cc",
+        input: "#bcc0cc",
+        ring: "#1e66f5",
+      },
+      dark: {
+        background: "#303446",
+        foreground: "#c6d0f5",
+        card: "#292c3c",
+        "card-foreground": "#c6d0f5",
+        popover: "#292c3c",
+        "popover-foreground": "#c6d0f5",
+        primary: "#8caaee",
+        "primary-foreground": "#232634",
+        secondary: "#414559",
+        "secondary-foreground": "#c6d0f5",
+        muted: "#414559",
+        "muted-foreground": "#a5adce",
+        accent: "#51576d",
+        "accent-foreground": "#c6d0f5",
+        destructive: "#e78284",
+        "destructive-foreground": "#232634",
+        border: "#414559",
+        input: "#51576d",
+        ring: "#8caaee",
       },
     },
   },
@@ -324,9 +378,29 @@ const PRESET_DESCRIPTION_KEYS = {
   "nord": "theme.presetNordDesc",
 } as const;
 
+const LIGHT_TONE_NAME_KEYS = {
+  "nexus-neutral": "theme.paletteNeutralLight",
+  "catppuccin": "theme.paletteCatppuccinLatte",
+  "nord": "theme.paletteNordLight",
+} as const;
+
+const DARK_TONE_NAME_KEYS = {
+  "nexus-neutral": "theme.paletteNeutralDark",
+  "catppuccin": "theme.paletteCatppuccinMocha",
+  "catppuccin-macchiato": "theme.paletteCatppuccinMacchiato",
+  "catppuccin-frappe": "theme.paletteCatppuccinFrappe",
+  "nord": "theme.paletteNordDark",
+} as const;
+
 export function themePresetName(preset: ThemePreset): string {
   const key = PRESET_NAME_KEYS[preset.id as keyof typeof PRESET_NAME_KEYS];
   return key ? t(key) : preset.name;
+}
+
+export function themePresetToneName(preset: ThemePreset, tone: "light" | "dark"): string {
+  const map = tone === "light" ? LIGHT_TONE_NAME_KEYS : DARK_TONE_NAME_KEYS;
+  const key = map[preset.id as keyof typeof map];
+  return key ? t(key) : themePresetName(preset);
 }
 
 export function themePresetDescription(preset: ThemePreset): string {
