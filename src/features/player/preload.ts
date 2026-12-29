@@ -1,6 +1,7 @@
 import { signal } from "nsh";
 import { StreamTransport } from "nexus-native";
 import type { EmbyMediaItem, EmbySessionAuth } from "../../lib/emby/media";
+import { resolveServerKind } from "../../lib/emby/types";
 import {
   extractSkipSegmentsFromChapters,
   fetchPlaybackInfo,
@@ -9,6 +10,7 @@ import {
   type ResolvedPlaybackPlan,
   type SkipSegment,
 } from "../../lib/emby/playback";
+import { sameSourceItem, type SourceIdentity, type SourceItemRef } from "../../sources/catalog";
 
 export const DEFAULT_PRELOAD_TRIGGER_SECONDS = 90;
 export const DEFAULT_PREFETCH_BYTES = 24 * 1024 * 1024; // 24 MiB (~30-60s 1080p)
@@ -17,6 +19,10 @@ export type PreloadStatus = "idle" | "fetching" | "caching" | "ready" | "failed"
 
 export interface PreloadedNextEpisode {
   itemId: string;
+  sourceRef: SourceItemRef;
+  mediaSourceId: string;
+  fromStart: boolean;
+  accountGeneration?: number;
   status: PreloadStatus;
   plan: ResolvedPlaybackPlan | null;
   skipSegments: SkipSegment[];
@@ -55,12 +61,35 @@ export function shouldTriggerNextPreload(input: PreloadTriggerInput): boolean {
 }
 
 export interface PreloadDeps {
+  sourceIdentity?: SourceIdentity;
+  accountGeneration?: number;
+  fromStart?: boolean;
   fetchInfo?: typeof fetchPlaybackInfo;
   fetchSegments?: typeof fetchSkipSegments;
   onPlanResolved?: (
     plan: ResolvedPlaybackPlan,
   ) => { plan: ResolvedPlaybackPlan; transportStreamId?: string } | null;
   onClearTransport?: (streamId: string) => void;
+}
+
+export interface PreloadConsumeMatch {
+  sourceId: string;
+  userId: string;
+  itemId: string;
+  mediaSourceId?: string;
+  fromStart?: boolean;
+  accountGeneration?: number;
+  isAlive?: () => boolean;
+  releaseOnMismatch?: boolean;
+}
+
+function deriveFallbackSourceIdentity(session: EmbySessionAuth): SourceIdentity {
+  return {
+    sourceId: session.url,
+    sourceName: "",
+    serverKind: resolveServerKind(session),
+    userId: session.userId,
+  };
 }
 
 let activeCleanupHook: ((streamId: string) => void) | null = null;
@@ -79,10 +108,16 @@ export async function prepareNextEpisodePreload(
   nextItem: EmbyMediaItem,
   deps: PreloadDeps = {},
 ): Promise<PreloadedNextEpisode | null> {
+  const identity = deps.sourceIdentity ?? deriveFallbackSourceIdentity(session);
+  const sourceRef: SourceItemRef = { ...identity, itemId: nextItem.Id };
+  const fromStart = deps.fromStart ?? true;
+
   const existing = preloadedNextState();
   if (
     existing &&
-    existing.itemId === nextItem.Id &&
+    sameSourceItem(existing.sourceRef, sourceRef) &&
+    existing.fromStart === fromStart &&
+    (deps.accountGeneration === undefined || existing.accountGeneration === deps.accountGeneration) &&
     (existing.status === "fetching" || existing.status === "caching" || existing.status === "ready")
   ) {
     return existing;
@@ -98,6 +133,10 @@ export async function prepareNextEpisodePreload(
   const generation = ++preloadGeneration;
   preloadedNextState.set({
     itemId: nextItem.Id,
+    sourceRef,
+    mediaSourceId: "",
+    fromStart,
+    accountGeneration: deps.accountGeneration,
     status: "fetching",
     plan: null,
     skipSegments: [],
@@ -117,7 +156,10 @@ export async function prepareNextEpisodePreload(
 
     if (generation !== preloadGeneration) return null;
 
-    let plan = resolvePlaybackPlan(session, nextItem, playbackInfo, { fromStart: true });
+    let plan = resolvePlaybackPlan(session, nextItem, playbackInfo, {
+      fromStart,
+      targetSource: identity,
+    });
     let transportStreamId: string | undefined;
     let status: PreloadStatus = "ready";
 
@@ -137,6 +179,10 @@ export async function prepareNextEpisodePreload(
 
     const nextState: PreloadedNextEpisode = {
       itemId: nextItem.Id,
+      sourceRef,
+      mediaSourceId: plan.mediaSourceId,
+      fromStart,
+      accountGeneration: deps.accountGeneration,
       status,
       plan,
       skipSegments,
@@ -149,6 +195,10 @@ export async function prepareNextEpisodePreload(
     if (generation === preloadGeneration) {
       preloadedNextState.set({
         itemId: nextItem.Id,
+        sourceRef,
+        mediaSourceId: "",
+        fromStart,
+        accountGeneration: deps.accountGeneration,
         status: "failed",
         plan: null,
         skipSegments: [],
@@ -203,15 +253,38 @@ export function releaseTransportStream(streamId: string | null | undefined): voi
   }
 }
 
-export function consumePreloadedNext(itemId: string): {
+export function consumePreloadedNext(match: string | PreloadConsumeMatch): {
   plan: ResolvedPlaybackPlan;
   skipSegments: SkipSegment[];
   transportStreamId?: string;
 } | null {
   const current = preloadedNextState();
-  if (!current || current.itemId !== itemId || !current.plan) {
-    return null;
+  if (!current) return null;
+
+  if (typeof match === "string") {
+    if (current.itemId !== match || !current.plan) {
+      return null;
+    }
+  } else {
+    const sameItem = sameSourceItem(current.sourceRef, match);
+    const mediaSourceMatches =
+      !match.mediaSourceId || current.mediaSourceId === match.mediaSourceId;
+    const fromStartMatches =
+      match.fromStart === undefined || current.fromStart === match.fromStart;
+    const genMatches =
+      match.accountGeneration === undefined ||
+      current.accountGeneration === undefined ||
+      current.accountGeneration === match.accountGeneration;
+    const alive = match.isAlive ? match.isAlive() : true;
+
+    if (!current.plan || !sameItem || !mediaSourceMatches || !fromStartMatches || !genMatches || !alive) {
+      if (match.releaseOnMismatch) {
+        clearPreloadedNext();
+      }
+      return null;
+    }
   }
+
   preloadGeneration++;
   preloadedNextState.set(null);
   return {

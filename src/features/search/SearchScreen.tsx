@@ -8,10 +8,9 @@ import { PosterTile, type PosterNavigation } from "../../components/media/Poster
 import { PosterContextMenu } from "../../components/media/PosterContextMenu";
 import { duplicateItemIds } from "../../components/media/posterMotion";
 import { notifyPageScroll } from "../../theme/layout";
-import type { MediaCard } from "../../sources/catalog";
+import type { MediaCard, SourceIdentity } from "../../sources/catalog";
 import {
   cancelGlobalSearch,
-  openMergedSourceInDetail,
   runGlobalSearch,
   searchResults,
   searchScope,
@@ -20,12 +19,12 @@ import {
   setSearchScope,
   showSearchSkeleton,
 } from "../media/store";
-import { activeServer, savedServers } from "../../lib/emby/store";
+import { savedServers } from "../../lib/emby/store";
 
 type KindFilter = "all" | MediaCard["kind"];
 
 export interface SearchScreenProps extends PosterNavigation {
-  onPlayItem?: (itemId: string) => void;
+  onPlayItem?: (itemId: string, targetSource?: SourceIdentity) => void;
 }
 
 export function SearchScreen(props: SearchScreenProps) {
@@ -216,15 +215,29 @@ export function SearchScreen(props: SearchScreenProps) {
               const duplicates = duplicateItemIds(list);
               const handleOpenSearchCard = (item: MediaCard) => {
                 setDetailMergedSources(item.mergedSources ?? []);
-                const currentSrvId = activeServer()?.id;
                 const primarySource = item.mergedSources?.[0];
-                if (primarySource && currentSrvId && primarySource.sourceId !== currentSrvId) {
-                  void openMergedSourceInDetail(primarySource).then((ok) => {
-                    if (ok) props.onOpenDetail(primarySource.itemId);
-                  });
-                  return;
-                }
-                props.onOpenDetail(item.id);
+                const targetSource: SourceIdentity | undefined = primarySource
+                  ? {
+                      sourceId: primarySource.sourceId,
+                      sourceName: primarySource.sourceName,
+                      serverKind: primarySource.serverKind,
+                      userId: primarySource.userId,
+                    }
+                  : item.sourceRef
+                    ? {
+                        sourceId: item.sourceRef.sourceId,
+                        sourceName: item.sourceRef.sourceName,
+                        serverKind: item.sourceRef.serverKind,
+                        userId: item.sourceRef.userId,
+                      }
+                    : undefined;
+                props.onOpenDetail(
+                  primarySource?.itemId ?? item.id,
+                  undefined,
+                  undefined,
+                  undefined,
+                  targetSource,
+                );
               };
               return list.map((item) => (
                 <PosterContextMenu

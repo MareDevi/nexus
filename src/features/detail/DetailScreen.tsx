@@ -2,7 +2,8 @@ import { contentMotion, favoriteAccentMotion, staggeredReveal, transition } from
 import { notifyPageScroll, uiLayout } from "../../theme/layout";
 import { MotionPopover } from "../../components/MotionPopover";
 import { t } from "nsh/i18n";
-import { sources } from "../../sources";
+import { sources as sourceAdapters } from "../../sources";
+import type { SourceIdentity } from "../../sources/catalog";
 import { similarCards } from "../media/catalog";
 import { mediaLayout } from "../../theme/media";
 import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
@@ -17,7 +18,7 @@ import {
 } from "nsh-shadcn";
 import { HorizontalShelf } from "../../components/media/HorizontalShelf";
 import { MediaTitleLogo } from "../../components/media/MediaTitleLogo";
-import { PosterTile, posterTransition, type PosterPair } from "../../components/media/PosterTile";
+import { PosterTile, posterTransition, type PosterPair, type PosterRoute } from "../../components/media/PosterTile";
 import { matchingPosterKey } from "../../components/media/posterMotion";
 import {
   buildImageUrl,
@@ -29,7 +30,9 @@ import {
   type EmbyMediaItem,
 } from "../../lib/emby/media";
 import { activeServer } from "../../lib/emby/store";
+import { resolveServerForSource } from "../../lib/emby/sourceSession";
 import { resolveServerKind } from "../../lib/emby/types";
+import { resolveActiveRouteUrl } from "../../lib/mediabrowser/routes";
 import {
   getTrackerAdapter,
   TRACKER_ORDER,
@@ -55,6 +58,7 @@ import {
   detailEpisodes,
   detailItem,
   detailMergedSources,
+  detailSource,
   openMergedSourceInDetail,
   showDetailSkeleton,
   toggleDetailFavorite,
@@ -64,7 +68,13 @@ import {
 export interface DetailScreenProps {
   animateEntry: boolean;
   poster?: PosterPair;
-  onOpenDetail: (itemId: string) => void;
+  onOpenDetail: (
+    itemId: string,
+    section?: string,
+    poster?: PosterPair,
+    route?: PosterRoute,
+    targetSource?: SourceIdentity,
+  ) => void;
   onScrolledChange?: (scrolled: boolean) => void;
   onPlayItem: (
     item: EmbyMediaItem,
@@ -73,6 +83,7 @@ export interface DetailScreenProps {
       audioIndex?: number;
       subtitleIndex?: number | "off";
       fromStart?: boolean;
+      targetSource?: SourceIdentity;
     },
   ) => void;
 }
@@ -112,12 +123,22 @@ export function DetailScreen(props: DetailScreenProps) {
     }
   }
 
-  const server = activeServer();
-  const serverUrl = server?.url ?? "";
-  const serverKind = resolveServerKind(server);
-  const posterImage = (item: EmbyMediaItem) => sources[serverKind].card(serverUrl, item).image("portrait");
+  function resolveDetailServerContext() {
+    const src = detailSource();
+    const srv = src ? resolveServerForSource(src) : activeServer();
+    const serverUrl = srv ? resolveActiveRouteUrl(srv) : "";
+    const serverKind = src?.serverKind ?? resolveServerKind(srv);
+    return { src, server: srv, serverUrl, serverKind };
+  }
+
+  const posterImageFor = (item: EmbyMediaItem, url: string, kind: "emby" | "jellyfin") =>
+    sourceAdapters[kind].card(url, item).image("portrait");
+  const initialCtx = resolveDetailServerContext();
   const preview = detailItem();
-  const pair = preview && props.poster?.image === posterImage(preview) ? props.poster : undefined;
+  const pair =
+    preview && props.poster?.image === posterImageFor(preview, initialCtx.serverUrl, initialCtx.serverKind)
+      ? props.poster
+      : undefined;
   const entrance = contentMotion(() => detailItem()?.Id, props.animateEntry && !pair);
   const reveal = staggeredReveal(3, props.animateEntry && !!pair);
   const favAccent = favoriteAccentMotion(() => detailItem()?.Id);
@@ -161,7 +182,8 @@ export function DetailScreen(props: DetailScreenProps) {
         ) : (
           (() => {
             const item = detailItem()!;
-            const posterUrl = posterImage(item);
+            const { src: currentDetailSource, serverUrl, serverKind } = resolveDetailServerContext();
+            const posterUrl = posterImageFor(item, serverUrl, serverKind);
             const backdropTag = item.BackdropImageTags?.[0];
             const backdropUrl =
               serverUrl && backdropTag
@@ -252,6 +274,7 @@ export function DetailScreen(props: DetailScreenProps) {
                     ? Number(selectedSubIdx())
                     : undefined,
               fromStart,
+              targetSource: currentDetailSource ?? undefined,
             });
 
             return (
@@ -412,8 +435,9 @@ export function DetailScreen(props: DetailScreenProps) {
                         </Text>
                         <View class="flex-row flex-wrap items-center gap-2">
                           {detailMergedSources().map((src) => {
+                            const currentSourceId = currentDetailSource?.sourceId ?? activeServer()?.id;
                             const isCurrent =
-                              activeServer()?.id === src.sourceId &&
+                              currentSourceId === src.sourceId &&
                               detailItem()?.Id === src.itemId;
                             return (
                               <Button

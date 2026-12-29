@@ -1,7 +1,7 @@
 import { cardFeedback, duration, posterInnerStyle, reducedMotion, transition } from "../../theme/motion";
 import { mediaLayout, posterHeight } from "../../theme/media";
 import { Image, signal, Text, View, windowSize } from "nsh";
-import type { MediaCard } from "../../sources/catalog";
+import type { MediaCard, SourceIdentity } from "../../sources/catalog";
 import {
   posterPairKey,
   type PosterOrigin,
@@ -24,7 +24,13 @@ export function posterTransition(key: string | undefined, direction: "enter" | "
 }
 
 export interface PosterNavigation {
-  onOpenDetail: (itemId: string, section?: string, poster?: PosterPair, route?: PosterRoute) => void;
+  onOpenDetail: (
+    itemId: string,
+    section?: string,
+    poster?: PosterPair,
+    route?: PosterRoute,
+    targetSource?: SourceIdentity,
+  ) => void;
   restorePoster?: (route: PosterRoute, section: string, itemId: string) => PosterOrigin | undefined;
 }
 
@@ -63,7 +69,7 @@ export function PosterTile(props: PosterTileProps) {
     const poster = key && imageUrl && ready?.() && !reducedMotion()
       ? { key, image: imageUrl, viewport: windowSize() }
       : undefined;
-    props.onOpen(props.item.id, props.section, poster, route);
+    props.onOpen(props.item.id, props.section, poster, route, props.item.sourceRef);
   }
 
   const progress = Math.min(100, Math.max(0, Math.round(props.item.progress ?? 0)));

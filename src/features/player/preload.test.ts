@@ -126,3 +126,131 @@ test("clearPreloadedNext discards stale in-flight preload results", async () => 
   expect(result).toBeNull();
   expect(preloadedNextState()).toBeNull();
 });
+
+test("cross-server same itemId mismatch rejects reuse and releases old transport stream", async () => {
+  clearPreloadedNext();
+  const clearedStreams: string[] = [];
+
+  const preloaded = await prepareNextEpisodePreload(SESSION, NEXT_EP, {
+    sourceIdentity: {
+      sourceId: "srv-a",
+      sourceName: "Server A",
+      serverKind: "emby",
+      userId: "u-1",
+    },
+    accountGeneration: 1,
+    fromStart: true,
+    fetchInfo: async () => ({
+      MediaSources: [{ Id: "ms-a" }],
+      PlaySessionId: "ps-a",
+    }),
+    fetchSegments: async () => [],
+    onPlanResolved: (plan) => ({
+      plan: { ...plan, streamUrl: "http://127.0.0.1:9999/stream/a" },
+      transportStreamId: "stream-srv-a",
+    }),
+    onClearTransport: (id) => {
+      clearedStreams.push(id);
+    },
+  });
+
+  expect(preloaded?.status).toBe("caching");
+  expect(preloaded?.sourceRef.sourceId).toBe("srv-a");
+  expect(preloaded?.mediaSourceId).toBe("ms-a");
+
+  // Different server with the exact same itemId must be rejected and release the old transport stream
+  const crossServer = consumePreloadedNext({
+    sourceId: "srv-b",
+    userId: "u-1",
+    itemId: "ep-2",
+    fromStart: true,
+    accountGeneration: 1,
+    releaseOnMismatch: true,
+  });
+  expect(crossServer).toBeNull();
+  expect(clearedStreams).toEqual(["stream-srv-a"]);
+  expect(preloadedNextState()).toBeNull();
+});
+
+test("consumePreloadedNext rejects mediaSourceId, fromStart, accountGeneration, and liveness mismatches", async () => {
+  clearPreloadedNext();
+
+  await prepareNextEpisodePreload(SESSION, NEXT_EP, {
+    sourceIdentity: {
+      sourceId: "srv-a",
+      sourceName: "Server A",
+      serverKind: "emby",
+      userId: "u-1",
+    },
+    accountGeneration: 2,
+    fromStart: true,
+    fetchInfo: async () => ({
+      MediaSources: [{ Id: "ms-1080p" }],
+      PlaySessionId: "ps-1",
+    }),
+    fetchSegments: async () => [],
+  });
+
+  // Wrong mediaSourceId
+  expect(
+    consumePreloadedNext({
+      sourceId: "srv-a",
+      userId: "u-1",
+      itemId: "ep-2",
+      mediaSourceId: "ms-4k",
+      fromStart: true,
+      accountGeneration: 2,
+    }),
+  ).toBeNull();
+
+  // Wrong fromStart
+  expect(
+    consumePreloadedNext({
+      sourceId: "srv-a",
+      userId: "u-1",
+      itemId: "ep-2",
+      mediaSourceId: "ms-1080p",
+      fromStart: false,
+      accountGeneration: 2,
+    }),
+  ).toBeNull();
+
+  // Stale accountGeneration
+  expect(
+    consumePreloadedNext({
+      sourceId: "srv-a",
+      userId: "u-1",
+      itemId: "ep-2",
+      mediaSourceId: "ms-1080p",
+      fromStart: true,
+      accountGeneration: 3,
+    }),
+  ).toBeNull();
+
+  // Dead account liveness
+  expect(
+    consumePreloadedNext({
+      sourceId: "srv-a",
+      userId: "u-1",
+      itemId: "ep-2",
+      mediaSourceId: "ms-1080p",
+      fromStart: true,
+      accountGeneration: 2,
+      isAlive: () => false,
+    }),
+  ).toBeNull();
+
+  // Exact match succeeds and consumes once
+  const matched = consumePreloadedNext({
+    sourceId: "srv-a",
+    userId: "u-1",
+    itemId: "ep-2",
+    mediaSourceId: "ms-1080p",
+    fromStart: true,
+    accountGeneration: 2,
+    isAlive: () => true,
+  });
+  expect(matched).not.toBeNull();
+  expect(matched?.plan.mediaSourceId).toBe("ms-1080p");
+  expect(preloadedNextState()).toBeNull();
+});

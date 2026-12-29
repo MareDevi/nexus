@@ -11,6 +11,7 @@ import type {
   MediaStream,
 } from "./media";
 import { resolveServerKind } from "./types";
+import type { SourceIdentity, SourceItemRef } from "../../sources/catalog";
 
 export const TICKS_PER_SECOND = 10_000_000;
 
@@ -24,6 +25,19 @@ export interface PlaybackSelection {
   audioIndex?: number;
   subtitleIndex?: number | "off";
   fromStart?: boolean;
+  targetSource?: SourceIdentity;
+}
+
+export class PlaybackSourceUnavailableError extends Error {
+  readonly mediaSourceId: string;
+  readonly availableSourceIds: string[];
+
+  constructor(mediaSourceId: string, availableSourceIds: string[], message?: string) {
+    super(message ?? `Requested media source "${mediaSourceId}" is unavailable`);
+    this.name = "PlaybackSourceUnavailableError";
+    this.mediaSourceId = mediaSourceId;
+    this.availableSourceIds = availableSourceIds;
+  }
 }
 
 export interface ResolvedAudioTrack {
@@ -279,6 +293,8 @@ export interface ResolvedPlaybackPlan {
     embyIndex: number;
   }>;
   chapters: ResolvedChapter[];
+  sourceRef?: SourceItemRef;
+  loadGeneration?: number;
 }
 
 export interface PlaybackReportPayload {
@@ -423,9 +439,19 @@ export function resolvePlaybackPlan(
       ? playbackInfo.MediaSources
       : (item.MediaSources ?? []);
 
-  const chosenSource =
-    (selection?.sourceId ? sources.find((s) => s.Id === selection.sourceId) : undefined) ??
-    sources[0];
+  const requestedSourceId = selection?.sourceId;
+  let chosenSource: MediaSource | undefined;
+  if (requestedSourceId) {
+    chosenSource = sources.find((s) => s.Id === requestedSourceId);
+    if (!chosenSource) {
+      throw new PlaybackSourceUnavailableError(
+        requestedSourceId,
+        sources.map((s) => s.Id),
+      );
+    }
+  } else {
+    chosenSource = sources[0];
+  }
 
   const mediaSourceId = chosenSource?.Id ?? item.Id;
   const playSessionId =
@@ -526,6 +552,9 @@ export function resolvePlaybackPlan(
   const subtitle = item.SeriesName ? item.Name : (item.OriginalTitle ?? "");
 
   const flavor = sessionFlavor(session);
+  const sourceRef: SourceItemRef | undefined = selection?.targetSource
+    ? { ...selection.targetSource, itemId: item.Id }
+    : undefined;
   return {
     itemId: item.Id,
     title,
@@ -544,6 +573,7 @@ export function resolvePlaybackPlan(
     initialSubtitleEmbyIndex: chosenSub?.embyIndex ?? null,
     externalSubtitles,
     chapters,
+    ...(sourceRef ? { sourceRef } : {}),
   };
 }
 

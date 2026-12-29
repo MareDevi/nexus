@@ -9,6 +9,7 @@ export {
   findActiveSkipSegment,
   findNextEpisode,
   PlaybackHttpError,
+  PlaybackSourceUnavailableError,
   reportPlaybackProgress,
   reportPlaybackStart,
   reportPlaybackStopped,

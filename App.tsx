@@ -17,6 +17,7 @@ import { SearchScreen } from "./src/features/search/SearchScreen";
 import {
   browsePosition,
   detailItem,
+  detailSource,
   loadFavoritesFeed,
   loadHomeFeed,
   loadLibraryFeed,
@@ -33,6 +34,7 @@ import { SettingsPage } from "./src/features/settings/SettingsPage";
 import type { EmbyMediaItem } from "./src/lib/emby/media";
 import type { EmbyServerConfig, MediaServerKind } from "./src/lib/emby/types";
 import type { PlaybackSelection } from "./src/lib/emby/playback";
+import type { SourceIdentity } from "./src/sources/catalog";
 import { activeServer, bootstrapAppState } from "./src/lib/config";
 
 installGlobalErrorCapture();
@@ -174,7 +176,13 @@ function App() {
     return target;
   }
 
-  function openMediaDetail(itemId: string, section?: string, poster?: PosterPair, posterRoute?: PosterRoute) {
+  function openMediaDetail(
+    itemId: string,
+    section?: string,
+    poster?: PosterPair,
+    posterRoute?: PosterRoute,
+    targetSource?: SourceIdentity,
+  ) {
     detailEntry = screen() === "detail" ? "replace" : "open";
     if (detailEntry === "open") {
       detailBackScreen.set(screen() === "search" ? "search" : "shell");
@@ -185,19 +193,24 @@ function App() {
     batch(() => {
       detailScrolled.set(false);
       detailPoster.set(detailEntry === "open" ? poster : undefined);
-      void loadMediaDetail(itemId);
+      void loadMediaDetail(itemId, false, targetSource);
       screen.set("detail");
     });
   }
 
-  function handlePlayById(itemId: string) {
-    const featured = featuredItem(itemId);
-    if (featured) {
-      handlePlayRequest(featured);
-      return;
+  function handlePlayById(itemId: string, targetSource?: SourceIdentity) {
+    const active = activeServer();
+    const isActiveSource =
+      !targetSource || (active?.id === targetSource.sourceId && active?.userId === targetSource.userId);
+    if (isActiveSource) {
+      const featured = featuredItem(itemId);
+      if (featured) {
+        handlePlayRequest(featured, targetSource ? { targetSource } : undefined);
+        return;
+      }
     }
-    void resolvePlayableItem(itemId).then((item) => {
-      if (item) handlePlayRequest(item);
+    void resolvePlayableItem(itemId, targetSource).then((item) => {
+      if (item) handlePlayRequest(item, targetSource ? { targetSource } : undefined);
     });
   }
 
@@ -216,12 +229,7 @@ function App() {
 
   function handlePlayRequest(
     item: EmbyMediaItem,
-    selection?: {
-      sourceId?: string;
-      audioIndex?: number;
-      subtitleIndex?: number | "off";
-      fromStart?: boolean;
-    },
+    selection?: PlaybackSelection,
   ) {
     const current = screen();
     if (current !== "player") {
@@ -229,7 +237,7 @@ function App() {
     }
     detailPoster.set(undefined);
     screen.set("player");
-    void startPlaybackSession(item, selection as PlaybackSelection | undefined);
+    void startPlaybackSession(item, selection);
   }
 
   function handleExitPlayer() {
@@ -239,7 +247,7 @@ function App() {
     screen.set(back);
     if (back === "detail") {
       const currentDetail = detailItem();
-      if (currentDetail) void loadMediaDetail(currentDetail.Id, true);
+      if (currentDetail) void loadMediaDetail(currentDetail.Id, true, detailSource() ?? undefined);
     } else if (back === "shell" && route() === "home") {
       void loadHomeFeed(true);
     }

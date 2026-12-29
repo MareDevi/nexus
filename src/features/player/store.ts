@@ -15,6 +15,7 @@ import {
   findActiveSkipSegment,
   findNextEpisode,
   PlaybackHttpError,
+  PlaybackSourceUnavailableError,
   resolvePlaybackPlan,
   type PlaybackReporter,
   type PlaybackSelection,
@@ -22,8 +23,13 @@ import {
   type ResolvedPlaybackPlan,
   type SkipSegment,
 } from "../../lib/emby/playback";
-import { activeServer, savedServers, serverToken, deviceIdSignal, deviceNameSignal } from "../../lib/emby/store";
-import { resolveServerKind } from "../../lib/emby/types";
+import { activeServer } from "../../lib/emby/store";
+import {
+  isSourceSessionAlive,
+  resolveServerForSource,
+  resolveSourceSession,
+  type ResolvedSourceSession,
+} from "../../lib/emby/sourceSession";
 import {
   getRouteMetrics,
   normalizeServerRoutes,
@@ -40,7 +46,8 @@ import {
   syncPlaybackProgressToTrackers,
   trackerAutoSyncThreshold,
 } from "../../lib/trackers/store";
-import { detailEpisodes } from "../media/store";
+import type { SourceIdentity, SourceItemRef } from "../../sources/catalog";
+import { detailEpisodes, detailSource } from "../media/store";
 import type { MpvStateEvent, MpvStatsEvent, MpvTrackItem } from "./MpvSurface";
 import {
   clearPreloadedNext,
@@ -59,9 +66,53 @@ import {
 
 export const SPEED_PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as const;
 
+export interface PlaybackTask {
+  taskId: number;
+  loadGeneration: number;
+  sourceRef: SourceItemRef;
+  accountGeneration: number;
+  mediaSourceId: string;
+  playSessionId: string;
+  session: EmbySessionAuth;
+}
+
+export interface PlaybackStoreDeps {
+  fetchPlaybackInfo: typeof fetchPlaybackInfo;
+  fetchSkipSegments: typeof fetchSkipSegments;
+  fetchSeriesEpisodes: typeof fetchSeriesEpisodes;
+  createPlaybackReporter: typeof createPlaybackReporter;
+  probeRoute: typeof probeRoute;
+  probeServerRoutes: typeof probeServerRoutes;
+}
+
+const defaultPlaybackStoreDeps: PlaybackStoreDeps = {
+  fetchPlaybackInfo,
+  fetchSkipSegments,
+  fetchSeriesEpisodes,
+  createPlaybackReporter,
+  probeRoute,
+  probeServerRoutes,
+};
+
+let playbackStoreDeps: PlaybackStoreDeps = { ...defaultPlaybackStoreDeps };
+
+export function setPlaybackStoreDepsForTest(overrides: Partial<PlaybackStoreDeps>): void {
+  playbackStoreDeps = { ...defaultPlaybackStoreDeps, ...overrides };
+}
+
+export function resetPlaybackStoreDepsForTest(): void {
+  playbackStoreDeps = { ...defaultPlaybackStoreDeps };
+}
+
 export const playbackDiagnosticId = signal(0);
 export const playerCurrentItem = signal<EmbyMediaItem | null>(null);
 export const playerPlan = signal<ResolvedPlaybackPlan | null>(null);
+export const playerActiveSource = signal<SourceIdentity | null>(null);
+export const playerLoadGeneration = signal<number>(0);
+export const playerSourceUnavailable = signal<{
+  mediaSourceId: string;
+  availableSourceIds: string[];
+} | null>(null);
 export const playerLoading = signal<boolean>(false);
 export const playerError = signal<string | null>(null);
 export const playerSkipSegments = signal<SkipSegment[]>([]);
@@ -94,6 +145,7 @@ export const playerPointerInOsd = signal<boolean>(false);
 export const playerActivePopover = signal<"tracks" | "speed" | "shaders" | "routes" | "danmaku" | null>(null);
 export const playerRouteSwitching = signal<boolean>(false);
 
+let activeTask: PlaybackTask | null = null;
 let activeReporter: PlaybackReporter | null = null;
 let activeTransportStreamId: string | null = null;
 let osdHideTimer: ReturnType<typeof setTimeout> | null = null;
@@ -101,6 +153,10 @@ let nextEpisodeTimer: ReturnType<typeof setInterval> | null = null;
 let trackerSyncedForSession = false;
 let endingSession = false;
 let lastSample: { position: number; time: number } | null = null;
+
+export function getActivePlaybackTask(): PlaybackTask | null {
+  return activeTask;
+}
 
 export function notePlayerSeek(): void {
   lastSample = null;
@@ -141,10 +197,19 @@ export function dismissNextEpisodeCountdown(): void {
 
 export async function playNextEpisodeNow(): Promise<void> {
   const next = playerNextEpisode();
+  const task = activeTask;
   clearNextEpisodeTimer();
   playerNextCountdown.set(null);
   if (!next || endingSession || playerError()) return;
-  await startPlaybackSession(next, { fromStart: true });
+  const targetSource: SourceIdentity | undefined = task
+    ? {
+        sourceId: task.sourceRef.sourceId,
+        sourceName: task.sourceRef.sourceName,
+        serverKind: task.sourceRef.serverKind,
+        userId: task.sourceRef.userId,
+      }
+    : undefined;
+  await startPlaybackSession(next, { fromStart: true, targetSource });
 }
 
 function startNextEpisodeCountdownIfNeeded(): void {
@@ -301,19 +366,21 @@ export function setActivePlayerPopover(popover: "tracks" | "speed" | "shaders" |
   }
 }
 
-function currentSession(): EmbySessionAuth | null {
-  const srv = activeServer();
-  if (!srv) return null;
-  const token = serverToken(srv);
-  if (!token) return null;
-  return {
-    kind: resolveServerKind(srv),
-    url: srv.url,
-    userId: srv.userId,
-    token,
-    deviceId: deviceIdSignal(),
-    deviceName: deviceNameSignal(),
-  };
+function resolveTargetPlaybackSession(
+  selection?: PlaybackSelection,
+): ResolvedSourceSession | null {
+  if (selection?.targetSource) {
+    return resolveSourceSession({
+      sourceId: selection.targetSource.sourceId,
+      userId: selection.targetSource.userId,
+    });
+  }
+  const active = activeServer();
+  if (!active) return null;
+  return resolveSourceSession({
+    sourceId: active.id,
+    userId: active.userId,
+  });
 }
 
 export function applyMpvState(ev: MpvStateEvent): void {
@@ -388,9 +455,19 @@ export function applyMpvState(ev: MpvStateEvent): void {
       cacheDurationSeconds: ev.cacheDuration,
     })
   ) {
-    const sess = currentSession();
-    if (sess) {
-      void prepareNextEpisodePreload(sess, nextEp, createNativeTransportHooks());
+    const task = activeTask;
+    if (task && isSourceSessionAlive(task.sourceRef, task.accountGeneration)) {
+      void prepareNextEpisodePreload(task.session, nextEp, {
+        ...createNativeTransportHooks(),
+        sourceIdentity: {
+          sourceId: task.sourceRef.sourceId,
+          sourceName: task.sourceRef.sourceName,
+          serverKind: task.sourceRef.serverKind,
+          userId: task.sourceRef.userId,
+        },
+        accountGeneration: task.accountGeneration,
+        fromStart: true,
+      });
     }
   }
 }
@@ -424,18 +501,24 @@ export function rewritePlanForRoute(
 
 /**
  * Switches the active playback route while strictly preserving the logical
- * viewing session (activeReporter & trackerSyncedForSession stay intact).
+ * viewing session (activeTask.taskId, playSessionId, activeReporter & trackerSyncedForSession stay intact).
  */
 export async function switchPlaybackRoute(
   targetRouteId?: string,
   options?: { reason?: "auto" | "manual"; failureDetail?: string },
 ): Promise<{ ok: boolean; routeName?: string; error?: string }> {
   const plan = playerPlan();
-  const active = activeServer();
-  if (!plan || !active || endingSession || playerRouteSwitching()) {
+  const task = activeTask;
+  if (!plan || !task || endingSession || playerRouteSwitching()) {
     return { ok: false };
   }
-  const baseServer = savedServers().find((s) => s.id === active.id) ?? active;
+  if (!isSourceSessionAlive(task.sourceRef, task.accountGeneration)) {
+    return { ok: false };
+  }
+  const baseServer = resolveServerForSource(task.sourceRef);
+  if (!baseServer) {
+    return { ok: false };
+  }
   const routes = normalizeServerRoutes(baseServer);
   if (routes.length < 2) {
     return { ok: false };
@@ -461,7 +544,7 @@ export async function switchPlaybackRoute(
     if (nextRoute) {
       const existingMetrics = getRouteMetrics(baseServer.id, nextRoute.id);
       if (!existingMetrics?.verified) {
-        const probed = await probeRoute(baseServer, nextRoute);
+        const probed = await playbackStoreDeps.probeRoute(baseServer, nextRoute);
         if (!probed.ok) {
           return {
             ok: false,
@@ -470,11 +553,19 @@ export async function switchPlaybackRoute(
         }
       }
     } else {
-      await probeServerRoutes(baseServer, { forceSwitch: false });
+      await playbackStoreDeps.probeServerRoutes(baseServer, { forceSwitch: false });
       nextRoute = selectBestRoute(baseServer, {
         excludeRouteId: currentRoute.id,
         requireVerified: true,
       });
+    }
+
+    if (
+      activeTask !== task ||
+      endingSession ||
+      !isSourceSessionAlive(task.sourceRef, task.accountGeneration)
+    ) {
+      return { ok: false };
     }
 
     if (!nextRoute || nextRoute.id === currentRoute.id) {
@@ -484,7 +575,13 @@ export async function switchPlaybackRoute(
     const resumeAt = Math.max(0, playerPosition());
     clearPreloadedNext();
     setActiveRouteForServer(baseServer.id, nextRoute.id, { auto: isAuto });
-    const nextPlan = rewritePlanForRoute(plan, currentRoute.url, nextRoute.url, resumeAt);
+    task.loadGeneration += 1;
+    task.session = { ...task.session, url: nextRoute.url };
+    playerLoadGeneration.set(task.loadGeneration);
+    const nextPlan: ResolvedPlaybackPlan = {
+      ...rewritePlanForRoute(plan, currentRoute.url, nextRoute.url, resumeAt),
+      loadGeneration: task.loadGeneration,
+    };
     playerError.set(null);
     playerBuffering.set(true);
     playerPlan.set(nextPlan);
@@ -507,7 +604,23 @@ export async function startPlaybackSession(
   item: EmbyMediaItem,
   selection?: PlaybackSelection,
 ): Promise<ResolvedPlaybackPlan | null> {
-  const preloaded = selection?.fromStart ? consumePreloadedNext(item.Id) : null;
+  const resolved = resolveTargetPlaybackSession(selection);
+  const preloaded = resolved
+    ? consumePreloadedNext({
+        sourceId: resolved.identity.sourceId,
+        userId: resolved.identity.userId,
+        itemId: item.Id,
+        mediaSourceId: selection?.sourceId,
+        fromStart: Boolean(selection?.fromStart),
+        accountGeneration: resolved.accountGeneration,
+        isAlive: () => isSourceSessionAlive(resolved.identity, resolved.accountGeneration),
+        releaseOnMismatch: true,
+      })
+    : null;
+  if (!preloaded) {
+    clearPreloadedNext();
+  }
+
   const sid = nextSession();
   const begin = Date.now();
   const generation = ++playbackGeneration;
@@ -515,16 +628,21 @@ export async function startPlaybackSession(
   if (generation !== playbackGeneration) return null;
   playbackDiagnosticId.set(sid);
   record("playback.prepare", sid);
+  playerSourceUnavailable.set(null);
 
-  const session = currentSession();
-  if (!session) {
+  if (!resolved) {
     record("playback.failed", sid);
     playerError.set(t("player.startingError"));
     return null;
   }
 
+  const { session, identity, accountGeneration } = resolved;
+  const sourceRef: SourceItemRef = { ...identity, itemId: item.Id };
+
   playerLoading.set(true);
   playerCurrentItem.set(item);
+  playerActiveSource.set(identity);
+  playerLoadGeneration.set(1);
   playerError.set(null);
   playerStats.set(null);
   playerStatsVisible.set(false);
@@ -549,17 +667,49 @@ export async function startPlaybackSession(
         ? 0
         : (item.UserData?.PlaybackPositionTicks ?? 0);
       let http: number | undefined;
-      const playbackInfo = await fetchPlaybackInfo(session, item.Id, {
-        mediaSourceId: selection?.sourceId,
-        startTimeTicks: startTicks,
-      }).catch((error) => {
-        if (error instanceof PlaybackHttpError) http = error.status;
-        return null;
-      });
+      const playbackInfo = await playbackStoreDeps
+        .fetchPlaybackInfo(session, item.Id, {
+          mediaSourceId: selection?.sourceId,
+          startTimeTicks: startTicks,
+        })
+        .catch((error) => {
+          if (error instanceof PlaybackHttpError) http = error.status;
+          return null;
+        });
       if (generation !== playbackGeneration) return null;
+      if (!isSourceSessionAlive(identity, accountGeneration)) {
+        record("playback.failed", sid, {
+          message: "目标账号会话已失效",
+          context: { sourceId: identity.sourceId, userId: identity.userId, itemId: item.Id },
+        });
+        playerActiveSource.set(null);
+        playerLoadGeneration.set(0);
+        playerError.set(t("player.startingError"));
+        return null;
+      }
       record(playbackInfo ? "playback.info" : "playback.fallback", sid, { http, ms: Math.max(0, Date.now() - begin) });
-      plan = resolvePlaybackPlan(session, item, playbackInfo, selection);
+      plan = resolvePlaybackPlan(session, item, playbackInfo, {
+        ...selection,
+        targetSource: identity,
+      });
     }
+
+    plan = {
+      ...plan,
+      sourceRef,
+      loadGeneration: 1,
+    };
+
+    const task: PlaybackTask = {
+      taskId: generation,
+      loadGeneration: 1,
+      sourceRef,
+      accountGeneration,
+      mediaSourceId: plan.mediaSourceId,
+      playSessionId: plan.playSessionId,
+      session,
+    };
+    activeTask = task;
 
     endingSession = false;
     playerPlan.set(plan);
@@ -579,8 +729,15 @@ export async function startPlaybackSession(
     // Best-effort MediaSegments / Intro Skipper segments (merges with chapter heuristics)
     if (item.Type === "Episode") {
       if (!preloaded || preloaded.skipSegments.length === 0) {
-        void fetchSkipSegments(session, item.Id).then((remoteSegs) => {
-          if (generation !== playbackGeneration || remoteSegs.length === 0) return;
+        void playbackStoreDeps.fetchSkipSegments(task.session, item.Id).then((remoteSegs) => {
+          if (
+            generation !== playbackGeneration ||
+            activeTask !== task ||
+            !isSourceSessionAlive(task.sourceRef, task.accountGeneration) ||
+            remoteSegs.length === 0
+          ) {
+            return;
+          }
           playerSkipSegments.set(remoteSegs);
         });
       }
@@ -588,16 +745,27 @@ export async function startPlaybackSession(
       // Resolve next episode for auto-play countdown
       if (item.SeriesId) {
         const cachedEps = detailEpisodes();
+        const cachedSrc = detailSource();
+        const sameDetailSource =
+          cachedSrc?.sourceId === task.sourceRef.sourceId &&
+          cachedSrc?.userId === task.sourceRef.userId;
         const immediateNext =
-          cachedEps.length > 0 && cachedEps[0]?.SeriesId === item.SeriesId
+          sameDetailSource && cachedEps.length > 0 && cachedEps[0]?.SeriesId === item.SeriesId
             ? findNextEpisode(cachedEps, item)
             : null;
         if (immediateNext) {
           playerNextEpisode.set(immediateNext);
         } else {
-          void fetchSeriesEpisodes(session, item.SeriesId)
+          void playbackStoreDeps
+            .fetchSeriesEpisodes(task.session, item.SeriesId)
             .then((eps) => {
-              if (generation !== playbackGeneration) return;
+              if (
+                generation !== playbackGeneration ||
+                activeTask !== task ||
+                !isSourceSessionAlive(task.sourceRef, task.accountGeneration)
+              ) {
+                return;
+              }
               playerNextEpisode.set(findNextEpisode(eps, item));
             })
             .catch(() => undefined);
@@ -605,8 +773,8 @@ export async function startPlaybackSession(
       }
     }
 
-    const reporter = createPlaybackReporter(
-      session,
+    const reporter = playbackStoreDeps.createPlaybackReporter(
+      task.session,
       plan,
       () => {
         const audioId = playerSelectedAudioId();
@@ -638,6 +806,23 @@ export async function startPlaybackSession(
     pokePlayerOsd();
     return plan;
   } catch (err) {
+    if (err instanceof PlaybackSourceUnavailableError) {
+      playerSourceUnavailable.set({
+        mediaSourceId: err.mediaSourceId,
+        availableSourceIds: err.availableSourceIds,
+      });
+      playerError.set(err.message);
+      record("playback.failed", sid, {
+        message: "请求的媒体源不可用",
+        error: err.message,
+        context: {
+          itemId: item.Id,
+          mediaSourceId: err.mediaSourceId,
+          availableSourceIds: err.availableSourceIds,
+        },
+      });
+      return null;
+    }
     const info = extractErrorInfo(err);
     record("playback.failed", sid, {
       message: "准备播放会话失败",
@@ -661,6 +846,7 @@ async function clearPlaybackSession(generation: number): Promise<void> {
   const prevItem = playerCurrentItem();
   const prevPos = playerPosition();
   const prevDur = playerDuration();
+  const prevSid = playbackDiagnosticId();
   if (prevItem && prevDur > 0 && !endingSession) {
     const stopPct = Math.max(0, Math.min(100, (prevPos / prevDur) * 100));
     void scrobblePlaybackEvent("stop", prevItem, stopPct);
@@ -673,13 +859,32 @@ async function clearPlaybackSession(generation: number): Promise<void> {
   clearPreloadedNext();
   releaseTransportStream(activeTransportStreamId);
   activeTransportStreamId = null;
+  const task = activeTask;
+  activeTask = null;
   const reporter = activeReporter;
   activeReporter = null;
-  const stopped = reporter?.stop();
+  let stopped: Promise<void> | undefined;
+  if (reporter) {
+    if (task && !isSourceSessionAlive(task.sourceRef, task.accountGeneration)) {
+      record("progress.stop_failed", prevSid, {
+        message: "源账号已登出或失效，跳过播放停止回写",
+        context: {
+          sourceId: task.sourceRef.sourceId,
+          userId: task.sourceRef.userId,
+          itemId: task.sourceRef.itemId,
+        },
+      });
+    } else {
+      stopped = reporter.stop();
+    }
+  }
   if (generation !== playbackGeneration) return stopped;
   playerLoading.set(false);
   playerCurrentItem.set(null);
   playerPlan.set(null);
+  playerActiveSource.set(null);
+  playerLoadGeneration.set(0);
+  playerSourceUnavailable.set(null);
   playerError.set(null);
   playerBuffering.set(false);
   playerActivePopover.set(null);

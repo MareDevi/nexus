@@ -1,5 +1,12 @@
 import { currentCatalog } from "../../app/catalog";
-import type { CatalogPage, MediaCard, MergedWorkSource } from "../../sources/catalog";
+import {
+  sourceItemKey,
+  type Catalog,
+  type CatalogPage,
+  type MediaCard,
+  type MergedWorkSource,
+  type SourceIdentity,
+} from "../../sources/catalog";
 import { sources as sourceAdapters } from "../../sources";
 import { nextSession, record } from "../../lib/diagnostics";
 import { signal } from "nsh";
@@ -8,7 +15,6 @@ import { CacheStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
 import { snapshotKey, invalidateSnapshots } from "../../lib/emby/snapshots";
 import {
-  activateSavedServer,
   activeLibraryViews,
   activeServer,
   deviceIdSignal,
@@ -16,6 +22,12 @@ import {
   savedServers,
   serverToken,
 } from "../../lib/emby/store";
+import {
+  isSourceSessionAlive,
+  openCatalogForSource,
+  resolveSourceSession,
+  type ResolvedSourceSession,
+} from "../../lib/emby/sourceSession";
 import type { EmbyMediaItem, LibrarySortKey } from "../../lib/emby/media";
 import { resolveServerKind, type EmbyLibraryView, type EmbyServerConfig } from "../../lib/emby/types";
 import { resolveActiveRouteUrl } from "../../lib/mediabrowser/routes";
@@ -75,10 +87,61 @@ export const libraryUnwatchedOnly = signal<boolean>(false);
 
 export const favoriteItems = signal<EmbyMediaItem[]>([]);
 export const detailActions = signal({ favorite: false, played: false });
+export const detailSource = signal<SourceIdentity | null>(null);
 export const detailItem = signal<EmbyMediaItem | null>(null);
 export const detailEpisodes = signal<EmbyMediaItem[]>([]);
 export const detailSimilar = signal<EmbyMediaItem[]>([]);
 export const detailMergedSources = signal<MergedWorkSource[]>([]);
+
+type MediaCatalog = Catalog<EmbyMediaItem, EmbyLibraryView>;
+type MediaCatalogOpener = (resolved: ResolvedSourceSession) => MediaCatalog | null;
+
+let catalogOpener: MediaCatalogOpener = (resolved) => openCatalogForSource(resolved.identity);
+
+export function setMediaCatalogOpenerForTest(opener: MediaCatalogOpener): void {
+  catalogOpener = opener;
+}
+
+export function resetMediaCatalogOpenerForTest(): void {
+  catalogOpener = (resolved) => openCatalogForSource(resolved.identity);
+}
+
+function resolveTargetSession(targetSource?: SourceIdentity): ResolvedSourceSession | null {
+  if (targetSource) {
+    return resolveSourceSession({
+      sourceId: targetSource.sourceId,
+      userId: targetSource.userId,
+    });
+  }
+  const active = activeServer();
+  if (!active) return null;
+  return resolveSourceSession({
+    sourceId: active.id,
+    userId: active.userId,
+  });
+}
+
+function isSameServerAccount(
+  server: EmbyServerConfig | null | undefined,
+  identity: Pick<SourceIdentity, "sourceId" | "userId">,
+): boolean {
+  return Boolean(server && server.id === identity.sourceId && server.userId === identity.userId);
+}
+
+function matchesCardSource(
+  card: MediaCard,
+  itemId: string,
+  identity: Pick<SourceIdentity, "sourceId" | "userId">,
+): boolean {
+  if (card.id !== itemId) return false;
+  if (card.sourceRef) {
+    return card.sourceRef.sourceId === identity.sourceId && card.sourceRef.userId === identity.userId;
+  }
+  if (card.sourceId) {
+    return card.sourceId === identity.sourceId && (!card.userId || card.userId === identity.userId);
+  }
+  return true;
+}
 
 export const showHomeSkeleton = signal<boolean>(false);
 export const showLibrarySkeleton = signal<boolean>(false);
@@ -125,6 +188,7 @@ export function resetMediaCaches(): void {
   cancelGlobalSearch();
   resetDetailTrackers();
   detailActions.set({ favorite: false, played: false });
+  detailSource.set(null);
   detailItem.set(null);
   detailEpisodes.set([]);
   detailSimilar.set([]);
@@ -187,7 +251,7 @@ function applyHomeSnapshot(snap: HomeSnapshot): void {
 
 function invalidateLists(server: EmbyServerConfig): void {
   invalidateSnapshots(server);
-  if (activeServer() !== server) return;
+  if (activeServer()?.id !== server.id) return;
   homeRequest++;
   resetPages();
   showHomeSkeleton.set(false);
@@ -389,22 +453,31 @@ function findItemInLoadedLists(itemId: string): EmbyMediaItem | null {
   return pools.find((i) => i.Id === itemId) ?? null;
 }
 
-export async function loadMediaDetail(itemId: string, force = false): Promise<void> {
-  const srv = activeServer();
+export async function loadMediaDetail(
+  itemId: string,
+  force = false,
+  targetSource?: SourceIdentity,
+): Promise<void> {
   const request = ++detailRequest;
-  const current = () => request === detailRequest && activeServer() === srv;
   showDetailSkeleton.set(false);
   resetDetailTrackers();
-  const catalog = currentCatalog();
+  const resolved = resolveTargetSession(targetSource);
+  const catalog = resolved ? catalogOpener(resolved) : null;
   detailActions.set({ favorite: !!catalog?.setFavorite, played: !!catalog?.setPlayed });
-  if (!srv || !catalog) {
+  if (!resolved || !catalog) {
+    detailSource.set(null);
     detailItem.set(null);
     detailEpisodes.set([]);
     detailSimilar.set([]);
     return;
   }
 
-  const cacheKey = JSON.stringify([srv.id, srv.userId, itemId]);
+  const { identity, accountGeneration } = resolved;
+  const current = () =>
+    request === detailRequest && isSourceSessionAlive(identity, accountGeneration);
+  detailSource.set(identity);
+
+  const cacheKey = sourceItemKey({ ...identity, itemId });
   let hasFullCache = false;
 
   const mem = detailCache.get(cacheKey);
@@ -418,8 +491,10 @@ export async function loadMediaDetail(itemId: string, force = false): Promise<vo
       return;
     }
   } else {
-    // Instant preview from already-loaded Home/Library card while full detail fetches
-    const preview = findItemInLoadedLists(itemId);
+    // Instant preview from already-loaded Home/Library card only when target matches active server
+    const preview = isSameServerAccount(activeServer(), identity)
+      ? findItemInLoadedLists(itemId)
+      : null;
     detailItem.set(preview);
     detailEpisodes.set([]);
     detailSimilar.set([]);
@@ -439,6 +514,7 @@ export async function loadMediaDetail(itemId: string, force = false): Promise<vo
       if (item.Id !== itemId) throw new Error(t("library.detailMismatch"));
       const episodes = await catalog.episodes(item);
       if (!current()) return;
+      detailSource.set(identity);
       detailItem.set(item);
       detailEpisodes.set(episodes);
       detailSimilar.set(similar);
@@ -489,19 +565,15 @@ export function setDetailMergedSources(list: MergedWorkSource[]): void {
 }
 
 export async function openMergedSourceInDetail(source: MergedWorkSource): Promise<boolean> {
-  const preserved = detailMergedSources();
-  const active = activeServer();
-  if (!active || active.id !== source.sourceId || resolveServerKind(active) !== source.serverKind) {
-    try {
-      const ok = await activateSavedServer(source.sourceId, source.serverKind);
-      if (!ok) return false;
-    } catch (err) {
-      toast(err instanceof Error ? err.message : t("source.switchFailed"));
-      return false;
-    }
-  }
-  detailMergedSources.set(preserved);
-  await loadMediaDetail(source.itemId);
+  const identity: SourceIdentity = {
+    sourceId: source.sourceId,
+    sourceName: source.sourceName,
+    serverKind: source.serverKind,
+    userId: source.userId,
+  };
+  const resolved = resolveSourceSession(identity);
+  if (!resolved) return false;
+  await loadMediaDetail(source.itemId, false, resolved.identity);
   return true;
 }
 
@@ -618,13 +690,14 @@ export function runGlobalSearch(query: string): void {
 
 /** Optimistic favorite toggle with per-item serialization and latest-intent coalescing. */
 export async function toggleDetailFavorite(): Promise<FavoriteToggleResult> {
-  const srv = activeServer();
-  const catalog = currentCatalog();
+  const resolved = resolveTargetSession(detailSource() ?? undefined);
+  const catalog = resolved ? catalogOpener(resolved) : null;
   const current = detailItem();
-  if (!srv || !catalog?.setFavorite || !current) return { status: "noop" };
+  if (!resolved || !catalog?.setFavorite || !current) return { status: "noop" };
 
+  const { server: srv, identity, accountGeneration } = resolved;
   const itemId = current.Id;
-  const queueKey = JSON.stringify([srv.id, srv.userId, itemId]);
+  const queueKey = sourceItemKey({ ...identity, itemId });
   const prevFav = Boolean(current.UserData?.IsFavorite);
   const nextFav = !prevFav;
 
@@ -634,12 +707,17 @@ export async function toggleDetailFavorite(): Promise<FavoriteToggleResult> {
   });
 
   const setFavorite = catalog.setFavorite;
+  const isCurrentDetail = () =>
+    detailItem()?.Id === itemId &&
+    detailSource()?.sourceId === identity.sourceId &&
+    detailSource()?.userId === identity.userId;
+
   return favoriteQueue.enqueue(queueKey, itemId, prevFav, nextFav, {
     write: (target) => setFavorite(itemId, target),
-    isAlive: () => activeServer() === srv,
+    isAlive: () => isSourceSessionAlive(identity, accountGeneration),
     onConfirmed: (target, settled) => {
       invalidateLists(srv);
-      const cacheKey = JSON.stringify([srv.id, srv.userId, itemId]);
+      const cacheKey = sourceItemKey({ ...identity, itemId });
       const existing = detailCache.get(cacheKey);
       if (existing) {
         detailCache.set(cacheKey, {
@@ -650,16 +728,16 @@ export async function toggleDetailFavorite(): Promise<FavoriteToggleResult> {
           },
         });
       }
-      if (!target) {
+      if (!target && isSameServerAccount(activeServer(), identity)) {
         favoriteItems.set(favoriteItems().filter((item) => item.Id !== itemId));
       }
-      if (settled && detailItem()?.Id === itemId) {
+      if (settled && isCurrentDetail()) {
         toast(target ? t("library.favoriteAdded") : t("library.favoriteRemoved"));
       }
     },
     onRollback: (confirmed, err) => {
       const liveDetail = detailItem();
-      if (liveDetail?.Id === itemId) {
+      if (liveDetail && isCurrentDetail()) {
         detailItem.set({
           ...liveDetail,
           UserData: { ...liveDetail.UserData, IsFavorite: confirmed },
@@ -672,11 +750,12 @@ export async function toggleDetailFavorite(): Promise<FavoriteToggleResult> {
 
 /** Optimistic played toggle (Vibe Design Tips 017) with rollback on error. */
 export async function toggleDetailPlayed(): Promise<void> {
-  const srv = activeServer();
-  const catalog = currentCatalog();
+  const resolved = resolveTargetSession(detailSource() ?? undefined);
+  const catalog = resolved ? catalogOpener(resolved) : null;
   const current = detailItem();
-  if (!srv || !catalog?.setPlayed || !current) return;
+  if (!resolved || !catalog?.setPlayed || !current) return;
 
+  const { server: srv, identity, accountGeneration } = resolved;
   const request = detailRequest;
   const prevPlayed = Boolean(current.UserData?.Played);
   const nextPlayed = !prevPlayed;
@@ -688,9 +767,10 @@ export async function toggleDetailPlayed(): Promise<void> {
 
   try {
     await catalog.setPlayed(current.Id, nextPlayed);
+    if (!isSourceSessionAlive(identity, accountGeneration)) return;
     invalidateLists(srv);
-    if (request !== detailRequest || activeServer() !== srv) return;
-    const cacheKey = JSON.stringify([srv.id, srv.userId, current.Id]);
+    if (request !== detailRequest) return;
+    const cacheKey = sourceItemKey({ ...identity, itemId: current.Id });
     const existing = detailCache.get(cacheKey);
     if (existing) {
       detailCache.set(cacheKey, { ...existing.data, item: updated });
@@ -700,7 +780,7 @@ export async function toggleDetailPlayed(): Promise<void> {
       void syncPlaybackProgressToTrackers(current, 1);
     }
   } catch (err) {
-    if (detailItem() !== updated || activeServer() !== srv) return;
+    if (detailItem() !== updated || !isSourceSessionAlive(identity, accountGeneration)) return;
     detailItem.set({
       ...current,
       UserData: { ...current.UserData, Played: prevPlayed },
@@ -709,55 +789,81 @@ export async function toggleDetailPlayed(): Promise<void> {
   }
 }
 
-export async function markResumeItemPlayed(itemId: string): Promise<void> {
-  const srv = activeServer();
-  const catalog = currentCatalog();
-  if (!srv || !catalog?.setPlayed) return;
+export async function markResumeItemPlayed(
+  itemId: string,
+  targetSource?: SourceIdentity,
+): Promise<void> {
+  const resolved = resolveTargetSession(targetSource);
+  const catalog = resolved ? catalogOpener(resolved) : null;
+  if (!resolved || !catalog?.setPlayed) return;
 
+  const { server: srv, identity, accountGeneration } = resolved;
+  const isActive = isSameServerAccount(activeServer(), identity);
   const previous = resumeItems();
-  const target = previous.find((item) => item.Id === itemId);
-  if (!target) return;
+  const target = isActive ? previous.find((item) => item.Id === itemId) : undefined;
+  if (isActive && !target) return;
 
-  resumeItems.set(previous.filter((item) => item.Id !== itemId));
+  if (isActive) {
+    resumeItems.set(previous.filter((item) => item.Id !== itemId));
+  }
   try {
     await catalog.setPlayed(itemId, true);
+    if (!isSourceSessionAlive(identity, accountGeneration)) return;
     invalidateLists(srv);
-    if (activeServer() !== srv) return;
     toast(t("library.markedPlayed"));
-    void syncPlaybackProgressToTrackers(target, 1);
+    if (target) {
+      void syncPlaybackProgressToTrackers(target, 1);
+    }
   } catch (err) {
-    if (activeServer() !== srv) return;
-    resumeItems.set(previous);
+    if (!isSourceSessionAlive(identity, accountGeneration)) return;
+    if (isActive && isSameServerAccount(activeServer(), identity)) {
+      resumeItems.set(previous);
+    }
     toast(err instanceof Error ? err.message : t("library.playedFailed"));
   }
 }
 
-export async function removeResumeItem(itemId: string): Promise<void> {
-  const srv = activeServer();
-  const catalog = currentCatalog();
-  if (!srv || !catalog?.hideFromResume) return;
+export async function removeResumeItem(
+  itemId: string,
+  targetSource?: SourceIdentity,
+): Promise<void> {
+  const resolved = resolveTargetSession(targetSource);
+  const catalog = resolved ? catalogOpener(resolved) : null;
+  if (!resolved || !catalog?.hideFromResume) return;
 
+  const { server: srv, identity, accountGeneration } = resolved;
+  const isActive = isSameServerAccount(activeServer(), identity);
   const previous = resumeItems();
-  if (!previous.some((item) => item.Id === itemId)) return;
+  if (isActive && !previous.some((item) => item.Id === itemId)) return;
 
-  resumeItems.set(previous.filter((item) => item.Id !== itemId));
+  if (isActive) {
+    resumeItems.set(previous.filter((item) => item.Id !== itemId));
+  }
   try {
     await catalog.hideFromResume(itemId);
+    if (!isSourceSessionAlive(identity, accountGeneration)) return;
     invalidateLists(srv);
-    if (activeServer() !== srv) return;
     toast(t("library.removedFromResume"));
   } catch (err) {
-    if (activeServer() !== srv) return;
-    resumeItems.set(previous);
+    if (!isSourceSessionAlive(identity, accountGeneration)) return;
+    if (isActive && isSameServerAccount(activeServer(), identity)) {
+      resumeItems.set(previous);
+    }
     toast(err instanceof Error ? err.message : t("library.removeFromResumeFailed"));
   }
 }
 
-export async function toggleCardPlayed(itemId: string, played: boolean): Promise<void> {
-  const srv = activeServer();
-  const catalog = currentCatalog();
-  if (!srv || !catalog?.setPlayed) return;
+export async function toggleCardPlayed(
+  itemId: string,
+  played: boolean,
+  targetSource?: SourceIdentity,
+): Promise<void> {
+  const resolved = resolveTargetSession(targetSource);
+  const catalog = resolved ? catalogOpener(resolved) : null;
+  if (!resolved || !catalog?.setPlayed) return;
 
+  const { server: srv, identity, accountGeneration } = resolved;
+  const isActive = isSameServerAccount(activeServer(), identity);
   const prevResume = resumeItems();
   const prevLibrary = libraryItems();
   const prevLatest = latestItems();
@@ -765,7 +871,7 @@ export async function toggleCardPlayed(itemId: string, played: boolean): Promise
   const prevShelves = homeShelves();
   const prevFavorites = favoriteItems();
   const prevSearch = searchResults();
-  const targetResume = prevResume.find((item) => item.Id === itemId);
+  const targetResume = isActive ? prevResume.find((item) => item.Id === itemId) : undefined;
 
   const patchList = (list: EmbyMediaItem[]) =>
     list.map((item) =>
@@ -774,49 +880,61 @@ export async function toggleCardPlayed(itemId: string, played: boolean): Promise
         : item,
     );
 
-  if (played && targetResume) {
-    resumeItems.set(prevResume.filter((item) => item.Id !== itemId));
-  } else {
-    resumeItems.set(patchList(prevResume));
+  if (isActive) {
+    if (played && targetResume) {
+      resumeItems.set(prevResume.filter((item) => item.Id !== itemId));
+    } else {
+      resumeItems.set(patchList(prevResume));
+    }
+    libraryItems.set(patchList(prevLibrary));
+    latestItems.set(patchList(prevLatest));
+    nextUpItems.set(patchList(prevNextUp));
+    homeShelves.set(prevShelves.map((shelf) => ({ ...shelf, items: patchList(shelf.items) })));
+    favoriteItems.set(patchList(prevFavorites));
   }
-  libraryItems.set(patchList(prevLibrary));
-  latestItems.set(patchList(prevLatest));
-  nextUpItems.set(patchList(prevNextUp));
-  homeShelves.set(prevShelves.map((shelf) => ({ ...shelf, items: patchList(shelf.items) })));
-  favoriteItems.set(patchList(prevFavorites));
   if (prevSearch) {
     searchResults.set({
       ...prevSearch,
-      items: prevSearch.items.map((c) => (c.id === itemId ? { ...c, isPlayed: played } : c)),
+      items: prevSearch.items.map((c) =>
+        matchesCardSource(c, itemId, identity) ? { ...c, isPlayed: played } : c,
+      ),
     });
   }
 
   try {
     await catalog.setPlayed(itemId, played);
+    if (!isSourceSessionAlive(identity, accountGeneration)) return;
     invalidateLists(srv);
-    if (activeServer() !== srv) return;
     toast(played ? t("library.markedPlayed") : t("library.markedUnplayed"));
     if (played && targetResume) {
       void syncPlaybackProgressToTrackers(targetResume, 1);
     }
   } catch (err) {
-    if (activeServer() !== srv) return;
-    resumeItems.set(prevResume);
-    libraryItems.set(prevLibrary);
-    latestItems.set(prevLatest);
-    nextUpItems.set(prevNextUp);
-    homeShelves.set(prevShelves);
-    favoriteItems.set(prevFavorites);
+    if (!isSourceSessionAlive(identity, accountGeneration)) return;
+    if (isActive && isSameServerAccount(activeServer(), identity)) {
+      resumeItems.set(prevResume);
+      libraryItems.set(prevLibrary);
+      latestItems.set(prevLatest);
+      nextUpItems.set(prevNextUp);
+      homeShelves.set(prevShelves);
+      favoriteItems.set(prevFavorites);
+    }
     searchResults.set(prevSearch);
     toast(err instanceof Error ? err.message : t("library.playedFailed"));
   }
 }
 
-export async function toggleCardFavorite(itemId: string, favorite: boolean): Promise<void> {
-  const srv = activeServer();
-  const catalog = currentCatalog();
-  if (!srv || !catalog?.setFavorite) return;
+export async function toggleCardFavorite(
+  itemId: string,
+  favorite: boolean,
+  targetSource?: SourceIdentity,
+): Promise<void> {
+  const resolved = resolveTargetSession(targetSource);
+  const catalog = resolved ? catalogOpener(resolved) : null;
+  if (!resolved || !catalog?.setFavorite) return;
 
+  const { server: srv, identity, accountGeneration } = resolved;
+  const isActive = isSameServerAccount(activeServer(), identity);
   const prevResume = resumeItems();
   const prevLibrary = libraryItems();
   const prevLatest = latestItems();
@@ -832,79 +950,104 @@ export async function toggleCardFavorite(itemId: string, favorite: boolean): Pro
         : item,
     );
 
-  resumeItems.set(patchList(prevResume));
-  libraryItems.set(patchList(prevLibrary));
-  latestItems.set(patchList(prevLatest));
-  nextUpItems.set(patchList(prevNextUp));
-  homeShelves.set(prevShelves.map((shelf) => ({ ...shelf, items: patchList(shelf.items) })));
-  if (!favorite) {
-    favoriteItems.set(prevFavorites.filter((item) => item.Id !== itemId));
-  } else {
-    favoriteItems.set(patchList(prevFavorites));
+  if (isActive) {
+    resumeItems.set(patchList(prevResume));
+    libraryItems.set(patchList(prevLibrary));
+    latestItems.set(patchList(prevLatest));
+    nextUpItems.set(patchList(prevNextUp));
+    homeShelves.set(prevShelves.map((shelf) => ({ ...shelf, items: patchList(shelf.items) })));
+    if (!favorite) {
+      favoriteItems.set(prevFavorites.filter((item) => item.Id !== itemId));
+    } else {
+      favoriteItems.set(patchList(prevFavorites));
+    }
   }
   if (prevSearch) {
     searchResults.set({
       ...prevSearch,
-      items: prevSearch.items.map((c) => (c.id === itemId ? { ...c, isFavorite: favorite } : c)),
+      items: prevSearch.items.map((c) =>
+        matchesCardSource(c, itemId, identity) ? { ...c, isFavorite: favorite } : c,
+      ),
     });
   }
 
   try {
     await catalog.setFavorite(itemId, favorite);
+    if (!isSourceSessionAlive(identity, accountGeneration)) return;
     invalidateLists(srv);
-    if (activeServer() !== srv) return;
     toast(favorite ? t("library.favoriteAdded") : t("library.favoriteRemoved"));
   } catch (err) {
-    if (activeServer() !== srv) return;
-    resumeItems.set(prevResume);
-    libraryItems.set(prevLibrary);
-    latestItems.set(prevLatest);
-    nextUpItems.set(prevNextUp);
-    homeShelves.set(prevShelves);
-    favoriteItems.set(prevFavorites);
+    if (!isSourceSessionAlive(identity, accountGeneration)) return;
+    if (isActive && isSameServerAccount(activeServer(), identity)) {
+      resumeItems.set(prevResume);
+      libraryItems.set(prevLibrary);
+      latestItems.set(prevLatest);
+      nextUpItems.set(prevNextUp);
+      homeShelves.set(prevShelves);
+      favoriteItems.set(prevFavorites);
+    }
     searchResults.set(prevSearch);
     toast(err instanceof Error ? err.message : t("library.favoriteFailed"));
   }
 }
 
-export async function resolvePlayableItem(itemId: string): Promise<EmbyMediaItem | null> {
-  const cached = findItemInLoadedLists(itemId);
-  if (cached) return cached;
-  const catalog = currentCatalog();
+export async function resolvePlayableItem(
+  itemId: string,
+  targetSource?: SourceIdentity,
+): Promise<EmbyMediaItem | null> {
+  const resolved = resolveTargetSession(targetSource);
+  if (!resolved) return null;
+  if (!targetSource || isSameServerAccount(activeServer(), resolved.identity)) {
+    const cached = findItemInLoadedLists(itemId);
+    if (cached) return cached;
+  }
+  const catalog = catalogOpener(resolved);
   if (!catalog) return null;
   try {
-    return await catalog.detail(itemId);
+    const item = await catalog.detail(itemId);
+    if (!isSourceSessionAlive(resolved.identity, resolved.accountGeneration)) return null;
+    return item;
   } catch {
     return null;
   }
 }
 
-export async function toggleResumeItemFavorite(itemId: string, favorite: boolean): Promise<void> {
-  const srv = activeServer();
-  const catalog = currentCatalog();
-  if (!srv || !catalog?.setFavorite) return;
+export async function toggleResumeItemFavorite(
+  itemId: string,
+  favorite: boolean,
+  targetSource?: SourceIdentity,
+): Promise<void> {
+  const resolved = resolveTargetSession(targetSource);
+  const catalog = resolved ? catalogOpener(resolved) : null;
+  if (!resolved || !catalog?.setFavorite) return;
 
+  const { server: srv, identity, accountGeneration } = resolved;
+  const isActive = isSameServerAccount(activeServer(), identity);
   const previous = resumeItems();
-  if (!previous.some((item) => item.Id === itemId)) return;
+  if (isActive && !previous.some((item) => item.Id === itemId)) return;
 
-  resumeItems.set(
-    previous.map((item) =>
-      item.Id === itemId
-        ? { ...item, UserData: { ...item.UserData, IsFavorite: favorite } }
-        : item,
-    ),
-  );
+  if (isActive) {
+    resumeItems.set(
+      previous.map((item) =>
+        item.Id === itemId
+          ? { ...item, UserData: { ...item.UserData, IsFavorite: favorite } }
+          : item,
+      ),
+    );
+  }
   try {
     await catalog.setFavorite(itemId, favorite);
+    if (!isSourceSessionAlive(identity, accountGeneration)) return;
     invalidateLists(srv);
-    if (activeServer() !== srv) return;
-    if (!favorite) {
+    if (!favorite && isSameServerAccount(activeServer(), identity)) {
       favoriteItems.set(favoriteItems().filter((item) => item.Id !== itemId));
     }
     toast(favorite ? t("library.favoriteAdded") : t("library.favoriteRemoved"));
   } catch (err) {
-    if (activeServer() !== srv) return;
-    resumeItems.set(previous);
+    if (!isSourceSessionAlive(identity, accountGeneration)) return;
+    if (isActive && isSameServerAccount(activeServer(), identity)) {
+      resumeItems.set(previous);
+    }
     toast(err instanceof Error ? err.message : t("library.favoriteFailed"));
   }
 }

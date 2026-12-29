@@ -1,4 +1,23 @@
 import { expect, test } from "nsh/test";
+import { StateStore } from "nexus-native";
+import {
+  persistActiveSourceRef,
+  reloadSourcesFromStore,
+  saveMediaServer,
+} from "../../lib/config";
+import { deleteCredential, saveCredential } from "../../lib/credentials";
+import {
+  PlaybackSourceUnavailableError,
+  resolvePlaybackPlan,
+} from "../../lib/emby/playback";
+import {
+  invalidateAccountGeneration,
+  resetAccountGenerations,
+} from "../../lib/emby/sourceSession";
+import {
+  resetRouteRuntimeState,
+  setActiveRouteForServer,
+} from "../../lib/mediabrowser/routes";
 import {
   activeVisibleSkipSegment,
   applyMpvTracks,
@@ -10,20 +29,32 @@ import {
   formatMpvKeyName,
   formatPlaybackClock,
   formatResolutionTag,
+  getActivePlaybackTask,
   hasMeaningfulPointerMove,
+  playerActiveSource,
   playerDismissedSkipKey,
+  playerError,
+  playerLoadGeneration,
   playerOsdVisible,
+  playerPlan,
   playerPointerInOsd,
+  playerPosition,
   playerSelectedAudioId,
   playerSelectedSubId,
   playerSkipSegments,
+  playerSourceUnavailable,
   pokePlayerOsd,
   resetOsdInteractionState,
+  resetPlaybackStoreDepsForTest,
   resolvePlayerShortcut,
   rewritePlanForRoute,
   setActivePlayerPopover,
   setOsdFocus,
+  setPlaybackStoreDepsForTest,
   setPointerInOsd,
+  startPlaybackSession,
+  stopPlaybackSession,
+  switchPlaybackRoute,
 } from "./store";
 import {
   hydratePlaybackPreferences,
@@ -201,4 +232,417 @@ test("rewritePlanForRoute rewrites stream and external subtitle URLs while prese
   );
   expect(rewritten.startSeconds).toBe(345.5);
   expect(rewritten.playSessionId).toBe("sess-1");
+});
+
+function cleanupTestSources(ids: string[]): void {
+  for (const id of ids) {
+    StateStore.purgeSource(id);
+  }
+  reloadSourcesFromStore();
+}
+
+test("resolvePlaybackPlan throws PlaybackSourceUnavailableError when explicit sourceId is missing", () => {
+  const session = {
+    kind: "emby" as const,
+    url: "http://10.0.0.1:8096",
+    userId: "u-1",
+    token: "tok-1",
+    deviceId: "dev-1",
+    deviceName: "Nexus",
+  };
+  const item = {
+    Id: "movie-1",
+    Name: "Dune",
+    Type: "Movie",
+    MediaSources: [{ Id: "ms-1080p" }, { Id: "ms-4k" }],
+  };
+
+  // Explicit missing sourceId must throw instead of silently falling back to sources[0]
+  let thrown: unknown = null;
+  try {
+    resolvePlaybackPlan(session, item, null, { sourceId: "ms-missing" });
+  } catch (err) {
+    thrown = err;
+  }
+  expect(thrown instanceof PlaybackSourceUnavailableError).toBe(true);
+  if (thrown instanceof PlaybackSourceUnavailableError) {
+    expect(thrown.mediaSourceId).toBe("ms-missing");
+    expect(thrown.availableSourceIds).toEqual(["ms-1080p", "ms-4k"]);
+  }
+
+  // Omitted sourceId still falls back to sources[0]
+  const fallbackPlan = resolvePlaybackPlan(session, item, null, {});
+  expect(fallbackPlan.mediaSourceId).toBe("ms-1080p");
+});
+
+test("startPlaybackSession binds to explicit targetSource, handles unavailable source, and rejects logged-out target", async () => {
+  const now = Date.now();
+  const srvAId = `test-play-a-${now}`;
+  const srvBId = `test-play-b-${now}`;
+  const srvOutId = `test-play-out-${now}`;
+  const credA = crypto.randomUUID();
+  const credB = crypto.randomUUID();
+  const credOut = crypto.randomUUID();
+
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+
+  const fetchedUrls: string[] = [];
+  const reporterSessions: string[] = [];
+
+  try {
+    expect(saveCredential(credA, { type: "token", token: "tok-a" })).toBe(true);
+    expect(saveCredential(credB, { type: "token", token: "tok-b" })).toBe(true);
+
+    expect(
+      saveMediaServer({
+        id: srvAId,
+        externalId: "ext-a",
+        kind: "emby",
+        name: "Server A",
+        url: "http://10.0.0.1:8096",
+        userId: "u-a",
+        username: "alice",
+        credentialId: credA,
+      }),
+    ).toBe(true);
+
+    expect(
+      saveMediaServer({
+        id: srvBId,
+        externalId: "ext-b",
+        kind: "jellyfin",
+        name: "Server B",
+        url: "https://jf-b.example.com",
+        userId: "u-b",
+        username: "bob",
+        credentialId: credB,
+      }),
+    ).toBe(true);
+
+    expect(
+      saveMediaServer({
+        id: srvOutId,
+        externalId: "ext-out",
+        kind: "emby",
+        name: "Logged Out",
+        url: "http://10.0.0.9:8096",
+        userId: "u-out",
+        username: "charlie",
+        credentialId: credOut,
+      }),
+    ).toBe(true);
+
+    // Active server is A, but we start playback targeting B
+    expect(persistActiveSourceRef({ kind: "emby", id: srvAId })).toBe(true);
+
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async (session) => {
+        fetchedUrls.push(`${session.url}|${session.token}`);
+        return {
+          PlaySessionId: "ps-b-1",
+          MediaSources: [{ Id: "ms-b-1" }],
+        };
+      },
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [],
+      createPlaybackReporter: (session) => {
+        reporterSessions.push(`${session.url}|${session.token}`);
+        return {
+          start: async () => {},
+          reportEvent: async () => {},
+          stop: async () => {},
+        };
+      },
+    });
+
+    const movie = { Id: "item-42", Name: "Blade Runner", Type: "Movie" };
+
+    // 1. Explicit targetSource B binds to B even though activeServer is A
+    const planB = await startPlaybackSession(movie, {
+      targetSource: {
+        sourceId: srvBId,
+        sourceName: "Server B",
+        serverKind: "jellyfin",
+        userId: "u-b",
+      },
+    });
+    expect(planB).not.toBeNull();
+    expect(planB?.sourceRef?.sourceId).toBe(srvBId);
+    expect(planB?.loadGeneration).toBe(1);
+    expect(planB?.streamUrl.startsWith("https://jf-b.example.com")).toBe(true);
+    expect(playerActiveSource()?.sourceId).toBe(srvBId);
+    expect(playerLoadGeneration()).toBe(1);
+    expect(fetchedUrls).toEqual(["https://jf-b.example.com|tok-b"]);
+    expect(reporterSessions).toEqual(["https://jf-b.example.com|tok-b"]);
+
+    // 2. Explicit missing sourceId sets playerSourceUnavailable without substituting sources[0]
+    const unavailablePlan = await startPlaybackSession(movie, {
+      sourceId: "ms-does-not-exist",
+      targetSource: {
+        sourceId: srvBId,
+        sourceName: "Server B",
+        serverKind: "jellyfin",
+        userId: "u-b",
+      },
+    });
+    expect(unavailablePlan).toBeNull();
+    expect(playerPlan()).toBeNull();
+    expect(playerSourceUnavailable()).toEqual({
+      mediaSourceId: "ms-does-not-exist",
+      availableSourceIds: ["ms-b-1"],
+    });
+    expect(Boolean(playerError())).toBe(true);
+
+    // 3. Logged-out targetSource fails cleanly without falling back to activeServer A
+    fetchedUrls.length = 0;
+    const loggedOutPlan = await startPlaybackSession(movie, {
+      targetSource: {
+        sourceId: srvOutId,
+        sourceName: "Logged Out",
+        serverKind: "emby",
+        userId: "u-out",
+      },
+    });
+    expect(loggedOutPlan).toBeNull();
+    expect(fetchedUrls.length).toBe(0);
+    expect(Boolean(playerError())).toBe(true);
+  } finally {
+    await stopPlaybackSession();
+    resetPlaybackStoreDepsForTest();
+    persistActiveSourceRef(null);
+    deleteCredential(credA);
+    deleteCredential(credB);
+    deleteCredential(credOut);
+    cleanupTestSources([srvAId, srvBId, srvOutId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("switchPlaybackRoute preserves task/session and increments loadGeneration even when activeServer differs", async () => {
+  const now = Date.now();
+  const srvAId = `test-route-a-${now}`;
+  const srvBId = `test-route-b-${now}`;
+  const credA = crypto.randomUUID();
+  const credB = crypto.randomUUID();
+
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+
+  let reporterCount = 0;
+  let stopCount = 0;
+
+  try {
+    expect(saveCredential(credA, { type: "token", token: "tok-a" })).toBe(true);
+    expect(saveCredential(credB, { type: "token", token: "tok-b" })).toBe(true);
+
+    expect(
+      saveMediaServer({
+        id: srvAId,
+        externalId: "ext-a",
+        kind: "emby",
+        name: "Server A",
+        url: "http://10.0.0.1:8096",
+        userId: "u-a",
+        username: "alice",
+        credentialId: credA,
+      }),
+    ).toBe(true);
+
+    expect(
+      saveMediaServer({
+        id: srvBId,
+        externalId: "ext-b",
+        kind: "emby",
+        name: "Server B",
+        url: "https://route1.example.com",
+        routes: [
+          { id: "r1", name: "Route 1", url: "https://route1.example.com" },
+          { id: "r2", name: "Route 2", url: "https://route2.example.com" },
+        ],
+        userId: "u-b",
+        username: "bob",
+        credentialId: credB,
+      }),
+    ).toBe(true);
+
+    expect(persistActiveSourceRef({ kind: "emby", id: srvAId })).toBe(true);
+    setActiveRouteForServer(srvBId, "r1");
+
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async () => ({
+        PlaySessionId: "ps-keep",
+        MediaSources: [{ Id: "ms-1" }],
+      }),
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [],
+      createPlaybackReporter: () => {
+        reporterCount += 1;
+        return {
+          start: async () => {},
+          reportEvent: async () => {},
+          stop: async () => {
+            stopCount += 1;
+          },
+        };
+      },
+      probeRoute: async (_server, route) => ({
+        route,
+        ok: true,
+        identityMismatch: false,
+        metrics: {
+          routeId: route.id,
+          url: route.url,
+          latencyMs: 12,
+          verified: true,
+          checkedAt: Date.now(),
+          successCount: 1,
+          failureCount: 0,
+          consecutiveFailures: 0,
+        },
+      }),
+    });
+
+    const plan = await startPlaybackSession(
+      { Id: "ep-1", Name: "Ep 1", Type: "Episode" },
+      {
+        targetSource: {
+          sourceId: srvBId,
+          sourceName: "Server B",
+          serverKind: "emby",
+          userId: "u-b",
+        },
+      },
+    );
+    expect(plan).not.toBeNull();
+    const taskBefore = getActivePlaybackTask();
+    expect(taskBefore).not.toBeNull();
+    const taskIdBefore = taskBefore!.taskId;
+    playerPosition.set(123.5);
+
+    const switched = await switchPlaybackRoute("r2", { reason: "manual" });
+    expect(switched.ok).toBe(true);
+    expect(switched.routeName).toBe("Route 2");
+
+    const taskAfter = getActivePlaybackTask();
+    expect(taskAfter?.taskId).toBe(taskIdBefore);
+    expect(taskAfter?.playSessionId).toBe("ps-keep");
+    expect(taskAfter?.loadGeneration).toBe(2);
+    expect(playerLoadGeneration()).toBe(2);
+    expect(playerPlan()?.loadGeneration).toBe(2);
+    expect(playerPlan()?.playSessionId).toBe("ps-keep");
+    expect(playerPlan()?.streamUrl.startsWith("https://route2.example.com")).toBe(true);
+    expect(playerPlan()?.startSeconds).toBe(123.5);
+    expect(reporterCount).toBe(1);
+    expect(stopCount).toBe(0);
+  } finally {
+    await stopPlaybackSession();
+    resetPlaybackStoreDepsForTest();
+    persistActiveSourceRef(null);
+    deleteCredential(credA);
+    deleteCredential(credB);
+    cleanupTestSources([srvAId, srvBId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("stopping playback after switching activeServer targets original account, and skips writeback after logout", async () => {
+  const now = Date.now();
+  const srvAId = `test-stop-a-${now}`;
+  const srvBId = `test-stop-b-${now}`;
+  const credA = crypto.randomUUID();
+  const credB = crypto.randomUUID();
+
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+
+  const stoppedTargets: string[] = [];
+
+  try {
+    expect(saveCredential(credA, { type: "token", token: "tok-a" })).toBe(true);
+    expect(saveCredential(credB, { type: "token", token: "tok-b" })).toBe(true);
+
+    expect(
+      saveMediaServer({
+        id: srvAId,
+        externalId: "ext-a",
+        kind: "emby",
+        name: "Server A",
+        url: "http://10.0.0.1:8096",
+        userId: "u-a",
+        username: "alice",
+        credentialId: credA,
+      }),
+    ).toBe(true);
+
+    expect(
+      saveMediaServer({
+        id: srvBId,
+        externalId: "ext-b",
+        kind: "emby",
+        name: "Server B",
+        url: "http://10.0.0.2:8096",
+        userId: "u-b",
+        username: "bob",
+        credentialId: credB,
+      }),
+    ).toBe(true);
+
+    expect(persistActiveSourceRef({ kind: "emby", id: srvAId })).toBe(true);
+
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async () => ({
+        PlaySessionId: "ps-a",
+        MediaSources: [{ Id: "ms-a" }],
+      }),
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [],
+      createPlaybackReporter: (session) => ({
+        start: async () => {},
+        reportEvent: async () => {},
+        stop: async () => {
+          stoppedTargets.push(`${session.url}|${session.token}`);
+        },
+      }),
+    });
+
+    // Start on A, switch activeServer to B while A is still logged in -> stop still targets A
+    const plan1 = await startPlaybackSession({ Id: "m-1", Name: "M1", Type: "Movie" });
+    expect(plan1).not.toBeNull();
+    expect(persistActiveSourceRef({ kind: "emby", id: srvBId })).toBe(true);
+    await stopPlaybackSession();
+    expect(stoppedTargets).toEqual(["http://10.0.0.1:8096|tok-a"]);
+
+    // Start on A again, switch activeServer to B AND invalidate/logout A -> stop must NOT send or borrow B
+    stoppedTargets.length = 0;
+    const plan2 = await startPlaybackSession(
+      { Id: "m-2", Name: "M2", Type: "Movie" },
+      {
+        targetSource: {
+          sourceId: srvAId,
+          sourceName: "Server A",
+          serverKind: "emby",
+          userId: "u-a",
+        },
+      },
+    );
+    expect(plan2).not.toBeNull();
+    invalidateAccountGeneration(srvAId, "u-a");
+    await stopPlaybackSession();
+    expect(stoppedTargets).toEqual([]);
+    expect(playerPlan()).toBeNull();
+    expect(playerActiveSource()).toBeNull();
+    expect(getActivePlaybackTask()).toBeNull();
+  } finally {
+    await stopPlaybackSession();
+    resetPlaybackStoreDepsForTest();
+    persistActiveSourceRef(null);
+    deleteCredential(credA);
+    deleteCredential(credB);
+    cleanupTestSources([srvAId, srvBId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
 });

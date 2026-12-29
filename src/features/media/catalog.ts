@@ -1,12 +1,13 @@
 import { computed } from "nsh";
 import { activeHiddenHomeLibraryIds } from "../../lib/config";
 import { activeLibraryViews, activeServer } from "../../lib/emby/store";
+import { resolveServerForSource } from "../../lib/emby/sourceSession";
 import { resolveServerKind } from "../../lib/emby/types";
 import { resolveActiveRouteUrl } from "../../lib/mediabrowser/routes";
 import { sources } from "../../sources";
 import type { SourceIdentity } from "../../sources/catalog";
 import {
-  libraryItems, favoriteItems, resumeItems, latestItems, nextUpItems, homeShelves, detailSimilar,
+  libraryItems, favoriteItems, resumeItems, latestItems, nextUpItems, homeShelves, detailSimilar, detailSource,
 } from "./store";
 
 function activeSource() {
@@ -45,9 +46,30 @@ export const shelves = computed(() => {
     }));
 });
 
+function detailCardSource() {
+  const src = detailSource();
+  const server = src ? resolveServerForSource(src) : activeServer();
+  const kind = src?.serverKind ?? resolveServerKind(server);
+  const url = server ? resolveActiveRouteUrl(server) : "";
+  const identity: SourceIdentity | undefined =
+    src ??
+    (server
+      ? {
+          sourceId: server.id,
+          sourceName: server.name,
+          serverKind: kind,
+          userId: server.userId,
+        }
+      : undefined);
+  return { url, source: sources[kind], identity };
+}
+
 export const libraryCards = computed(() => cards(libraryItems()));
 export const favoriteCards = computed(() => cards(favoriteItems()));
-export const similarCards = computed(() => cards(detailSimilar()));
+export const similarCards = computed(() => {
+  const { url, source, identity } = detailCardSource();
+  return detailSimilar().map(item => source.card(url, item, identity));
+});
 export const resumeCards = computed(() => cards(resumeItems()));
 export const latestCards = computed(() => cards(latestItems()));
 export const nextUpCards = computed(() => cards(nextUpItems()));
