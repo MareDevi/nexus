@@ -111,7 +111,7 @@ HDR 输出取决于片源、显示器、驱动和系统设置。也可以使用 
 
 感谢在 Nexus 设计与开发过程中参考和使用的以下优秀开源项目与工具：
 
-- **[Mutsumi](https://github.com/MutsumiUniverse/Mutsumi)** — Emby/Jellyfin 客户端参考与灵感来源
+- **[Mutsumi](https://github.com/MutsumiUniverse/Mutsumi)** — 基于 `wl-proxy` 的 GTK 4 视频播放库。Nexus 在 Wayland 下将 mpv 画面嵌入 GTK 4 的实现参考了该项目。
 - **[Tsukimi](https://github.com/tsukinaha/tsukimi)** — Linux GTK 4 + mpv Emby/Jellyfin 客户端参考与灵感来源
 - **[ip-as-logo-skill](https://github.com/s1dashu/ip-as-logo-skill)** — 用于 Nexus 图标与 IP 视觉形象设计
 

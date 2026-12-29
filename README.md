@@ -111,7 +111,7 @@ All 49 shaders under `assets/shaders/` are open-source community shaders for `mp
 
 Thanks to the following projects and tools referenced during the design and development of Nexus:
 
-- **[Mutsumi](https://github.com/MutsumiUniverse/Mutsumi)** — Emby/Jellyfin client reference and inspiration
+- **[Mutsumi](https://github.com/MutsumiUniverse/Mutsumi)** — A library that uses `wl-proxy` to embed mpv in GTK 4. It inspired how Nexus displays mpv video on Wayland.
 - **[Tsukimi](https://github.com/tsukinaha/tsukimi)** — Linux GTK 4 + mpv Emby/Jellyfin client reference and inspiration
 - **[ip-as-logo-skill](https://github.com/s1dashu/ip-as-logo-skill)** — Used during the Nexus icon and IP visual design process
 
