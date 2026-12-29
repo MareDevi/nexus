@@ -47,15 +47,15 @@ function resolveCardSource(item: MediaCard): SourceIdentity | undefined {
 }
 
 const menuItemClass =
-  "px-2.5 py-1.5 rounded-sm text-sm text-popover-foreground hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground";
+  "px-2 py-1.5 rounded-sm text-sm text-popover-foreground hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground";
 const destructiveItemClass =
-  "px-2.5 py-1.5 rounded-sm text-sm text-destructive hover:bg-destructive/10 focus:bg-destructive/10";
+  "px-2 py-1.5 rounded-sm text-sm text-destructive hover:bg-destructive/10 focus:bg-destructive/10";
 
 export function PosterContextMenu(props: PosterContextMenuProps) {
   const source = () => resolveCardSource(props.item);
   return (
     <ContextMenu
-      popupClass="min-w-48 rounded-md border border-border bg-popover p-1 shadow-md"
+      popupClass="min-w-48 rounded-lg border border-border bg-popover p-1 shadow-md"
       popupStyle={popupTransition(true)}
       popupStartingClass={reducedMotion() ? null : "opacity-0"}
       popupEndingStyle={reducedMotion() ? {} : { ...popupTransition(false), opacity: 0 }}

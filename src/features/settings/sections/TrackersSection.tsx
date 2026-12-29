@@ -177,6 +177,7 @@ export function TrackersSection() {
                 <View class="flex-row items-center gap-2.5">
                   <Text class="text-foreground font-medium text-sm">{adapter.displayName}</Text>
                   <Badge
+                    class="rounded-sm"
                     label={
                       connected
                         ? t("settings.connected")

@@ -216,6 +216,7 @@ export function RifeSection() {
         {/* Hardware & runtime summary badges */}
         <View class="flex-row items-center gap-2 flex-wrap">
           <Badge
+            class="rounded-sm"
             label={t("rife.gpuSummary", {
               gpu: caps().gpuName?.trim() || gpuDisplayName(caps().gpuVendor),
               backend: backendDisplayName(activeBackend()),
@@ -223,11 +224,13 @@ export function RifeSection() {
             variant="secondary"
           />
           <Badge
+            class="rounded-sm"
             label={packReady() ? t("rife.packReady") : t("rife.packMissing")}
             variant={packReady() ? "secondary" : "outline"}
           />
           {packReady() && needsCache() ? (
             <Badge
+              class="rounded-sm"
               label={
                 caps().cachedEngines > 0
                   ? t("rife.cacheReady", { count: caps().cachedEngines })

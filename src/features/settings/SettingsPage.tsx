@@ -104,7 +104,7 @@ export function SettingsPage(props: SettingsPageProps) {
   return (
     <View class="flex-1 bg-background text-foreground flex-col">
       {/* Clean single-line top bar */}
-      <View class="h-12 px-5 border-b border-border/60 flex-row items-center justify-between gap-3 shrink-0">
+      <View class="h-12 px-6 border-b border-border/60 flex-row items-center justify-between gap-3 shrink-0">
         <View class="flex-row items-center gap-3 min-w-0">
           <Button
             style={transition()}
@@ -114,7 +114,7 @@ export function SettingsPage(props: SettingsPageProps) {
             size="sm"
             onPress={() => props.onBack()}
           />
-          <View class="flex-row items-center gap-1.5 min-w-0">
+          <View class="flex-row items-center gap-2 min-w-0">
             <Text class="text-muted-foreground text-xs">{t("common.settings")}</Text>
             <Text class="text-muted-foreground text-xs">/</Text>
             <Text class="text-muted-foreground text-xs">{t(activeCatMeta().labelKey)}</Text>
@@ -139,9 +139,10 @@ export function SettingsPage(props: SettingsPageProps) {
               const active = category() === cat.id;
               const showErr = cat.id === "system" && errorCount() > 0;
               return (
-                <View class="flex-row items-center gap-1.5">
+                <View class="flex-row items-center gap-2">
                   <View class="flex-1 min-w-0">
                     <Button
+                      class="w-full justify-start rounded-md"
                       label={t(cat.labelKey)}
                       icon={cat.icon}
                       style={transition()}
@@ -168,7 +169,7 @@ export function SettingsPage(props: SettingsPageProps) {
           smoothWheel
         >
           <View class="p-3 gap-1">
-            <Text class="text-muted-foreground font-semibold text-xs px-2.5 pt-1 pb-2">
+            <Text class="text-muted-foreground font-semibold text-xs px-2 pt-1 pb-2">
               {t(activeCatMeta().labelKey)}
             </Text>
             {activeCatMeta().sections.map((item) => {
@@ -181,15 +182,15 @@ export function SettingsPage(props: SettingsPageProps) {
                   style={transition("background-color")}
                   class={
                     active
-                      ? "px-2.5 py-2 rounded-md bg-secondary/80 gap-0.5"
-                      : "px-2.5 py-2 rounded-md hover:bg-accent/50 gap-0.5"
+                      ? "pl-4 pr-3 py-2 rounded-md bg-secondary/80 border-l-2 border-primary gap-1"
+                      : "pl-4 pr-3 py-2 rounded-md border-l-2 border-transparent hover:bg-accent/50 gap-1"
                   }
                 >
                   <View class="flex-row items-center justify-between gap-2">
                     <Text
                       class={
                         active
-                          ? "text-foreground font-medium text-sm line-clamp-1"
+                          ? "text-foreground font-semibold text-sm line-clamp-1"
                           : "text-foreground/85 font-normal text-sm line-clamp-1"
                       }
                     >
@@ -218,7 +219,7 @@ export function SettingsPage(props: SettingsPageProps) {
         ) : (
           <Scroll class="flex-1 min-w-0" contentStyle={{ width: "100%" }} smoothWheel>
             <View
-              class="w-full self-center px-9 py-7"
+              class="w-full self-center px-12 py-8"
               style={{ maxWidth: uiLayout.settingsPage.contentMaxWidth, ...sectionMotion }}
             >
               {section() === "theme-colors" ? <AppearanceSection /> : null}

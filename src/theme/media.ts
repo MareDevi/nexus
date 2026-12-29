@@ -1,7 +1,7 @@
 export const mediaLayout = {
   gutter: 32,
-  gap: 20,
-  headingGap: 14,
+  gap: 16,
+  headingGap: 16,
   actionGap: 4,
   fade: 40,
   heading: 16,
@@ -11,14 +11,14 @@ export const mediaLayout = {
     library: 280,
     episode: 268,
     person: 132,
-    gap: 9,
-    captionGap: 2,
-    fallbackInset: 14,
+    gap: 8,
+    captionGap: 4,
+    fallbackInset: 16,
     title: 13,
-    caption: 11,
+    caption: 12,
   },
   progress: {
-    inset: 10,
+    inset: 8,
     height: 3,
     radius: 99,
     track: "rgba(255,255,255,0.25)",
@@ -27,7 +27,7 @@ export const mediaLayout = {
   collectionChip: {
     width: 152,
     height: 54,
-    gap: 10,
+    gap: 12,
     insetX: 12,
     insetY: 8,
     title: 13,
@@ -47,7 +47,7 @@ export const mediaLayout = {
     detailTitle: 36,
     detailOriginalTitle: 17,
     titleGap: 12,
-    subtitleGap: 6,
+    subtitleGap: 8,
   },
 } as const;
 

@@ -84,11 +84,14 @@ export function ServerCardList(props: ServerCardListProps) {
                   {srv.name}
                 </Text>
                 <Badge
+                  class="rounded-sm"
                   label={srvKind === "jellyfin" ? t("source.typeJellyfin") : t("source.typeEmby")}
                   variant="outline"
                 />
               </View>
-              {isCurrent() ? <Badge label={t("source.currentBadge")} variant="default" /> : null}
+              {isCurrent() ? (
+                <Badge class="rounded-sm" label={t("source.currentBadge")} variant="default" />
+              ) : null}
             </View>
 
             <View class="flex-row items-center justify-between gap-3">

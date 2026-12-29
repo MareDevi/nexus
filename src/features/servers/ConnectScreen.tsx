@@ -101,6 +101,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                         {item.name}
                       </Text>
                       <Badge
+                        class="rounded-sm"
                         label={
                           itemKind === "jellyfin"
                             ? t("source.typeJellyfin")

@@ -186,7 +186,7 @@ export function HomeScreen(props: HomeScreenProps) {
         {showHomeSkeleton() ? (
           <HomeSkeleton />
         ) : (
-          <View style={{ width: "100%", gap: 36 }}>
+          <View class="w-full gap-8">
             {activeHero() ? (
               (() => {
                 const item = activeHero()!;
@@ -271,9 +271,9 @@ export function HomeScreen(props: HomeScreenProps) {
                         gap: 24,
                       }}
                     >
-                      <View style={{ maxWidth: 680, gap: 12, ...heroAnim.foregroundStyle() }}>
+                      <View style={{ maxWidth: 680, ...heroAnim.foregroundStyle() }} class="gap-3">
                         {metaParts.length > 0 ? (
-                          <Text class="text-foreground/85" style={{ fontSize: 13 }}>
+                          <Text class="text-foreground/85 tabular-nums" style={{ fontSize: 13 }}>
                             {metaParts.join("  ·  ")}
                           </Text>
                         ) : null}
@@ -292,7 +292,7 @@ export function HomeScreen(props: HomeScreenProps) {
                           </Text>
                         ) : null}
 
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginTop: 6 }}>
+                        <View class="flex-row items-center gap-3 mt-2">
                           <Button
                             style={transition()}
                             label={
@@ -314,7 +314,7 @@ export function HomeScreen(props: HomeScreenProps) {
                       </View>
 
                       {list.length > 1 ? (
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                        <View class="flex-row items-center gap-2">
                           <Button
                             style={transition()}
                             icon="chevron-left"
@@ -353,7 +353,7 @@ export function HomeScreen(props: HomeScreenProps) {
                               );
                             })}
                           </View>
-                          <Text class="text-foreground/75" style={{ fontSize: 12 }}>
+                          <Text class="text-foreground/75 text-xs tabular-nums">
                             {(heroIndex() % list.length) + 1} / {list.length}
                           </Text>
                           <Button

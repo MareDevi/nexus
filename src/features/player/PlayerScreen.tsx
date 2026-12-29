@@ -967,15 +967,12 @@ export function PlayerScreen(props: PlayerScreenProps) {
 
         {playerError() ? (
           <View
+            class="rounded-lg p-6 gap-3 items-center"
             style={{
               maxWidth: 460,
-              padding: 20,
-              borderRadius: 12,
               backgroundColor: "rgba(16, 16, 19, 0.92)",
               borderWidth: 1,
               borderColor: "rgba(255, 255, 255, 0.16)",
-              gap: 12,
-              alignItems: "center",
             }}
           >
             <Text style={{ color: "#f4f4f5", fontSize: 15, fontWeight: "600" }}>
@@ -1020,22 +1017,18 @@ export function PlayerScreen(props: PlayerScreenProps) {
           onFocusOut={() => setOsdFocus(false)}
           onMouseEnter={() => setPointerInOsd(true, "top")}
           onMouseLeave={() => setPointerInOsd(false, "top")}
+          class="px-6 pt-4 pb-6 gap-4"
           style={{
             ...controls.style("top"),
             position: "absolute",
             top: 0,
             left: 0,
             right: 0,
-            paddingTop: 18,
-            paddingBottom: 24,
-            paddingLeft: 24,
-            paddingRight: 24,
             backgroundImage:
               "linear-gradient(180deg, rgba(0,0,0,0.82) 0%, rgba(0,0,0,0.36) 65%, rgba(0,0,0,0) 100%)",
             flexDirection: "row",
             alignItems: "flex-start",
             justifyContent: "space-between",
-            gap: 16,
           }}
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12, flex: 1 }}>
@@ -1072,19 +1065,14 @@ export function PlayerScreen(props: PlayerScreenProps) {
           {/* Diagnostic Stats HUD (hidden by default, toggled via I key or monitor button) */}
           {playerStatsVisible() ? (
             <View
+              class="rounded-md px-4 py-3 gap-1"
               style={{
-                paddingTop: 10,
-                paddingBottom: 10,
-                paddingLeft: 14,
-                paddingRight: 14,
-                borderRadius: 8,
                 backgroundColor: "rgba(12, 12, 15, 0.82)",
                 borderWidth: 1,
                 borderColor: "rgba(255, 255, 255, 0.14)",
-                gap: 4,
               }}
             >
-              <Text style={{ color: "rgba(244,244,245,0.55)", fontSize: 10.5 }}>
+              <Text class="text-white/75 text-xs">
                 {t("player.statsHint")}
               </Text>
               <View class="gap-1 pb-1">
@@ -1119,7 +1107,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                   <Text class="text-white/80 text-xs">{outputStats()?.source}</Text>
                 </View>
               ) : null}
-              <Text style={{ color: "#e4e4e7", fontSize: 11.5 }}>
+              <Text class="text-white/90 text-xs tabular-nums">
                 {(() => {
                   const stats = playerStats();
                   return [
@@ -1135,7 +1123,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                     .join(" · ");
                 })()}
               </Text>
-              <Text style={{ color: "rgba(244,244,245,0.72)", fontSize: 11.5 }}>
+              <Text class="text-white/75 text-xs tabular-nums">
                 {(() => {
                   const stats = playerStats();
                   return [
@@ -1207,22 +1195,20 @@ export function PlayerScreen(props: PlayerScreenProps) {
           accessibilityElementsHidden={!nextPrompt.shown()}
           onMouseEnter={() => setPointerInOsd(true, "next")}
           onMouseLeave={() => setPointerInOsd(false, "next")}
+          class="rounded-lg p-4 gap-3"
           style={{
             ...nextPrompt.style("bottom"),
             position: "absolute",
             right: 28,
             bottom: playerOsdVisible() ? 128 : 32,
             width: 312,
-            padding: 14,
-            borderRadius: 10,
             backgroundColor: "rgba(18, 18, 20, 0.90)",
             borderWidth: 1,
             borderColor: "rgba(255, 255, 255, 0.16)",
-            gap: 10,
           }}
         >
-          <View style={{ gap: 3 }}>
-            <Text style={{ color: "rgba(244,244,245,0.68)", fontSize: 11.5 }}>
+          <View class="gap-1">
+            <Text class="text-white/75 text-xs tabular-nums">
               {t("player.nextEpisodeCountdown", { seconds: countdown() })}
             </Text>
             <Text
@@ -1259,19 +1245,15 @@ export function PlayerScreen(props: PlayerScreenProps) {
           onFocusOut={() => setOsdFocus(false)}
           onMouseEnter={() => setPointerInOsd(true, "bottom")}
           onMouseLeave={() => setPointerInOsd(false, "bottom")}
+          class="px-6 pt-6 pb-4 gap-3"
           style={{
             ...controls.style("bottom"),
             position: "absolute",
             left: 0,
             right: 0,
             bottom: 0,
-            paddingTop: 26,
-            paddingBottom: 18,
-            paddingLeft: 24,
-            paddingRight: 24,
             backgroundImage:
               "linear-gradient(0deg, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.48) 65%, rgba(0,0,0,0) 100%)",
-            gap: 12,
           }}
         >
           {/* Chapter Seek Bar */}

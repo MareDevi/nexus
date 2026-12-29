@@ -57,7 +57,7 @@ export function CommandSearch(props: CommandSearchProps) {
   return (
     <MotionDialog open={props.open} label={t("common.search")} onOpenChange={changeOpen}>
       <View
-        class="w-full rounded-lg border border-border bg-background shadow-lg overflow-hidden text-foreground sm:max-w-xl"
+        class="w-full rounded-xl border border-border bg-background shadow-lg overflow-hidden text-foreground sm:max-w-xl"
         style={panelMotion.style()}
       >
         <Command

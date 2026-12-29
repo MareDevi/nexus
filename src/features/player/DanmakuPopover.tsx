@@ -571,7 +571,7 @@ export function DanmakuPopover(props: DanmakuPopoverProps) {
               <View class="gap-1">
                 <View class="flex-row items-center justify-between gap-2">
                   <Text class="text-xs text-muted-foreground">{t("danmaku.offset")}</Text>
-                  <Badge label={formatOffsetLabel(danmakuOffsetSec())} variant="secondary" />
+                  <Badge class="rounded-sm tabular-nums" label={formatOffsetLabel(danmakuOffsetSec())} variant="secondary" />
                 </View>
                 <View class="flex-row items-center flex-wrap gap-1">
                   <Button

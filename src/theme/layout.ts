@@ -36,7 +36,7 @@ export const uiLayout = {
     primaryColNarrowWidth: 136,
     secondaryColWidth: 224,
     secondaryColNarrowWidth: 184,
-    contentMaxWidth: 760,
+    contentMaxWidth: 840,
     inspectorWidth: 380,
     narrowBreakpoint: 860,
     swatchDotSize: 14,
@@ -50,7 +50,7 @@ export const uiLayout = {
     maxHeight: 640,
     verticalMargin: 32,
     sidebarWidth: 184,
-    padding: 20,
+    padding: 24,
   },
   serverMenu: {
     width: 260,

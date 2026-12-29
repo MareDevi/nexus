@@ -10,11 +10,13 @@ import {
   parseCustomThemeJson,
 } from "./presets";
 
-test("computeRadiusScale derives unified xs/sm/md/lg values from base px", () => {
-  expect(computeRadiusScale(0)).toEqual({ base: 0, xs: 0, sm: 0, md: 0, lg: 0 });
-  expect(computeRadiusScale(8)).toEqual({ base: 8, xs: 4, sm: 6, md: 8, lg: 12 });
-  expect(computeRadiusScale(16)).toEqual({ base: 16, xs: 8, sm: 12, md: 16, lg: 24 });
-  expect(computeRadiusScale(-4)).toEqual({ base: 0, xs: 0, sm: 0, md: 0, lg: 0 });
+test("computeRadiusScale derives unified xs/sm/md/lg/xl values from base px without collapsing buttons to pills", () => {
+  expect(computeRadiusScale(0)).toEqual({ base: 0, xs: 0, sm: 0, md: 0, lg: 0, xl: 0 });
+  expect(computeRadiusScale(4)).toEqual({ base: 4, xs: 2, sm: 2, md: 3, lg: 4, xl: 6 });
+  expect(computeRadiusScale(8)).toEqual({ base: 8, xs: 3, sm: 4, md: 6, lg: 8, xl: 12 });
+  expect(computeRadiusScale(12)).toEqual({ base: 12, xs: 4, sm: 6, md: 9, lg: 12, xl: 16 });
+  expect(computeRadiusScale(16)).toEqual({ base: 16, xs: 4, sm: 6, md: 10, lg: 16, xl: 20 });
+  expect(computeRadiusScale(-4)).toEqual({ base: 0, xs: 0, sm: 0, md: 0, lg: 0, xl: 0 });
 });
 
 test("all builtin theme presets satisfy required light and dark semantic tokens", () => {
@@ -48,9 +50,11 @@ test("buildNshTheme applies selected radius preset and derived radius steps with
   const nord = findThemePreset("nord");
   const built = buildNshTheme(nord, 12);
   expect(built.cssVars.theme?.radius).toBe("12px");
-  expect(built.cssVars.theme?.["radius-sm"]).toBe("9px");
-  expect(built.cssVars.theme?.["radius-md"]).toBe("12px");
-  expect(built.cssVars.theme?.["radius-lg"]).toBe("18px");
+  expect(built.cssVars.theme?.["radius-xs"]).toBe("4px");
+  expect(built.cssVars.theme?.["radius-sm"]).toBe("6px");
+  expect(built.cssVars.theme?.["radius-md"]).toBe("9px");
+  expect(built.cssVars.theme?.["radius-lg"]).toBe("12px");
+  expect(built.cssVars.theme?.["radius-xl"]).toBe("16px");
   expect(built.cssVars.dark?.background).toBe("#2e3440");
   expect(built.cssVars.light?.background).toBe("#eceff4");
 });

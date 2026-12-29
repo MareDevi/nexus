@@ -275,7 +275,7 @@ export function ShadersSection() {
       </View>
 
       {isExternal() ? (
-        <View class="rounded-md border border-border bg-muted/40 p-3.5 flex-row items-center justify-between gap-3 flex-wrap">
+        <View class="rounded-md border border-border bg-muted/40 p-4 flex-row items-center justify-between gap-3 flex-wrap">
           <View class="flex-1 min-w-0 gap-0.5">
             <Text class="text-foreground font-medium text-sm">{t("shaders.externalModeBannerTitle")}</Text>
             <Text class="text-muted-foreground text-xs">{t("shaders.externalModeBannerDesc")}</Text>
@@ -293,7 +293,7 @@ export function ShadersSection() {
       ) : null}
 
       <View class={isExternal() ? "gap-6 opacity-50" : "gap-6"}>
-        <View class="border-t border-border/70 pt-5 gap-3">
+        <View class="border-t border-border/70 pt-6 gap-3">
           <Text class="text-foreground font-semibold text-sm">{t("shaders.builtinGroup")}</Text>
           <View class="gap-0">
             {builtinPresets().map((preset) => {
@@ -301,11 +301,17 @@ export function ShadersSection() {
               return (
                 <View class="border-b border-border/50 py-3 gap-2">
                   <View class="flex-row items-center justify-between gap-3 flex-wrap">
-                    <View class="flex-1 min-w-0 gap-0.5">
+                    <View class="flex-1 min-w-0 gap-1">
                       <View class="flex-row items-center gap-2 flex-wrap">
                         <Text class="text-foreground font-medium text-sm">{presetDisplayName(preset)}</Text>
-                        {isActive ? <Badge label={t("shaders.activeBadge")} variant="default" /> : null}
-                        <Badge label={preset.shortcut || t("shaders.noShortcut")} variant="secondary" />
+                        {isActive ? (
+                          <Badge class="rounded-sm" label={t("shaders.activeBadge")} variant="default" />
+                        ) : null}
+                        <Badge
+                          class="rounded-sm font-mono"
+                          label={preset.shortcut || t("shaders.noShortcut")}
+                          variant="secondary"
+                        />
                       </View>
                       <Text class="text-muted-foreground text-xs">
                         {preset.shaders.length > 0
@@ -313,7 +319,17 @@ export function ShadersSection() {
                           : t("shaders.pipelineEmpty")}
                       </Text>
                     </View>
-                    <View class="flex-row items-center gap-1.5 flex-wrap">
+                    <View class="flex-row items-center gap-2 flex-wrap">
+                      {preset.id !== "off" ? (
+                        <Button
+                          label={t("shaders.clonePreset")}
+                          icon="copy"
+                          size="sm"
+                          variant="outline"
+                          disabled={isExternal()}
+                          onPress={() => handleClonePreset(preset)}
+                        />
+                      ) : null}
                       {!isActive ? (
                         <Button
                           label={t("shaders.activate")}
@@ -339,16 +355,6 @@ export function ShadersSection() {
                           onPress={() => handleSetShortcut(preset, "")}
                         />
                       ) : null}
-                      {preset.id !== "off" ? (
-                        <Button
-                          label={t("shaders.clonePreset")}
-                          icon="copy"
-                          size="sm"
-                          variant="outline"
-                          disabled={isExternal()}
-                          onPress={() => handleClonePreset(preset)}
-                        />
-                      ) : null}
                     </View>
                   </View>
                   {renderInlineRecorder(preset.id)}
@@ -358,7 +364,7 @@ export function ShadersSection() {
           </View>
         </View>
 
-        <View class="border-t border-border/70 pt-5 gap-3">
+        <View class="border-t border-border/70 pt-6 gap-3">
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-foreground font-semibold text-sm">{t("shaders.customGroup")}</Text>
             <Button
@@ -389,8 +395,14 @@ export function ShadersSection() {
                   <View class="flex-1 min-w-0 gap-0.5">
                     <View class="flex-row items-center gap-2 flex-wrap">
                       <Text class="text-foreground font-medium text-sm">{custom.name}</Text>
-                      {isActive ? <Badge label={t("shaders.activeBadge")} variant="default" /> : null}
-                      <Badge label={resolved.shortcut || t("shaders.noShortcut")} variant="secondary" />
+                      {isActive ? (
+                        <Badge class="rounded-sm" label={t("shaders.activeBadge")} variant="default" />
+                      ) : null}
+                      <Badge
+                        class="rounded-sm font-mono"
+                        label={resolved.shortcut || t("shaders.noShortcut")}
+                        variant="secondary"
+                      />
                     </View>
                     <Text class="text-muted-foreground text-xs">
                       {custom.shaders.length > 0
@@ -476,8 +488,8 @@ export function ShadersSection() {
                               <View class="flex-row items-center gap-2 flex-1 min-w-0 flex-wrap">
                                 <Text class="text-muted-foreground text-xs font-medium">{`${idx + 1}.`}</Text>
                                 <Text class="text-foreground text-xs font-medium">{info?.name ?? shaderId}</Text>
-                                {info ? <Badge label={roleLabel(info.role)} variant="outline" /> : null}
-                                {info ? <Badge label={tierLabel(info.tier)} variant="secondary" /> : null}
+                                {info ? <Badge class="rounded-sm" label={roleLabel(info.role)} variant="outline" /> : null}
+                                {info ? <Badge class="rounded-sm" label={tierLabel(info.tier)} variant="secondary" /> : null}
                               </View>
                               <View class="flex-row items-center gap-1">
                                 <Button
@@ -554,8 +566,8 @@ export function ShadersSection() {
                             <View class="flex-row items-center justify-between gap-2 px-2 py-1 rounded">
                               <View class="flex-row items-center gap-2 flex-1 min-w-0 flex-wrap">
                                 <Text class="text-foreground text-xs font-medium">{shader.name}</Text>
-                                <Badge label={roleLabel(shader.role)} variant="outline" />
-                                <Badge label={tierLabel(shader.tier)} variant="secondary" />
+                                <Badge class="rounded-sm" label={roleLabel(shader.role)} variant="outline" />
+                                <Badge class="rounded-sm" label={tierLabel(shader.tier)} variant="secondary" />
                               </View>
                               <Button
                                 label={t("shaders.addShader")}

@@ -82,18 +82,18 @@ export function ServerMenu(props: ServerMenuProps) {
         </View>
       }
     >
-      <PopoverContent class="p-1.5" style={{ width: uiLayout.serverMenu.width }}>
+      <PopoverContent class="p-1" style={{ width: uiLayout.serverMenu.width }}>
         <View class="gap-1">
           <Scroll style={{ maxHeight: uiLayout.serverMenu.maxListHeight }} smoothWheel>
-            <View class="gap-0.5">
+            <View class="gap-1">
               {showAllSources() ? (
                 <View
                   focusable
                   onPress={handleSelectAll}
                   class={
                     isAllScopeActive()
-                      ? "flex-row items-center justify-between gap-2 rounded-md px-2.5 py-2 bg-secondary"
-                      : "flex-row items-center justify-between gap-2 rounded-md px-2.5 py-2 hover:bg-accent"
+                      ? "flex-row items-center justify-between gap-2 rounded-sm px-2 py-2 bg-secondary"
+                      : "flex-row items-center justify-between gap-2 rounded-sm px-2 py-2 hover:bg-accent"
                   }
                   style={transition("background-color")}
                 >
@@ -121,17 +121,18 @@ export function ServerMenu(props: ServerMenuProps) {
                     onPress={() => void handleSelect(srv.id, srvKind, srv.userId)}
                     class={
                       isCurrent()
-                        ? "flex-row items-center justify-between gap-2 rounded-md px-2.5 py-2 bg-secondary"
-                        : "flex-row items-center justify-between gap-2 rounded-md px-2.5 py-2 hover:bg-accent"
+                        ? "flex-row items-center justify-between gap-2 rounded-sm px-2 py-2 bg-secondary"
+                        : "flex-row items-center justify-between gap-2 rounded-sm px-2 py-2 hover:bg-accent"
                     }
                     style={transition("background-color")}
                   >
-                    <View class="flex-1 min-w-0 gap-0.5">
-                      <View class="flex-row items-center gap-1.5 min-w-0">
+                    <View class="flex-1 min-w-0 gap-1">
+                      <View class="flex-row items-center gap-2 min-w-0">
                         <Text class="text-sm font-medium text-popover-foreground line-clamp-1">
                           {srv.name}
                         </Text>
                         <Badge
+                          class="rounded-sm"
                           label={
                             srvKind === "jellyfin"
                               ? t("source.typeJellyfin")

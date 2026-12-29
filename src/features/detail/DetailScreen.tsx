@@ -638,9 +638,9 @@ export function DetailScreen(props: DetailScreenProps) {
                           </View>
                         </View>
 
-                        <View class="w-full min-w-0" style={{ flexDirection: "row", gap: 16 }}>
-                          <View class="min-w-0 overflow-hidden" style={{ flex: 1.4, minWidth: 0, gap: 5 }}>
-                            <Text class="text-foreground/65 line-clamp-1" style={{ fontSize: 11 }}>
+                        <View class="w-full min-w-0 flex-row gap-4">
+                          <View class="min-w-0 overflow-hidden gap-1" style={{ flex: 1.4, minWidth: 0 }}>
+                            <Text class="text-foreground/80 text-xs line-clamp-1">
                               {t("detail.versionVideoTrack")}
                             </Text>
                             <Select
@@ -656,8 +656,8 @@ export function DetailScreen(props: DetailScreenProps) {
                               }}
                             />
                           </View>
-                          <View class="min-w-0 overflow-hidden" style={{ flex: 1, minWidth: 0, gap: 5 }}>
-                            <Text class="text-foreground/65 line-clamp-1" style={{ fontSize: 11 }}>
+                          <View class="min-w-0 overflow-hidden gap-1" style={{ flex: 1, minWidth: 0 }}>
+                            <Text class="text-foreground/80 text-xs line-clamp-1">
                               {t("detail.audioTrack")}
                             </Text>
                             <Select
@@ -669,8 +669,8 @@ export function DetailScreen(props: DetailScreenProps) {
                               onValueChange={(e) => selectedAudioIdx.set(e.value)}
                             />
                           </View>
-                          <View class="min-w-0 overflow-hidden" style={{ flex: 1, minWidth: 0, gap: 5 }}>
-                            <Text class="text-foreground/65 line-clamp-1" style={{ fontSize: 11 }}>
+                          <View class="min-w-0 overflow-hidden gap-1" style={{ flex: 1, minWidth: 0 }}>
+                            <Text class="text-foreground/80 text-xs line-clamp-1">
                               {t("detail.subtitleTrack")}
                             </Text>
                             <Select
@@ -692,7 +692,7 @@ export function DetailScreen(props: DetailScreenProps) {
                             })}
                             onOpenChange={(open) => compareExpanded.set(open)}
                           >
-                            <View class="w-full max-w-2xl rounded-lg border border-border bg-card p-5 gap-4 shadow-lg">
+                            <View class="w-full max-w-2xl rounded-xl border border-border bg-card p-6 gap-4 shadow-lg">
                               <View class="flex-row items-center justify-between gap-3">
                                 <View class="flex-1 min-w-0 gap-0.5">
                                   <Text class="text-foreground font-semibold text-base line-clamp-1">
@@ -848,8 +848,8 @@ export function DetailScreen(props: DetailScreenProps) {
                 </View>
 
                 {/* Two-column body: main media shelves on left, clean borderless specs/credits/trackers on right */}
-                <View class="px-8" style={{ width: "100%", flexDirection: "row", gap: 40, alignItems: "flex-start" }}>
-                  <View style={{ flex: 1, minWidth: 0, gap: 36 }}>
+                <View class="w-full flex-row items-start px-8 gap-8">
+                  <View class="flex-1 min-w-0 gap-8">
                     {/* Episodes shelf (Tsukimi-style horizontal 16:9 cards + season selector) */}
                     {allEps.length > 0 ? (
                       <HorizontalShelf
@@ -931,6 +931,14 @@ export function DetailScreen(props: DetailScreenProps) {
                                   </View>
                                 )}
 
+                                {isSelected ? (
+                                  <View class="absolute top-2 left-2 rounded-xs bg-primary px-2 py-0.5">
+                                    <Text class="text-primary-foreground text-xs font-semibold">
+                                      {epLabel || t("detail.selectedVersion")}
+                                    </Text>
+                                  </View>
+                                ) : null}
+
                                 {epProgress > 0 && epProgress < 95 ? (
                                   <View
                                     style={{
@@ -955,33 +963,23 @@ export function DetailScreen(props: DetailScreenProps) {
                                 ) : null}
                               </View>
 
-                              <View style={{ gap: 3 }}>
-                                <View
-                                  style={{
-                                    flexDirection: "row",
-                                    alignItems: "center",
-                                    justifyContent: "space-between",
-                                    gap: 8,
-                                  }}
-                                >
+                              <View class="gap-1">
+                                <View class="flex-row items-center justify-between gap-2">
                                   <Text
-                                    class="text-foreground font-medium line-clamp-1"
-                                    style={{ fontSize: 13, flex: 1 }}
+                                    class="text-foreground font-medium line-clamp-1 flex-1"
+                                    style={{ fontSize: 13 }}
                                   >
                                     {epLabel ? `${epLabel} · ` : ""}
                                     {ep.Name}
                                   </Text>
-                                  <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+                                  <Text class="text-muted-foreground text-xs tabular-nums">
                                     {[epPlayed ? t("detail.played") : "", formatRuntimeTicks(ep.RunTimeTicks)]
                                       .filter(Boolean)
                                       .join(" · ")}
                                   </Text>
                                 </View>
                                 {ep.Overview ? (
-                                  <Text
-                                    class="text-muted-foreground line-clamp-2"
-                                    style={{ fontSize: 11.5, lineHeight: 17 }}
-                                  >
+                                  <Text class="text-muted-foreground text-xs line-clamp-2">
                                     {ep.Overview}
                                   </Text>
                                 ) : null}
@@ -1074,19 +1072,19 @@ export function DetailScreen(props: DetailScreenProps) {
 
                   {/* Clean borderless right info column */}
                   <View
-                    class="border-l border-border pl-7"
-                    style={{ width: 300, gap: 22 }}
+                    class="border-l border-border pl-8 gap-6"
+                    style={{ width: 300 }}
                   >
                     {activeSource ? (
-                      <View style={{ gap: 10 }}>
-                        <Text class="text-muted-foreground font-semibold" style={{ fontSize: 12 }}>
+                      <View class="gap-3">
+                        <Text class="text-muted-foreground font-semibold text-xs">
                           {t("detail.mediaSpecs")}
                         </Text>
-                        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-                          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                        <View class="flex-row justify-between gap-3">
+                          <Text class="text-muted-foreground text-xs">
                             {t("detail.file")}
                           </Text>
-                          <Text class="text-foreground" style={{ fontSize: 12 }}>
+                          <Text class="text-foreground text-xs text-right tabular-nums">
                             {[
                               activeSource.Container?.toUpperCase(),
                               formatFileSizeBytes(activeSource.Size),
@@ -1095,11 +1093,11 @@ export function DetailScreen(props: DetailScreenProps) {
                               .join(" · ") || "—"}
                           </Text>
                         </View>
-                        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-                          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                        <View class="flex-row justify-between gap-3">
+                          <Text class="text-muted-foreground text-xs">
                             {t("detail.video")}
                           </Text>
-                          <Text class="text-foreground line-clamp-1" style={{ fontSize: 12 }}>
+                          <Text class="text-foreground text-xs text-right tabular-nums line-clamp-1">
                             {videoStream?.DisplayTitle ??
                               [
                                 videoStream?.Codec?.toUpperCase(),
@@ -1112,27 +1110,27 @@ export function DetailScreen(props: DetailScreenProps) {
                               "—"}
                           </Text>
                         </View>
-                        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-                          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                        <View class="flex-row justify-between gap-3">
+                          <Text class="text-muted-foreground text-xs">
                             {t("detail.dynamicRange")}
                           </Text>
-                          <Text class="text-foreground" style={{ fontSize: 12 }}>
+                          <Text class="text-foreground text-xs text-right">
                             {videoStream?.VideoRange ?? "SDR"}
                           </Text>
                         </View>
-                        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-                          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                        <View class="flex-row justify-between gap-3">
+                          <Text class="text-muted-foreground text-xs">
                             {t("detail.bitrate")}
                           </Text>
-                          <Text class="text-foreground" style={{ fontSize: 12 }}>
+                          <Text class="text-foreground text-xs text-right tabular-nums">
                             {formatBitrateMbps(activeSource.Bitrate) || "—"}
                           </Text>
                         </View>
-                        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-                          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                        <View class="flex-row justify-between gap-3">
+                          <Text class="text-muted-foreground text-xs">
                             {t("detail.audio")}
                           </Text>
-                          <Text class="text-foreground line-clamp-1" style={{ fontSize: 12 }}>
+                          <Text class="text-foreground text-xs text-right line-clamp-1">
                             {primaryAudio?.DisplayTitle ??
                               [
                                 primaryAudio?.Codec?.toUpperCase(),
@@ -1144,11 +1142,11 @@ export function DetailScreen(props: DetailScreenProps) {
                               "—"}
                           </Text>
                         </View>
-                        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-                          <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                        <View class="flex-row justify-between gap-3">
+                          <Text class="text-muted-foreground text-xs">
                             {t("detail.subtitleTrack")}
                           </Text>
-                          <Text class="text-foreground" style={{ fontSize: 12 }}>
+                          <Text class="text-foreground text-xs text-right tabular-nums">
                             {subStreams.length > 0 ? t("detail.trackCount", { count: subStreams.length }) : t("detail.none")}
                           </Text>
                         </View>
@@ -1157,7 +1155,7 @@ export function DetailScreen(props: DetailScreenProps) {
 
                     {activeSource ? <Separator /> : null}
 
-                    <View style={{ gap: 10 }}>
+                    <View class="gap-3">
                       <Text class="text-muted-foreground font-semibold" style={{ fontSize: 12 }}>
                         {t("detail.productionInfo")}
                       </Text>

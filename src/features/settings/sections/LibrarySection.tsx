@@ -91,6 +91,7 @@ export function LibrarySection() {
                 {t("library.tmdbTitle")}
               </Text>
               <Badge
+                class="rounded-sm"
                 label={tmdbKeySaved() ? t("library.tmdbKeySaved") : t("library.tmdbKeyNotSet")}
                 variant={tmdbKeySaved() ? "default" : "secondary"}
               />

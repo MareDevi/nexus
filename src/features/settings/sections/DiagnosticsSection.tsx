@@ -324,6 +324,7 @@ export function DiagnosticsSection() {
         <View class="flex-row items-center justify-between gap-2 flex-wrap">
           <View class="flex-row items-center gap-2">
             <Badge
+              class="rounded-sm"
               label={levelBadgeText(row.level)}
               variant={isErr ? "destructive" : "secondary"}
             />
@@ -493,7 +494,7 @@ export function DiagnosticsSection() {
           />
         </View>
 
-        {devMode() ? <Badge label={t("diagnostics.devFullMode")} variant="secondary" /> : null}
+        {devMode() ? <Badge class="rounded-sm" label={t("diagnostics.devFullMode")} variant="secondary" /> : null}
 
         <Button
           label={t("diagnostics.clearLogs")}
@@ -557,7 +558,7 @@ export function DiagnosticsSection() {
                         <Text class="text-xs font-semibold shrink-0" style={{ color: levelColor(row.level) }}>
                           {levelBadgeText(row.level)}
                         </Text>
-                        <Badge label={row.module} variant="outline" />
+                        <Badge class="rounded-sm" label={row.module} variant="outline" />
                         <Text class="text-muted-foreground text-xs tabular-nums shrink-0">
                           {formatClock(row.at)}
                         </Text>

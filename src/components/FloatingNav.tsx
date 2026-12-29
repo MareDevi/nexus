@@ -52,15 +52,7 @@ export function FloatingNav(props: FloatingNavProps) {
       }
     >
       {/* Left slot: flex: 1 keeps center nav pill pixel-exact centered */}
-      <View
-        style={{
-          flex: 1,
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "flex-start",
-          gap: 10,
-        }}
-      >
+      <View class="flex-1 flex-row items-center justify-start gap-2">
         {props.showBack || props.route === "settings" ? (
           <Button
             style={transition()}
@@ -92,7 +84,7 @@ export function FloatingNav(props: FloatingNavProps) {
               style={transition("opacity")}
               onPress={() => props.onNavigate(section)}
             >
-              <Text class={selected() ? "text-sm font-medium text-secondary-foreground" : "text-sm font-medium text-foreground"}>
+              <Text class={selected() ? "text-sm font-semibold text-secondary-foreground" : "text-sm font-normal text-foreground/80"}>
                 {t(`common.${section}`)}
               </Text>
             </Tab>
@@ -101,15 +93,7 @@ export function FloatingNav(props: FloatingNavProps) {
       </Tabs>
 
       {/* Right slot: flex: 1 balances left slot for exact centering */}
-      <View
-        style={{
-          flex: 1,
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "flex-end",
-          gap: 6,
-        }}
-      >
+      <View class="flex-1 flex-row items-center justify-end gap-2">
         <Button
           style={transition()}
           label={t("common.search")}

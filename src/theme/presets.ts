@@ -35,6 +35,7 @@ export interface RadiusScale {
   readonly sm: number;
   readonly md: number;
   readonly lg: number;
+  readonly xl: number;
 }
 
 export interface ThemePreset {
@@ -63,13 +64,15 @@ export const DEFAULT_RADIUS_PX: RadiusPresetPx = 8;
 
 export function computeRadiusScale(basePx: number): RadiusScale {
   const clamped = Math.max(0, Math.round(basePx));
-  return {
-    base: clamped,
-    xs: Math.round(clamped * 0.5),
-    sm: Math.round(clamped * 0.75),
-    md: clamped,
-    lg: Math.round(clamped * 1.5),
-  };
+  if (clamped === 0) {
+    return { base: 0, xs: 0, sm: 0, md: 0, lg: 0, xl: 0 };
+  }
+  const xs = Math.min(4, Math.max(2, Math.round(clamped * 0.35)));
+  const sm = Math.min(6, Math.max(2, Math.round(clamped * 0.5)));
+  const md = Math.min(10, Math.max(2, Math.round(clamped * 0.75)));
+  const lg = clamped;
+  const xl = clamped + Math.min(4, Math.max(2, Math.round(clamped * 0.5)));
+  return { base: clamped, xs, sm, md, lg, xl };
 }
 
 export const REQUIRED_SEMANTIC_TOKENS = [
@@ -423,7 +426,7 @@ export function buildCompositeNshTheme(
     "radius-sm": `${scale.sm}px`,
     "radius-md": `${scale.md}px`,
     "radius-lg": `${scale.lg}px`,
-    "radius-xl": `${scale.lg}px`,
+    "radius-xl": `${scale.xl}px`,
   };
   const sansStack = formatFontStack(typography?.uiFontFamily, "sans-serif");
   if (sansStack) {

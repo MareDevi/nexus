@@ -117,7 +117,7 @@ export function DanmakuSection() {
                 : status.source === "builtin"
                   ? "secondary"
                   : "outline";
-            return <Badge label={label} variant={variant} />;
+            return <Badge class="rounded-sm" label={label} variant={variant} />;
           })()}
         </View>
         <Text class="text-muted-foreground text-xs">{t("danmaku.settingsHint")}</Text>

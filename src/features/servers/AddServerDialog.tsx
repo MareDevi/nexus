@@ -228,7 +228,7 @@ export function AddServerDialog(props: AddServerDialogProps) {
       }}
     >
       <View
-        class="w-full sm:max-w-lg max-h-full gap-4 rounded-lg border border-border bg-background p-6 shadow-lg text-foreground"
+        class="w-full sm:max-w-lg max-h-full gap-4 rounded-xl border border-border bg-background p-6 shadow-lg text-foreground"
         style={{ ...panelMotion.style(), pointerEvents: "auto" }}
       >
         <View class="gap-1.5">
@@ -325,6 +325,7 @@ export function AddServerDialog(props: AddServerDialogProps) {
               {isEditing() ? (
                 <View class="flex-row items-center">
                   <Badge
+                    class="rounded-sm"
                     label={
                       serverKind() === "jellyfin"
                         ? t("source.typeJellyfin")
@@ -504,10 +505,10 @@ export function AddServerDialog(props: AddServerDialogProps) {
                               {route.name}
                             </Text>
                             {idx === 0 ? (
-                              <Badge variant="secondary" label={t("routes.primaryBadge")} />
+                              <Badge class="rounded-sm" variant="secondary" label={t("routes.primaryBadge")} />
                             ) : null}
                             {route.isLocal ? (
-                              <Badge variant="outline" label={t("routes.lanBadge")} />
+                              <Badge class="rounded-sm" variant="outline" label={t("routes.lanBadge")} />
                             ) : null}
                           </View>
                           <Text class="text-xs text-muted-foreground truncate">

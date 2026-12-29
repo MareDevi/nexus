@@ -223,8 +223,8 @@ export function LibraryScreen(props: LibraryScreenProps) {
                           focusVisibleStyle={cardFeedback.focus}
                           class={
                             active()
-                              ? "rounded-lg bg-card overflow-hidden border-2 border-primary shrink-0"
-                              : "rounded-lg bg-card overflow-hidden border border-border/70 shrink-0"
+                              ? "rounded-md bg-card overflow-hidden border-2 border-primary shrink-0"
+                              : "rounded-md bg-card overflow-hidden border border-border/70 shrink-0"
                           }
                           style={{
                             width: chip.width,
@@ -260,6 +260,7 @@ export function LibraryScreen(props: LibraryScreenProps) {
                             }}
                           />
                           <View
+                            class="flex-row items-center justify-between gap-2"
                             style={{
                               paddingHorizontal: chip.insetX,
                               paddingVertical: chip.insetY,
@@ -268,13 +269,16 @@ export function LibraryScreen(props: LibraryScreenProps) {
                             <Text
                               class={
                                 active()
-                                  ? "text-foreground font-semibold line-clamp-1"
-                                  : "text-foreground/85 font-medium line-clamp-1"
+                                  ? "text-foreground font-semibold line-clamp-1 flex-1"
+                                  : "text-foreground/85 font-medium line-clamp-1 flex-1"
                               }
                               style={{ fontSize: chip.title }}
                             >
                               {view.title}
                             </Text>
+                            {active() ? (
+                              <View class="size-2 rounded-full bg-primary shrink-0" />
+                            ) : null}
                           </View>
                         </View>
                       );
