@@ -1065,11 +1065,144 @@ pub fn resolve_managed_vsscript_so(runtime_dir: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
+fn resolve_managed_libpython_so(runtime_dir: &Path) -> Option<PathBuf> {
+    let lib_dir = runtime_dir.join("lib");
+    let Ok(entries) = fs::read_dir(&lib_dir) else {
+        return None;
+    };
+    let mut versioned_so: Vec<PathBuf> = Vec::new();
+    let mut fallback_so: Vec<PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("libpython3.") || name == "libpython3.so" {
+            continue;
+        }
+        if name.contains(".so.") {
+            versioned_so.push(path);
+        } else if name.ends_with(".so") {
+            fallback_so.push(path);
+        }
+    }
+    versioned_so.sort();
+    fallback_so.sort();
+    versioned_so
+        .into_iter()
+        .next()
+        .or_else(|| fallback_so.into_iter().next())
+}
+
+#[cfg(target_os = "linux")]
+fn escape_toml_basic_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn upsert_vapoursynth_toml_content(
+    existing: &str,
+    vsscript_so: &Path,
+    python_exe: &Path,
+    libpython_so: &Path,
+) -> String {
+    let key = escape_toml_basic_string(&vsscript_so.to_string_lossy());
+    let entry_line = format!(
+        "{key} = [{},{}]",
+        escape_toml_basic_string(&python_exe.to_string_lossy()),
+        escape_toml_basic_string(&libpython_so.to_string_lossy()),
+    );
+    let mut lines: Vec<String> = Vec::new();
+    let mut replaced = false;
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed
+            .split_once('=')
+            .is_some_and(|(lhs, _)| lhs.trim() == key)
+        {
+            if !replaced {
+                lines.push(entry_line.clone());
+                replaced = true;
+            }
+            continue;
+        }
+        lines.push(line.to_owned());
+    }
+    if !replaced {
+        lines.push(entry_line);
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_vapoursynth_r75_config(packs_dir: &Path, runtime_dir: &Path, vsscript_so: &Path) {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+    let python_exe = resolve_managed_python(packs_dir);
+    let Some(libpython_so) = resolve_managed_libpython_so(runtime_dir) else {
+        return;
+    };
+    if !python_exe.is_file() {
+        return;
+    }
+    let canonical_so = fs::canonicalize(vsscript_so).unwrap_or_else(|_| vsscript_so.to_path_buf());
+    let canonical_py = fs::canonicalize(&python_exe).unwrap_or(python_exe);
+    let canonical_libpy = fs::canonicalize(&libpython_so).unwrap_or(libpython_so);
+
+    let toml_path = home.join(".config/vapoursynth/vapoursynth.toml");
+    let existing = fs::read_to_string(&toml_path).unwrap_or_default();
+    let updated =
+        upsert_vapoursynth_toml_content(&existing, &canonical_so, &canonical_py, &canonical_libpy);
+    if updated == existing {
+        return;
+    }
+    if let Some(parent) = toml_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Err(err) = fs::write(&toml_path, updated) {
+        record(
+            Event::log(
+                "rife",
+                "warn",
+                format!(
+                    "写入 VapourSynth R75 配置文件失败 ({}): {err}",
+                    toml_path.display()
+                ),
+            )
+            .with_code("rife.vs_toml_write_failed"),
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn configure_managed_vsscript_env(packs_dir: &Path) -> Option<PathBuf> {
     let runtime_dir = active_runtime_dir(packs_dir);
     let so_path = resolve_managed_vsscript_so(&runtime_dir);
     // Point mpv 0.42+ native dlopen bridge directly at Nexus's private VSScript library.
     if let Some(ref so) = so_path {
+        ensure_vapoursynth_r75_config(packs_dir, &runtime_dir, so);
         unsafe {
             std::env::set_var("VSSCRIPT_PATH", so);
             std::env::set_var("PYTHONHOME", &runtime_dir);
@@ -2203,5 +2336,24 @@ mod tests {
             translate_rife_error("subprocess crashed by signal (SIGSEGV)").0,
             "subprocess_crashed"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn upserts_vapoursynth_r75_toml_entry_without_clobbering_system_python() {
+        let existing = "\"/usr/lib/python3.14/site-packages/vapoursynth/libvsscript.so\" = [\"/usr/bin/python\",\"/usr/lib/libpython3.14.so.1.0\",\"1796731867\"]\n";
+        let so = Path::new("/home/u/.local/share/nexus/ai-packs/runtime/2026.12.29/lib/python3.12/site-packages/vapoursynth/libvsscript.so");
+        let py = Path::new("/home/u/.local/share/nexus/ai-packs/runtime/2026.12.29/bin/python3.12");
+        let libpy = Path::new("/home/u/.local/share/nexus/ai-packs/runtime/2026.12.29/lib/libpython3.12.so.1.0");
+
+        let added = upsert_vapoursynth_toml_content(existing, so, py, libpy);
+        assert!(added.contains("/usr/lib/python3.14/site-packages/vapoursynth/libvsscript.so"));
+        assert!(added.contains(
+            "\"/home/u/.local/share/nexus/ai-packs/runtime/2026.12.29/lib/python3.12/site-packages/vapoursynth/libvsscript.so\" = [\"/home/u/.local/share/nexus/ai-packs/runtime/2026.12.29/bin/python3.12\",\"/home/u/.local/share/nexus/ai-packs/runtime/2026.12.29/lib/libpython3.12.so.1.0\"]"
+        ));
+
+        // Calling again is idempotent (no duplicate line)
+        let idempotent = upsert_vapoursynth_toml_content(&added, so, py, libpy);
+        assert_eq!(idempotent, added);
     }
 }
