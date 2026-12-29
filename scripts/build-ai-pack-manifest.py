@@ -160,9 +160,79 @@ def verify_manifest(manifest_path: Path, dist_dir: Path) -> None:
                 raise ValueError(f"size mismatch for {fname}: {actual_size} != {entry['sizeBytes']}")
 
 
+def build_manifest_from_meta(meta_dir: Path, version: str, base_url: str) -> dict[str, object]:
+    """Assemble manifest.json from lightweight per-job *.meta.json files without downloading archives."""
+    platforms: dict[str, dict[str, object]] = {}
+    shared_models: dict[str, dict[str, object]] = {}
+
+    meta_files = sorted(meta_dir.rglob("*.meta.json"))
+    if not meta_files:
+        raise ValueError(f"no *.meta.json files found under {meta_dir}")
+
+    for mf in meta_files:
+        payload = json.loads(mf.read_text(encoding="utf-8"))
+        items = payload if isinstance(payload, list) else [payload]
+        for item in items:
+            kind = item["kind"]
+            entry = {
+                "filename": item["filename"],
+                "url": f"{base_url.rstrip('/')}/{item['filename']}",
+                "sha256": item["sha256"],
+                "sizeBytes": int(item["sizeBytes"]),
+            }
+            if kind == "model":
+                shared_models[item["name"]] = entry
+            else:
+                plat = item["platform"]
+                pdata = platforms.setdefault(plat, {"runtime": None, "backends": {}, "models": {}})
+                if kind == "runtime":
+                    pdata["runtime"] = entry
+                elif kind == "backend":
+                    pdata["backends"][item["name"]] = entry  # type: ignore[index]
+                else:
+                    raise ValueError(f"unknown artifact kind: {kind}")
+
+    if not platforms:
+        raise ValueError(f"no platform entries found in {meta_dir}")
+
+    for plat, pdata in platforms.items():
+        if pdata["runtime"] is None:
+            raise FileNotFoundError(f"missing runtime metadata for platform {plat}")
+        req_backends = PLATFORM_REQUIRED_BACKENDS.get(plat, ("vstrt", "vsncnn", "vsov"))
+        for b in req_backends:
+            if b not in pdata["backends"]:  # type: ignore[operator]
+                raise FileNotFoundError(f"missing backend metadata {b} for platform {plat}")
+        for m in REQUIRED_MODELS:
+            if m not in shared_models:
+                raise FileNotFoundError(f"missing model metadata for {m}")
+            pdata["models"][m] = shared_models[m]  # type: ignore[index]
+
+    return {"version": version, "platforms": platforms}
+
+
+def verify_manifest_structure(manifest_path: Path) -> None:
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(data.get("version"), str) or not data["version"]:
+        raise ValueError("manifest missing version")
+    platforms = data.get("platforms")
+    if not isinstance(platforms, dict) or not platforms:
+        raise ValueError("manifest missing platforms")
+    for plat, pdata in platforms.items():
+        entries = [pdata["runtime"], *pdata["backends"].values(), *pdata["models"].values()]
+        for entry in entries:
+            sha = entry.get("sha256", "")
+            if not isinstance(sha, str) or len(sha) != 64:
+                raise ValueError(f"invalid sha256 in {plat}/{entry.get('filename')}")
+            if not isinstance(entry.get("sizeBytes"), int) or entry["sizeBytes"] <= 0:
+                raise ValueError(f"invalid sizeBytes in {plat}/{entry.get('filename')}")
+            if not isinstance(entry.get("url"), str) or not entry["url"].startswith("https://"):
+                raise ValueError(f"invalid url in {plat}/{entry.get('filename')}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dist-dir", type=Path, required=True)
+    parser.add_argument("--dist-dir", type=Path, default=None)
+    parser.add_argument("--meta-dir", type=Path, default=None)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--version", default="dev")
     parser.add_argument("--base-url", default="")
@@ -196,7 +266,10 @@ def main() -> int:
         return 0
 
     if args.verify:
-        verify_manifest(args.output, args.dist_dir)
+        if args.dist_dir is not None:
+            verify_manifest(args.output, args.dist_dir)
+        else:
+            verify_manifest_structure(args.output)
         if args.verify_pub:
             verify_manifest_signature(args.output, args.verify_pub)
         print(f"Verified {args.output} cleanly.")
@@ -206,7 +279,14 @@ def main() -> int:
         print("--base-url is required when generating manifest", file=sys.stderr)
         return 2
 
-    manifest = build_manifest(args.dist_dir, args.version, args.base_url)
+    if args.meta_dir is not None:
+        manifest = build_manifest_from_meta(args.meta_dir, args.version, args.base_url)
+    elif args.dist_dir is not None:
+        manifest = build_manifest(args.dist_dir, args.version, args.base_url)
+    else:
+        print("Either --dist-dir or --meta-dir is required", file=sys.stderr)
+        return 2
+
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     if args.sign_key:

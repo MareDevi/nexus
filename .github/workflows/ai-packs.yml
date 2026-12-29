@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       pack_version:
-        description: "Version tag suffix for AI packs (e.g. 2026.12.28)"
+        description: "Version tag suffix for AI packs (e.g. 2026.12.29)"
         required: true
         type: string
       vsmlrt_version:
@@ -22,16 +22,37 @@ permissions:
   contents: write
 
 jobs:
+  prepare-release:
+    name: Prepare Draft Release
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ai-packs-v${{ inputs.pack_version }}
+    steps:
+      - name: Ensure versioned release exists (draft)
+        run: |
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "AI Interpolation Packs v${{ inputs.pack_version }}" \
+              --notes "Managed AI frame-interpolation packs (VapourSynth R75 + vs-mlrt ${{ inputs.vsmlrt_version }})." \
+              --draft
+          fi
+
   extract-models:
     name: Extract RIFE ONNX Models
+    needs: prepare-release
     runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ai-packs-v${{ inputs.pack_version }}
     steps:
       - name: Install p7zip
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends p7zip-full
 
-      - name: Download and repack RIFE 4.22-lite and 4.26 ONNX models
+      - name: Download, repack, and upload RIFE 4.22-lite and 4.26 ONNX models
         run: |
-          mkdir -p dist/ai-packs raw-lite raw-hq stage-lite stage-hq
+          mkdir -p dist meta raw-lite raw-hq stage-lite stage-hq
           BASE="https://github.com/AmusementClub/vs-mlrt/releases/download/external-models"
           curl -fSL "${BASE}/rife_v4.22_lite.7z" -o rife_v4.22_lite.7z
           curl -fSL "${BASE}/rife_v4.26.7z" -o rife_v4.26.7z
@@ -54,23 +75,47 @@ jobs:
           test "$(find stage-lite -name '*.onnx' | wc -l)" -ge 1 || { echo "No lite ONNX extracted"; exit 1; }
           test "$(find stage-hq -name '*.onnx' | wc -l)" -ge 1 || { echo "No hq ONNX extracted"; exit 1; }
 
-          tar -czf dist/ai-packs/models-rife-v4.22-lite.tar.gz -C stage-lite .
-          tar -czf dist/ai-packs/models-rife-v4.26.tar.gz -C stage-hq .
-          ls -lh dist/ai-packs/
+          tar -czf dist/models-rife-v4.22-lite.tar.gz -C stage-lite .
+          tar -czf dist/models-rife-v4.26.tar.gz -C stage-hq .
+          ls -lh dist/
+
+          gh release upload "$TAG" --repo "${{ github.repository }}" --clobber \
+            dist/models-rife-v4.22-lite.tar.gz \
+            dist/models-rife-v4.26.tar.gz
+
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          items = []
+          for name, fname in [("rife-v4.22-lite", "models-rife-v4.22-lite.tar.gz"), ("rife-v4.26", "models-rife-v4.26.tar.gz")]:
+              p = pathlib.Path("dist") / fname
+              items.append({
+                  "kind": "model",
+                  "name": name,
+                  "filename": fname,
+                  "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+                  "sizeBytes": p.stat().st_size,
+              })
+          pathlib.Path("meta/models.meta.json").write_text(json.dumps(items, indent=2) + "\n")
+          PY
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ai-packs-models
-          path: dist/ai-packs
+          name: ai-packs-meta-models
+          path: meta/models.meta.json
+          compression-level: 0
 
   assemble-linux-runtime:
     name: Assemble standalone Linux runtime
+    needs: prepare-release
     runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ai-packs-v${{ inputs.pack_version }}
     steps:
       - uses: astral-sh/setup-uv@v6
-      - name: Bundle private Python and VapourSynth for engine builds
+      - name: Bundle and upload private Linux Python + VapourSynth R75
         run: |
-          mkdir -p dist/ai-packs/linux-x86_64 stage/runtime/plugins
+          mkdir -p dist meta stage/runtime/plugins
           uv python install 3.12
           py="$(uv python find --managed-python 3.12)"
           cp -a "$(dirname "$py")/../." stage/runtime/
@@ -80,17 +125,38 @@ jobs:
           test -f stage/runtime/lib/python3.12/site-packages/vapoursynth/libvsscript.so
           curl -fSL "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/master/scripts/vsmlrt.py" \
             -o stage/runtime/vsmlrt.py
-          tar -czf dist/ai-packs/linux-x86_64/vs-runtime-linux-x86_64.tar.gz -C stage/runtime .
-          ls -lh dist/ai-packs/linux-x86_64/
+          tar -czf dist/vs-runtime-linux-x86_64.tar.gz -C stage/runtime .
+          ls -lh dist/
+
+          gh release upload "$TAG" --repo "${{ github.repository }}" --clobber \
+            dist/vs-runtime-linux-x86_64.tar.gz
+
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          p = pathlib.Path("dist/vs-runtime-linux-x86_64.tar.gz")
+          pathlib.Path("meta/linux-runtime.meta.json").write_text(json.dumps({
+              "kind": "runtime",
+              "platform": "linux-x86_64",
+              "name": "runtime",
+              "filename": p.name,
+              "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+              "sizeBytes": p.stat().st_size,
+          }, indent=2) + "\n")
+          PY
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ai-packs-linux-runtime
-          path: dist/ai-packs
+          name: ai-packs-meta-linux-runtime
+          path: meta/linux-runtime.meta.json
+          compression-level: 0
 
   build-linux-vstrt:
     name: Build Linux vstrt (TensorRT FP16)
+    needs: prepare-release
     runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ai-packs-v${{ inputs.pack_version }}
     steps:
       - name: Checkout AmusementClub/vs-mlrt
         uses: actions/checkout@v4
@@ -116,7 +182,7 @@ jobs:
           echo "PATH=/usr/local/cuda/bin:${PATH}" >> "$GITHUB_ENV"
           echo "CUDA_PATH=/usr/local/cuda" >> "$GITHUB_ENV"
 
-      - name: Build libvstrt.so and bundle TensorRT runtime
+      - name: Build libvstrt.so, bundle TensorRT runtime, and upload directly
         run: |
           cd vs-mlrt/vstrt
           wget -q -O vs.zip https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R70.zip
@@ -129,13 +195,12 @@ jobs:
           cmake --build build
           cmake --install build --prefix install
 
-          mkdir -p "$GITHUB_WORKSPACE/stage-vstrt" "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64"
+          mkdir -p "$GITHUB_WORKSPACE/stage-vstrt" "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/meta"
           cp -v install/lib/*.so "$GITHUB_WORKSPACE/stage-vstrt/"
           TRTEXEC="$(command -v trtexec || find /usr -name trtexec -type f 2>/dev/null | head -n 1)"
           test -n "$TRTEXEC" || { echo "trtexec not found"; exit 1; }
           cp -v "$TRTEXEC" "$GITHUB_WORKSPACE/stage-vstrt/trtexec"
 
-          # Copy shared libraries needed by libvstrt.so and trtexec (plus dlopen'd plugin & unified builder resource)
           {
             ldd "$GITHUB_WORKSPACE/stage-vstrt/libvstrt.so" "$GITHUB_WORKSPACE/stage-vstrt/trtexec" \
               | awk '/=> \//{print $3}' \
@@ -147,7 +212,6 @@ jobs:
             base="$(basename "$lib")"
             cp -L "$real" "$GITHUB_WORKSPACE/stage-vstrt/$base"
           done
-          # Copy TensorRT 10.13 unified builder resource preserving exact versioned filename
           BR_FILES="$(find /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libnvinfer_builder_resource.so.10*' -exec readlink -f {} + | sort -u)"
           test -n "$BR_FILES" || { echo "libnvinfer_builder_resource.so.10* not found"; ls -la /usr/lib/x86_64-linux-gnu/libnvinfer*; exit 1; }
           printf '%s\n' "$BR_FILES" | while read -r br; do
@@ -160,20 +224,41 @@ jobs:
             patchelf --force-rpath --set-rpath '$ORIGIN' "$f" || true
           done
           ls -lh "$GITHUB_WORKSPACE/stage-vstrt/"
-          GZIP=-6 tar -czf "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/backend-vstrt-linux-x86_64.tar.gz" \
-            -C "$GITHUB_WORKSPACE/stage-vstrt" .
-          ls -lh "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/"
-          SZ=$(stat -c%s "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/backend-vstrt-linux-x86_64.tar.gz")
+          OUT="$GITHUB_WORKSPACE/dist/backend-vstrt-linux-x86_64.tar.gz"
+          GZIP=-6 tar -czf "$OUT" -C "$GITHUB_WORKSPACE/stage-vstrt" .
+          ls -lh "$OUT"
+          SZ=$(stat -c%s "$OUT")
           test "$SZ" -lt 2040109465 || { echo "backend-vstrt archive exceeds GitHub 2GB limit: $SZ bytes"; exit 1; }
+
+          gh release upload "$TAG" --repo "${{ github.repository }}" --clobber "$OUT"
+
+          SHA="$(sha256sum "$OUT" | awk '{print $1}')"
+          python3 - "$OUT" "$SHA" "$SZ" "$GITHUB_WORKSPACE/meta/linux-vstrt.meta.json" <<'PY'
+          import json, pathlib, sys
+          out, sha, sz, meta_path = sys.argv[1:]
+          pathlib.Path(meta_path).write_text(json.dumps({
+              "kind": "backend",
+              "platform": "linux-x86_64",
+              "name": "vstrt",
+              "filename": pathlib.Path(out).name,
+              "sha256": sha,
+              "sizeBytes": int(sz),
+          }, indent=2) + "\n")
+          PY
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ai-packs-linux-vstrt
-          path: dist/ai-packs
+          name: ai-packs-meta-linux-vstrt
+          path: meta/linux-vstrt.meta.json
+          compression-level: 0
 
   build-linux-vsncnn:
     name: Build Linux vsncnn (Vulkan)
+    needs: prepare-release
     runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ai-packs-v${{ inputs.pack_version }}
     steps:
       - name: Checkout AmusementClub/vs-mlrt
         uses: actions/checkout@v4
@@ -223,7 +308,7 @@ jobs:
           cmake --build onnx/build
           cmake --install onnx/build --prefix onnx/install
 
-      - name: Build libvsncnn.so
+      - name: Build libvsncnn.so and upload directly
         run: |
           cd vs-mlrt/vsncnn
           wget -q -O vs.zip https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R70.zip
@@ -241,20 +326,42 @@ jobs:
           cmake --build build
           cmake --install build --prefix install
 
-          mkdir -p "$GITHUB_WORKSPACE/stage-vsncnn" "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64"
+          mkdir -p "$GITHUB_WORKSPACE/stage-vsncnn" "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/meta"
           cp -v install/lib/*.so "$GITHUB_WORKSPACE/stage-vsncnn/"
-          tar -czf "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/backend-vsncnn-linux-x86_64.tar.gz" \
-            -C "$GITHUB_WORKSPACE/stage-vsncnn" .
-          ls -lh "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/"
+          OUT="$GITHUB_WORKSPACE/dist/backend-vsncnn-linux-x86_64.tar.gz"
+          tar -czf "$OUT" -C "$GITHUB_WORKSPACE/stage-vsncnn" .
+          ls -lh "$OUT"
+
+          gh release upload "$TAG" --repo "${{ github.repository }}" --clobber "$OUT"
+
+          SHA="$(sha256sum "$OUT" | awk '{print $1}')"
+          SZ="$(stat -c%s "$OUT")"
+          python3 - "$OUT" "$SHA" "$SZ" "$GITHUB_WORKSPACE/meta/linux-vsncnn.meta.json" <<'PY'
+          import json, pathlib, sys
+          out, sha, sz, meta_path = sys.argv[1:]
+          pathlib.Path(meta_path).write_text(json.dumps({
+              "kind": "backend",
+              "platform": "linux-x86_64",
+              "name": "vsncnn",
+              "filename": pathlib.Path(out).name,
+              "sha256": sha,
+              "sizeBytes": int(sz),
+          }, indent=2) + "\n")
+          PY
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ai-packs-linux-vsncnn
-          path: dist/ai-packs
+          name: ai-packs-meta-linux-vsncnn
+          path: meta/linux-vsncnn.meta.json
+          compression-level: 0
 
   build-linux-vsov:
     name: Build Linux vsov (OpenVINO)
+    needs: prepare-release
     runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ai-packs-v${{ inputs.pack_version }}
     steps:
       - name: Checkout AmusementClub/vs-mlrt
         uses: actions/checkout@v4
@@ -305,7 +412,7 @@ jobs:
           cmake --build onnx/build
           cmake --install onnx/build --prefix onnx/install
 
-      - name: Build libvsov.so and bundle OpenVINO runtime
+      - name: Build libvsov.so, bundle OpenVINO runtime, and upload directly
         run: |
           cd vs-mlrt/vsov
           wget -q -O vs.zip https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R70.zip
@@ -323,41 +430,62 @@ jobs:
           cmake --build build
           cmake --install build --prefix install
 
-          mkdir -p "$GITHUB_WORKSPACE/stage-vsov" "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64"
+          mkdir -p "$GITHUB_WORKSPACE/stage-vsov" "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/meta"
           cp -v install/lib/*.so "$GITHUB_WORKSPACE/stage-vsov/"
           cp -a openvino/runtime/lib/intel64/*.so* "$GITHUB_WORKSPACE/stage-vsov/"
           cp -a openvino/runtime/lib/intel64/plugins.xml "$GITHUB_WORKSPACE/stage-vsov/" || true
           cp -a openvino/runtime/3rdparty/tbb/lib/*.so* "$GITHUB_WORKSPACE/stage-vsov/" || true
           patchelf --set-rpath '$ORIGIN' "$GITHUB_WORKSPACE/stage-vsov/libvsov.so"
-          tar -czf "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/backend-vsov-linux-x86_64.tar.gz" \
-            -C "$GITHUB_WORKSPACE/stage-vsov" .
-          ls -lh "$GITHUB_WORKSPACE/dist/ai-packs/linux-x86_64/"
+          OUT="$GITHUB_WORKSPACE/dist/backend-vsov-linux-x86_64.tar.gz"
+          tar -czf "$OUT" -C "$GITHUB_WORKSPACE/stage-vsov" .
+          ls -lh "$OUT"
+
+          gh release upload "$TAG" --repo "${{ github.repository }}" --clobber "$OUT"
+
+          SHA="$(sha256sum "$OUT" | awk '{print $1}')"
+          SZ="$(stat -c%s "$OUT")"
+          python3 - "$OUT" "$SHA" "$SZ" "$GITHUB_WORKSPACE/meta/linux-vsov.meta.json" <<'PY'
+          import json, pathlib, sys
+          out, sha, sz, meta_path = sys.argv[1:]
+          pathlib.Path(meta_path).write_text(json.dumps({
+              "kind": "backend",
+              "platform": "linux-x86_64",
+              "name": "vsov",
+              "filename": pathlib.Path(out).name,
+              "sha256": sha,
+              "sizeBytes": int(sz),
+          }, indent=2) + "\n")
+          PY
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ai-packs-linux-vsov
-          path: dist/ai-packs
+          name: ai-packs-meta-linux-vsov
+          path: meta/linux-vsov.meta.json
+          compression-level: 0
 
   assemble-windows:
     name: Assemble Windows x64 Prebuilt Backends
+    needs: prepare-release
     runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ai-packs-v${{ inputs.pack_version }}
+      REPO: ${{ github.repository }}
     steps:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Download and repack prebuilt vs-mlrt Windows x64 plugins
+      - name: Download, repack, and upload prebuilt vs-mlrt Windows x64 packs
         shell: pwsh
         env:
           VSMLRT_VER: ${{ inputs.vsmlrt_version }}
         run: |
           $base = "https://github.com/AmusementClub/vs-mlrt/releases/download/$env:VSMLRT_VER"
-          New-Item -ItemType Directory -Force -Path dist/ai-packs/windows-x64, stage/runtime/plugins, dl | Out-Null
+          New-Item -ItemType Directory -Force -Path dist, meta, stage/runtime/plugins, dl | Out-Null
 
           Invoke-WebRequest -UseBasicParsing `
             -Uri "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/master/scripts/vsmlrt.py" `
             -OutFile stage/runtime/vsmlrt.py
-          # The Windows plugins in v15.16 still use VapourSynth API 3.
-          # VSScript locates python.exe relative to Lib/site-packages/vapoursynth.
           Invoke-WebRequest https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip -OutFile dl/python.zip
           if ((Get-FileHash dl/python.zip).Hash -ne '4ACBED6DD1C744B0376E3B1CF57CE906F9DC9E95E68824584C8099A63025A3C3') {
             throw "Embedded Python checksum mismatch"
@@ -370,7 +498,24 @@ jobs:
           if ($LASTEXITCODE) { throw "Embedded Python import failed" }
           & ./stage/runtime/Lib/site-packages/vapoursynth/vspipe.exe --version
           if ($LASTEXITCODE) { throw "Embedded VSScript initialization failed" }
-          tar -czf dist/ai-packs/windows-x64/vs-runtime-windows-x64.tar.gz -C stage/runtime .
+
+          $rtOut = "dist/vs-runtime-windows-x64.tar.gz"
+          tar -czf $rtOut -C stage/runtime .
+          if ($LASTEXITCODE) { throw "Failed to package Windows runtime" }
+
+          $metaItems = @()
+          $rtHash = (Get-FileHash -Algorithm SHA256 $rtOut).Hash.ToLowerInvariant()
+          $rtSize = (Get-Item $rtOut).Length
+          $metaItems += @{
+            kind = "runtime"
+            platform = "windows-x64"
+            name = "runtime"
+            filename = (Split-Path $rtOut -Leaf)
+            sha256 = $rtHash
+            sizeBytes = [int64]$rtSize
+          }
+          gh release upload $env:TAG --repo $env:REPO --clobber $rtOut
+          if ($LASTEXITCODE) { throw "Failed to upload $rtOut" }
 
           $packs = @(
             @{ name = "vsncnn";    asset = "VSNCNN-Windows-x64.$env:VSMLRT_VER.7z" },
@@ -386,7 +531,6 @@ jobs:
             & 7z x $arch "-o$outDir" -y | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "7z extract failed for $($p.asset)" }
             if ($p.name -eq 'vstrt') {
-              # The standalone VSTRT archive only contains the plugin and trtexec.
               foreach ($part in '001', '002') {
                 $file = "vsmlrt-cuda.$env:VSMLRT_VER.7z.$part"
                 curl.exe -fL --retry 3 "$base/$file" -o "dl/$file"
@@ -399,15 +543,32 @@ jobs:
                 if (!(Test-Path "$cuda/$dll")) { throw "Missing $dll" }
               }
             }
-            tar -czf "dist/ai-packs/windows-x64/backend-$($p.name)-windows-x64.tar.gz" -C $outDir .
-            if ($LASTEXITCODE) { throw "Failed to package backend" }
+            $outFile = "dist/backend-$($p.name)-windows-x64.tar.gz"
+            tar -czf $outFile -C $outDir .
+            if ($LASTEXITCODE) { throw "Failed to package backend $($p.name)" }
+
+            $hash = (Get-FileHash -Algorithm SHA256 $outFile).Hash.ToLowerInvariant()
+            $size = (Get-Item $outFile).Length
+            $metaItems += @{
+              kind = "backend"
+              platform = "windows-x64"
+              name = $p.name
+              filename = (Split-Path $outFile -Leaf)
+              sha256 = $hash
+              sizeBytes = [int64]$size
+            }
+            gh release upload $env:TAG --repo $env:REPO --clobber $outFile
+            if ($LASTEXITCODE) { throw "Failed to upload $outFile" }
           }
-          Get-ChildItem dist/ai-packs/windows-x64
+
+          $metaItems | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 meta/windows.meta.json
+          Get-ChildItem dist
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ai-packs-windows
-          path: dist/ai-packs
+          name: ai-packs-meta-windows
+          path: meta/windows.meta.json
+          compression-level: 0
 
   publish:
     name: Build Manifest & Publish Release
@@ -419,57 +580,60 @@ jobs:
       - build-linux-vsov
       - assemble-windows
     runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ai-packs-v${{ inputs.pack_version }}
+      PACK_VERSION: ${{ inputs.pack_version }}
+      REPO: ${{ github.repository }}
+      AI_PACKS_ED25519_PRIVATE_KEY: ${{ secrets.AI_PACKS_ED25519_PRIVATE_KEY }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
 
       - uses: actions/download-artifact@v4
         with:
-          path: dist/ai-packs
-          pattern: ai-packs-*
+          path: meta
+          pattern: ai-packs-meta-*
           merge-multiple: true
 
-      - name: Build and verify manifest.json
-        env:
-          PACK_VERSION: ${{ inputs.pack_version }}
-          REPO: ${{ github.repository }}
-          AI_PACKS_ED25519_PRIVATE_KEY: ${{ secrets.AI_PACKS_ED25519_PRIVATE_KEY }}
+      - name: Build, sign, and publish manifest.json
         run: |
-          TAG="ai-packs-v${PACK_VERSION}"
           BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
           SIGN_ARGS=()
           VERIFY_ARGS=()
           if [ -n "${AI_PACKS_ED25519_PRIVATE_KEY}" ]; then
             python3 -m pip install --quiet cryptography
             SIGN_ARGS=(--sign-key env:AI_PACKS_ED25519_PRIVATE_KEY)
-            PUB_HEX="$(python3 scripts/build-ai-pack-manifest.py --dist-dir dist/ai-packs --output dist/ai-packs/manifest.json --sign-key env:AI_PACKS_ED25519_PRIVATE_KEY --print-pub)"
+            PUB_HEX="$(python3 scripts/build-ai-pack-manifest.py --output dist/manifest.json --sign-key env:AI_PACKS_ED25519_PRIVATE_KEY --print-pub)"
             VERIFY_ARGS=(--verify-pub "${PUB_HEX}")
           fi
+
           python3 scripts/build-ai-pack-manifest.py \
-            --dist-dir dist/ai-packs \
-            --output dist/ai-packs/manifest.json \
+            --meta-dir meta \
+            --output dist/manifest.json \
             --version "${PACK_VERSION}" \
             --base-url "${BASE_URL}" \
             "${SIGN_ARGS[@]}"
           python3 scripts/build-ai-pack-manifest.py \
-            --dist-dir dist/ai-packs \
-            --output dist/ai-packs/manifest.json \
+            --output dist/manifest.json \
             --verify \
             "${VERIFY_ARGS[@]}"
-          mkdir -p release-assets
-          find dist/ai-packs -type f \( -name '*.tar.gz' -o -name 'manifest.json' -o -name 'manifest.json.sig' \) -exec cp {} release-assets/ \;
-          ls -lh release-assets
 
-      - name: Create versioned GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ai-packs-v${{ inputs.pack_version }}
-          name: "AI Interpolation Packs v${{ inputs.pack_version }}"
-          files: release-assets/*
+          UPLOAD_FILES=(dist/manifest.json)
+          if [ -f dist/manifest.json.sig ]; then
+            UPLOAD_FILES+=(dist/manifest.json.sig)
+          fi
 
-      - name: Update ai-packs-latest release
-        if: ${{ inputs.publish_latest }}
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ai-packs-latest
-          name: "AI Interpolation Packs (Latest)"
-          files: release-assets/*
+          gh release upload "$TAG" --repo "$REPO" --clobber "${UPLOAD_FILES[@]}"
+          gh release edit "$TAG" --repo "$REPO" --draft=false
+
+          if [ "${{ inputs.publish_latest }}" = "true" ]; then
+            if ! gh release view "ai-packs-latest" --repo "$REPO" >/dev/null 2>&1; then
+              gh release create "ai-packs-latest" \
+                --repo "$REPO" \
+                --title "AI Interpolation Packs (Latest)" \
+                --notes "Latest manifest pointing to versioned AI pack releases."
+            fi
+            gh release upload "ai-packs-latest" --repo "$REPO" --clobber "${UPLOAD_FILES[@]}"
+          fi
