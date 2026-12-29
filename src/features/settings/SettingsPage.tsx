@@ -1,12 +1,25 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { t, type TranslationKey } from "nsh/i18n";
-import { Badge, Button, type ButtonProps } from "nsh-shadcn";
+import { cleanup, Scroll, signal, Text, View, windowSize } from "nsh";
+import { t } from "nsh/i18n";
+import { Button } from "nsh-shadcn";
 import { Diagnostics } from "nexus-native";
 import { activeServer } from "../../lib/emby/store";
 import type { EmbyServerConfig } from "../../lib/emby/types";
 import { uiLayout } from "../../theme/layout";
 import { contentMotion, transition } from "../../theme/motion";
+import {
+  SETTINGS_CATEGORIES,
+  categoryForSection,
+  findCategoryMeta,
+  findSectionMeta,
+  resolveInitialSettingsSection,
+  sectionsForCategory,
+  type SettingsCategoryId,
+  type SettingsInitialSectionInput,
+  type SettingsSectionId,
+} from "./navigation";
+import { AboutSection } from "./sections/AboutSection";
 import { AppearanceSection } from "./sections/AppearanceSection";
+import { DanmakuSection } from "./sections/DanmakuSection";
 import { DiagnosticsSection } from "./sections/DiagnosticsSection";
 import { GeneralSection } from "./sections/GeneralSection";
 import { LibrarySection } from "./sections/LibrarySection";
@@ -14,65 +27,15 @@ import { PlaybackSection } from "./sections/PlaybackSection";
 import { RifeSection } from "./sections/RifeSection";
 import { ServersSection } from "./sections/ServersSection";
 import { ShadersSection } from "./sections/ShadersSection";
+import { ShortcutsSection } from "./sections/ShortcutsSection";
+import { SubtitleKernelSection } from "./sections/SubtitleKernelSection";
 import { TrackersSection } from "./sections/TrackersSection";
+import { TypographySection } from "./sections/TypographySection";
 
-export type SettingsSectionId =
-  | "general"
-  | "appearance"
-  | "library"
-  | "playback"
-  | "shaders"
-  | "rife"
-  | "servers"
-  | "trackers"
-  | "diagnostics";
-
-interface NavGroup {
-  labelKey: TranslationKey;
-  items: Array<{ id: SettingsSectionId; labelKey: TranslationKey; icon: ButtonProps["icon"] }>;
-}
-
-const NAV_GROUPS: NavGroup[] = [
-  {
-    labelKey: "settings.groupApp",
-    items: [
-      { id: "general", labelKey: "settings.navGeneral", icon: "settings" },
-      { id: "appearance", labelKey: "settings.navAppearance", icon: "settings-2" },
-      { id: "library", labelKey: "settings.navLibrary", icon: "house" },
-    ],
-  },
-  {
-    labelKey: "settings.groupPlayback",
-    items: [
-      { id: "playback", labelKey: "settings.navPlayback", icon: "audio-waveform" },
-      { id: "shaders", labelKey: "settings.navShaders", icon: "sparkles" },
-      { id: "rife", labelKey: "settings.navRife", icon: "frame" },
-    ],
-  },
-  {
-    labelKey: "settings.groupConnect",
-    items: [
-      { id: "servers", labelKey: "settings.navServers", icon: "cloud" },
-      { id: "trackers", labelKey: "settings.navTrackers", icon: "bookmark" },
-      { id: "diagnostics", labelKey: "settings.navDiagnostics", icon: "terminal" },
-    ],
-  },
-];
-
-const SECTION_LABEL_MAP: Record<SettingsSectionId, TranslationKey> = {
-  general: "settings.navGeneral",
-  appearance: "settings.navAppearance",
-  library: "settings.navLibrary",
-  playback: "settings.navPlayback",
-  shaders: "settings.navShaders",
-  rife: "settings.navRife",
-  servers: "settings.navServers",
-  trackers: "settings.navTrackers",
-  diagnostics: "settings.navDiagnostics",
-};
+export type { SettingsCategoryId, SettingsSectionId, SettingsInitialSectionInput };
 
 export interface SettingsPageProps {
-  initialSection?: SettingsSectionId;
+  initialSection?: SettingsInitialSectionInput;
   onBack: () => void;
   onAddServer: () => void;
   onEditServer: (server: EmbyServerConfig) => void;
@@ -81,9 +44,28 @@ export interface SettingsPageProps {
 }
 
 export function SettingsPage(props: SettingsPageProps) {
-  const section = signal<SettingsSectionId>(props.initialSection ?? "appearance");
+  const initial = resolveInitialSettingsSection(props.initialSection);
+  const section = signal<SettingsSectionId>(initial);
+  const category = signal<SettingsCategoryId>(categoryForSection(initial));
+  const lastSectionByCategory = new Map<SettingsCategoryId, SettingsSectionId>([
+    [categoryForSection(initial), initial],
+  ]);
   const errorCount = signal<number>(0);
   const sectionMotion = contentMotion(section);
+
+  function selectCategory(nextCat: SettingsCategoryId) {
+    category.set(nextCat);
+    const remembered = lastSectionByCategory.get(nextCat);
+    const target = remembered ?? sectionsForCategory(nextCat)[0]?.id ?? "theme-colors";
+    section.set(target);
+  }
+
+  function selectSection(nextSec: SettingsSectionId) {
+    const parentCat = categoryForSection(nextSec);
+    category.set(parentCat);
+    lastSectionByCategory.set(parentCat, nextSec);
+    section.set(nextSec);
+  }
 
   let closed = false;
   async function pollErrorCount() {
@@ -106,11 +88,23 @@ export function SettingsPage(props: SettingsPageProps) {
     clearInterval(timer);
   });
 
+  const isNarrow = () => windowSize().width < uiLayout.settingsPage.narrowBreakpoint;
+  const col1Width = () =>
+    isNarrow()
+      ? uiLayout.settingsPage.primaryColNarrowWidth
+      : uiLayout.settingsPage.primaryColWidth;
+  const col2Width = () =>
+    isNarrow()
+      ? uiLayout.settingsPage.secondaryColNarrowWidth
+      : uiLayout.settingsPage.secondaryColWidth;
   const isFullWidth = () => section() === "diagnostics";
+
+  const activeCatMeta = () => findCategoryMeta(category());
+  const activeSecMeta = () => findSectionMeta(section());
 
   return (
     <View class="flex-1 bg-background text-foreground flex-col">
-      {/* Top bar (borderless editorial style) */}
+      {/* Clean single-line top bar */}
       <View class="h-12 px-5 border-b border-border/60 flex-row items-center justify-between gap-3 shrink-0">
         <View class="flex-row items-center gap-3 min-w-0">
           <Button
@@ -121,52 +115,108 @@ export function SettingsPage(props: SettingsPageProps) {
             size="sm"
             onPress={() => props.onBack()}
           />
-          <Text class="text-foreground font-semibold text-sm line-clamp-1">
-            {`${t("common.settings")} · ${t(SECTION_LABEL_MAP[section()])}`}
-          </Text>
+          <View class="flex-row items-center gap-1.5 min-w-0">
+            <Text class="text-muted-foreground text-xs">{t("common.settings")}</Text>
+            <Text class="text-muted-foreground text-xs">/</Text>
+            <Text class="text-muted-foreground text-xs">{t(activeCatMeta().labelKey)}</Text>
+            <Text class="text-muted-foreground text-xs">/</Text>
+            <Text class="text-foreground font-semibold text-xs line-clamp-1">
+              {t(activeSecMeta().labelKey)}
+            </Text>
+          </View>
         </View>
-        {activeServer() ? <Badge label={activeServer()!.name} variant="secondary" /> : null}
+        {activeServer() ? (
+          <Text class="text-muted-foreground text-xs shrink-0 line-clamp-1">
+            {activeServer()!.name}
+          </Text>
+        ) : null}
       </View>
 
-      {/* Main split: transparent lightweight sidebar + spacious right pane */}
+      {/* Three-column layout: Primary categories | Sub-sections | Focused content */}
       <View class="flex-1 flex-row min-h-0">
+        {/* Column 1: 5 Primary Categories */}
         <Scroll
           class="border-r border-border/60 shrink-0"
-          style={{ width: uiLayout.settingsPage.sidebarWidth }}
+          style={{ width: col1Width() }}
           smoothWheel
         >
-          <View class="p-3.5 gap-5">
-            {NAV_GROUPS.map((group) => (
-              <View class="gap-1">
-                <Text class="text-muted-foreground font-semibold text-xs px-2.5 pb-1">
-                  {t(group.labelKey)}
-                </Text>
-                {group.items.map((item) => {
-                  const active = section() === item.id;
-                  const showErr = item.id === "diagnostics" && errorCount() > 0;
-                  return (
-                    <View class="flex-row items-center gap-1">
-                      <View class="flex-1 min-w-0">
-                        <Button
-                          label={t(item.labelKey)}
-                          icon={item.icon}
-                          style={transition()}
-                          variant={active ? "secondary" : "ghost"}
-                          size="sm"
-                          onPress={() => section.set(item.id)}
-                        />
-                      </View>
-                      {showErr ? (
-                        <Badge label={String(errorCount())} variant="destructive" />
-                      ) : null}
-                    </View>
-                  );
-                })}
-              </View>
-            ))}
+          <View class="p-3 gap-1">
+            {SETTINGS_CATEGORIES.map((cat) => {
+              const active = category() === cat.id;
+              const showErr = cat.id === "system" && errorCount() > 0;
+              return (
+                <View class="flex-row items-center gap-1.5">
+                  <View class="flex-1 min-w-0">
+                    <Button
+                      label={t(cat.labelKey)}
+                      icon={cat.icon}
+                      style={transition()}
+                      variant={active ? "secondary" : "ghost"}
+                      size="sm"
+                      onPress={() => selectCategory(cat.id)}
+                    />
+                  </View>
+                  {showErr ? (
+                    <Text class="text-destructive font-semibold text-xs tabular-nums shrink-0 pr-1">
+                      {String(errorCount())}
+                    </Text>
+                  ) : null}
+                </View>
+              );
+            })}
           </View>
         </Scroll>
 
+        {/* Column 2: Sub-sections of active category */}
+        <Scroll
+          class="border-r border-border/60 shrink-0"
+          style={{ width: col2Width() }}
+          smoothWheel
+        >
+          <View class="p-3 gap-1">
+            <Text class="text-muted-foreground font-semibold text-xs px-2.5 pt-1 pb-2">
+              {t(activeCatMeta().labelKey)}
+            </Text>
+            {activeCatMeta().sections.map((item) => {
+              const active = section() === item.id;
+              const showErr = item.id === "diagnostics" && errorCount() > 0;
+              return (
+                <View
+                  focusable
+                  onPress={() => selectSection(item.id)}
+                  style={transition("background-color")}
+                  class={
+                    active
+                      ? "px-2.5 py-2 rounded-md bg-secondary/80 gap-0.5"
+                      : "px-2.5 py-2 rounded-md hover:bg-accent/50 gap-0.5"
+                  }
+                >
+                  <View class="flex-row items-center justify-between gap-2">
+                    <Text
+                      class={
+                        active
+                          ? "text-foreground font-medium text-sm line-clamp-1"
+                          : "text-foreground/85 font-normal text-sm line-clamp-1"
+                      }
+                    >
+                      {t(item.labelKey)}
+                    </Text>
+                    {showErr ? (
+                      <Text class="text-destructive font-semibold text-xs tabular-nums shrink-0">
+                        {String(errorCount())}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <Text class="text-muted-foreground text-xs line-clamp-1">
+                    {t(item.descKey)}
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+        </Scroll>
+
+        {/* Column 3: Focused section content */}
         {isFullWidth() ? (
           <View class="flex-1 min-w-0 min-h-0 flex-col" style={sectionMotion}>
             <DiagnosticsSection />
@@ -177,10 +227,14 @@ export function SettingsPage(props: SettingsPageProps) {
               class="w-full self-center px-9 py-7"
               style={{ maxWidth: uiLayout.settingsPage.contentMaxWidth, ...sectionMotion }}
             >
-              {section() === "general" ? <GeneralSection /> : null}
-              {section() === "appearance" ? <AppearanceSection /> : null}
+              {section() === "theme-colors" ? <AppearanceSection /> : null}
+              {section() === "typography" ? <TypographySection /> : null}
+              {section() === "language-motion" ? <GeneralSection /> : null}
               {section() === "library" ? <LibrarySection /> : null}
-              {section() === "playback" ? <PlaybackSection /> : null}
+              {section() === "shortcuts" ? <ShortcutsSection /> : null}
+              {section() === "playback-behavior" ? <PlaybackSection /> : null}
+              {section() === "subtitle-kernel" ? <SubtitleKernelSection /> : null}
+              {section() === "danmaku" ? <DanmakuSection /> : null}
               {section() === "shaders" ? <ShadersSection /> : null}
               {section() === "rife" ? <RifeSection /> : null}
               {section() === "servers" ? (
@@ -192,6 +246,7 @@ export function SettingsPage(props: SettingsPageProps) {
                 />
               ) : null}
               {section() === "trackers" ? <TrackersSection /> : null}
+              {section() === "about" ? <AboutSection /> : null}
             </View>
           </Scroll>
         )}
