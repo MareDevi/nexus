@@ -5,6 +5,7 @@ import {
   confirmTaskRifeApplied,
   DEFAULT_RIFE_PREFS,
   FrameDropWatchdog,
+  isRifePackReady,
   parsePackInstallStatus,
   parseRifeCapabilities,
   resetTaskRifeState,
@@ -41,6 +42,10 @@ test("parseRifeCapabilities validates GPU, vs-mlrt backend, pack, and cache stat
   expect(caps.gpuVendor).toBe("nvidia");
   expect(caps.activeBackend).toBe("vstrt");
   expect(caps.packReady).toBe(true);
+  expect(isRifePackReady(DEFAULT_RIFE_PREFS, caps)).toBe(true);
+  expect(isRifePackReady({ ...DEFAULT_RIFE_PREFS, quality: "high" }, caps)).toBe(false);
+  expect(isRifePackReady({ ...DEFAULT_RIFE_PREFS, backend: "vsov" }, caps)).toBe(false);
+  expect(isRifePackReady(DEFAULT_RIFE_PREFS, { ...caps, runtimeInstalled: false })).toBe(false);
   expect(caps.requiresCache).toBe(true);
   expect(caps.cachedEngines).toBe(2);
 

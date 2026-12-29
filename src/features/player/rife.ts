@@ -176,6 +176,12 @@ export function effectiveBackend(
   return caps?.activeBackend ?? "vsncnn";
 }
 
+export function isRifePackReady(prefs: RifePreferences, caps: RifeCapabilities): boolean {
+  return caps.runtimeInstalled
+    && caps.installedBackends.includes(effectiveBackend(prefs, caps))
+    && (prefs.quality === "high" ? caps.highModelInstalled : caps.liteModelInstalled);
+}
+
 function asResolvedBackend(raw: unknown): ResolvedBackend {
   if (raw === "vstrt" || raw === "vsncnn" || raw === "vsov" || raw === "vsort-dml") {
     return raw;
@@ -306,7 +312,7 @@ export function refreshPackInstallStatus(): PackInstallStatus {
   }
 }
 
-export function startAiPackInstall(): { ok: boolean; detail: string } {
+export function startAiPackInstall(enableAfterInstall = false): { ok: boolean; detail: string } {
   const prefs = rifePrefs();
   const caps = rifeCapabilities() ?? refreshRifeCapabilities();
   const backend = effectiveBackend(prefs, caps);
@@ -320,6 +326,33 @@ export function startAiPackInstall(): { ok: boolean; detail: string } {
     );
     const parsed = JSON.parse(raw) as { ok?: boolean; detail?: string };
     refreshPackInstallStatus();
+    if (parsed.ok) {
+      // Continue even when the user navigates away from settings during download.
+      const timer = setInterval(() => {
+        const { state } = refreshPackInstallStatus();
+        if (state === "downloading" || state === "verifying" || state === "extracting") return;
+        clearInterval(timer);
+        if (state !== "ready") return;
+        const installed = refreshRifeCapabilities();
+        const stillSelected = () => {
+          const current = rifePrefs();
+          return current.tier === prefs.tier && current.backend === prefs.backend
+            && current.quality === prefs.quality && isRifePackReady(current, installed);
+        };
+        if (!enableAfterInstall || !stillSelected()) return;
+        const enable = () => {
+          if (stillSelected()) {
+            rifeBackendUnavailable.set(null);
+            updateRifePrefs({ tier: "ai" });
+          }
+        };
+        if (backendRequiresCache(backend)) {
+          void prewarmRifeEngine().then((result) => { if (result.ok) enable(); });
+        } else {
+          enable();
+        }
+      }, 500);
+    }
     return {
       ok: Boolean(parsed.ok),
       detail: typeof parsed.detail === "string" ? parsed.detail : "",

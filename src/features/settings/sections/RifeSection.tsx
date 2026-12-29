@@ -12,6 +12,7 @@ import {
   cancelAiPackInstall,
   clearAiEngineCache,
   effectiveBackend,
+  isRifePackReady,
   packInstallStatus,
   prewarmRifeEngine,
   prewarmStatus,
@@ -72,10 +73,6 @@ export function RifeSection() {
   }
 
   const pollTimer = setInterval(() => {
-    const st = refreshPackInstallStatus();
-    if (st.state === "ready") {
-      refreshRifeCapabilities();
-    }
     if (rifePrewarming() || prewarmStatus().state === "running") {
       refreshPrewarmStatus();
     }
@@ -101,8 +98,12 @@ export function RifeSection() {
 
   const activeBackend = () => effectiveBackend(rifePrefs(), caps());
   const needsCache = () => backendRequiresCache(activeBackend());
-  const missingCache = () => caps().packReady && needsCache() && caps().cachedEngines === 0;
-  const canEnableAi = () => caps().mpvVapourSynthSupported && caps().packReady;
+  const packReady = () => isRifePackReady(rifePrefs(), caps());
+  const missingCache = () => packReady() && needsCache() && caps().cachedEngines === 0;
+  const install = (enable: boolean) => {
+    const res = startAiPackInstall(enable);
+    if (!res.ok) toast(t("rife.packInstallFailed", { detail: res.detail }));
+  };
   const installing = () => {
     const st = packInstallStatus().state;
     return st === "downloading" || st === "verifying" || st === "extracting";
@@ -171,14 +172,17 @@ export function RifeSection() {
           </View>
           <View class="flex-row gap-2 flex-wrap">
             {tiers.map((item) => {
-              const isDisabled = item.id === "ai" && !canEnableAi();
+              const isDisabled = item.id === "ai" && (!caps().mpvVapourSynthSupported || installing() || rifePrewarming());
               return (
                 <Button
                   label={item.label}
                   size="sm"
                   variant={rifePrefs().tier === item.id ? "default" : "outline"}
                   disabled={isDisabled}
-                  onPress={() => updateRifePrefs({ tier: item.id })}
+                  onPress={() => {
+                    if (item.id === "ai" && !packReady()) install(true);
+                    else updateRifePrefs({ tier: item.id });
+                  }}
                 />
               );
             })}
@@ -195,10 +199,10 @@ export function RifeSection() {
             variant="secondary"
           />
           <Badge
-            label={caps().packReady ? t("rife.packReady") : t("rife.packMissing")}
-            variant={caps().packReady ? "secondary" : "outline"}
+            label={packReady() ? t("rife.packReady") : t("rife.packMissing")}
+            variant={packReady() ? "secondary" : "outline"}
           />
-          {caps().packReady && needsCache() ? (
+          {packReady() && needsCache() ? (
             <Badge
               label={
                 caps().cachedEngines > 0
@@ -219,7 +223,7 @@ export function RifeSection() {
         ) : null}
 
         {/* One-click managed AI pack downloader */}
-        {caps().mpvVapourSynthSupported && !caps().packReady ? (
+        {caps().mpvVapourSynthSupported && !packReady() ? (
           <View class="rounded-md border border-border bg-muted/30 px-3.5 py-3 gap-3">
             <View class="flex-row items-center justify-between gap-3 flex-wrap">
               <View class="flex-1 min-w-0 gap-0.5">
@@ -250,12 +254,7 @@ export function RifeSection() {
                   icon="download"
                   size="sm"
                   variant="default"
-                  onPress={() => {
-                    const res = startAiPackInstall();
-                    if (!res.ok && res.detail) {
-                      toast(t("rife.packInstallFailed", { detail: res.detail }));
-                    }
-                  }}
+                  onPress={() => install(false)}
                 />
               )}
             </View>
@@ -404,7 +403,7 @@ export function RifeSection() {
             </View>
 
             <View class="flex-row items-center gap-2 flex-wrap pt-1">
-              {needsCache() && caps().packReady ? (
+              {needsCache() && packReady() ? (
                 <Button
                   label={rifePrewarming() ? t("rife.precaching") : t("rife.reprecacheAction")}
                   size="sm"

@@ -64,12 +64,18 @@ jobs:
           path: dist/ai-packs
 
   assemble-linux-runtime:
-    name: Assemble Linux Runtime (vsmlrt.py)
+    name: Assemble standalone Linux runtime
     runs-on: ubuntu-24.04
     steps:
-      - name: Download vsmlrt.py (TRT 11 compatible)
+      - uses: astral-sh/setup-uv@v6
+      - name: Bundle private Python and VapourSynth for engine builds
         run: |
           mkdir -p dist/ai-packs/linux-x86_64 stage/runtime/plugins
+          uv python install 3.12
+          py="$(uv python find --managed-python 3.12)"
+          cp -a "$(dirname "$py")/../." stage/runtime/
+          uv pip install --python stage/runtime/bin/python3 --only-binary :all: vapoursynth==83
+          stage/runtime/bin/python3 -I -c 'import vapoursynth as vs; print(vs.core)'
           curl -fSL "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/master/scripts/vsmlrt.py" \
             -o stage/runtime/vsmlrt.py
           tar -czf dist/ai-packs/linux-x86_64/vs-runtime-linux-x86_64.tar.gz -C stage/runtime .
@@ -352,6 +358,9 @@ jobs:
     name: Assemble Windows x64 Prebuilt Backends
     runs-on: windows-latest
     steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Download and repack prebuilt vs-mlrt Windows x64 plugins
         shell: pwsh
         env:
@@ -363,6 +372,20 @@ jobs:
           Invoke-WebRequest -UseBasicParsing `
             -Uri "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/master/scripts/vsmlrt.py" `
             -OutFile stage/runtime/vsmlrt.py
+          # The Windows plugins in v15.16 still use VapourSynth API 3.
+          # VSScript locates python.exe relative to Lib/site-packages/vapoursynth.
+          Invoke-WebRequest https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip -OutFile dl/python.zip
+          if ((Get-FileHash dl/python.zip).Hash -ne '4ACBED6DD1C744B0376E3B1CF57CE906F9DC9E95E68824584C8099A63025A3C3') {
+            throw "Embedded Python checksum mismatch"
+          }
+          Expand-Archive dl/python.zip stage/runtime -Force
+          Add-Content stage/runtime/python312._pth 'Lib/site-packages' -Encoding ascii
+          python -m pip install --only-binary=:all: --no-compile --target stage/runtime/Lib/site-packages vapoursynth==75
+          if ($LASTEXITCODE) { throw "Failed to install VapourSynth" }
+          & ./stage/runtime/python.exe -I -c "import vapoursynth as vs; print(vs.core)"
+          if ($LASTEXITCODE) { throw "Embedded Python import failed" }
+          & ./stage/runtime/Lib/site-packages/vapoursynth/vspipe.exe --version
+          if ($LASTEXITCODE) { throw "Embedded VSScript initialization failed" }
           tar -czf dist/ai-packs/windows-x64/vs-runtime-windows-x64.tar.gz -C stage/runtime .
 
           $packs = @(
@@ -378,7 +401,22 @@ jobs:
             Invoke-WebRequest -UseBasicParsing -Uri "$base/$($p.asset)" -OutFile $arch
             & 7z x $arch "-o$outDir" -y | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "7z extract failed for $($p.asset)" }
+            if ($p.name -eq 'vstrt') {
+              # The standalone VSTRT archive only contains the plugin and trtexec.
+              foreach ($part in '001', '002') {
+                $file = "vsmlrt-cuda.$env:VSMLRT_VER.7z.$part"
+                curl.exe -fL --retry 3 "$base/$file" -o "dl/$file"
+                if ($LASTEXITCODE) { throw "Failed to download $file" }
+              }
+              $cuda = "$outDir/vsmlrt-cuda"
+              & 7z e "dl/vsmlrt-cuda.$env:VSMLRT_VER.7z.001" "-o$cuda" -r -y 'nvinfer_10.dll' 'nvinfer_plugin_10.dll' 'nvinfer_builder_resource*.dll' 'nvonnxparser_10.dll' 'cudart64*.dll'
+              if ($LASTEXITCODE) { throw "Failed to extract TensorRT libraries" }
+              foreach ($dll in 'nvinfer_10.dll', 'nvinfer_plugin_10.dll', 'nvonnxparser_10.dll', 'nvinfer_builder_resource*.dll') {
+                if (!(Test-Path "$cuda/$dll")) { throw "Missing $dll" }
+              }
+            }
             tar -czf "dist/ai-packs/windows-x64/backend-$($p.name)-windows-x64.tar.gz" -C $outDir .
+            if ($LASTEXITCODE) { throw "Failed to package backend" }
           }
           Get-ChildItem dist/ai-packs/windows-x64
 

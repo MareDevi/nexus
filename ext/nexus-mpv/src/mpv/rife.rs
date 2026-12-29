@@ -284,11 +284,37 @@ pub fn backend_cache_dir(packs_dir: &Path, backend: ResolvedBackend) -> PathBuf 
 
 pub fn is_runtime_installed(packs_dir: &Path) -> bool {
     let runtime_dir = packs_dir.join("runtime");
-    runtime_dir.join("vsmlrt.py").is_file() || runtime_dir.join("site-packages/vsmlrt.py").is_file()
+    resolve_managed_python(packs_dir).is_file()
+        && runtime_dir.join("vsmlrt.py").is_file()
+        && (!cfg!(windows)
+            || [
+                "python3.dll",
+                "Lib/site-packages/vapoursynth/vsscript.dll",
+                "Lib/site-packages/vapoursynth/vapoursynth.pyd",
+            ]
+            .iter()
+            .all(|file| runtime_dir.join(file).is_file()))
 }
 
 pub fn is_backend_installed(packs_dir: &Path, backend: ResolvedBackend) -> bool {
     let dir = packs_dir.join("backends").join(backend.as_str());
+    if cfg!(windows) {
+        let files: &[&str] = match backend {
+            ResolvedBackend::Vstrt => &[
+                "vstrt.dll",
+                "vsmlrt-cuda/trtexec.exe",
+                "vsmlrt-cuda/nvinfer_10.dll",
+                "vsmlrt-cuda/nvinfer_plugin_10.dll",
+                "vsmlrt-cuda/nvonnxparser_10.dll",
+            ],
+            ResolvedBackend::VsortDml => {
+                &["vsort.dll", "vsort/DirectML.dll", "vsort/onnxruntime.dll"]
+            }
+            ResolvedBackend::Vsncnn => &["vsncnn.dll"],
+            ResolvedBackend::Vsov => &["vsov.dll", "vsov/openvino.dll"],
+        };
+        return files.iter().all(|file| dir.join(file).is_file());
+    }
     dir.is_dir()
         && fs::read_dir(&dir)
             .map(|mut it| it.next().is_some())
@@ -444,15 +470,7 @@ pub fn probe_rife_capabilities_json() -> String {
     .collect();
     let lite_model_installed = is_model_installed(&packs_dir, QualityTier::Balanced);
     let high_model_installed = is_model_installed(&packs_dir, QualityTier::High);
-    let active_backend = if is_backend_installed(&packs_dir, recommended) {
-        recommended
-    } else if let Some(fb) = recommended.fallback()
-        && is_backend_installed(&packs_dir, fb)
-    {
-        fb
-    } else {
-        recommended
-    };
+    let active_backend = select_backend(&packs_dir, gpu, InferenceBackend::Auto);
     let cache_dir = backend_cache_dir(&packs_dir, active_backend);
     let cached_engines = if active_backend.requires_cache() {
         count_cached_engines(&cache_dir)
@@ -686,22 +704,55 @@ print("PREWARM_OK")
     )
 }
 
+fn select_backend(packs: &Path, gpu: GpuVendor, requested: InferenceBackend) -> ResolvedBackend {
+    let preferred = resolve_backend(TargetOs::current(), gpu, requested);
+    if requested != InferenceBackend::Auto || is_backend_installed(packs, preferred) {
+        return preferred;
+    }
+    // DirectML works without a separate CUDA installation or an engine build.
+    if cfg!(windows) {
+        return ResolvedBackend::VsortDml;
+    }
+    preferred
+        .fallback()
+        .filter(|&fb| is_backend_installed(packs, fb))
+        .unwrap_or(preferred)
+}
+
 fn resolve_managed_python(packs_dir: &Path) -> PathBuf {
-    let candidates = if cfg!(windows) {
-        vec![
-            packs_dir.join("runtime/python.exe"),
-            packs_dir.join("runtime/bin/python.exe"),
-        ]
+    packs_dir.join(if cfg!(windows) {
+        "runtime/python.exe"
     } else {
-        vec![
-            packs_dir.join("runtime/bin/python3"),
-            packs_dir.join("runtime/python3"),
-        ]
+        "runtime/bin/python3"
+    })
+}
+
+#[cfg(windows)]
+fn load_managed_vsscript(packs_dir: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LoadLibraryExW,
     };
-    candidates
-        .into_iter()
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }))
+    use windows::core::PCWSTR;
+
+    // mpv opens VSScript.dll by name. Keep the private module loaded for the
+    // lifetime of the embedded interpreter without changing the process PATH.
+    static LOADED: Mutex<bool> = Mutex::new(false);
+    let mut loaded = LOADED.lock().map_err(|e| e.to_string())?;
+    if !*loaded {
+        let dll = packs_dir.join("runtime/Lib/site-packages/vapoursynth/vsscript.dll");
+        let wide: Vec<u16> = dll.as_os_str().encode_wide().chain(Some(0)).collect();
+        unsafe {
+            LoadLibraryExW(
+                PCWSTR(wide.as_ptr()),
+                None,
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+            )
+        }
+        .map_err(|e| format!("load {}: {e}", dll.display()))?;
+        *loaded = true;
+    }
+    Ok(())
 }
 
 struct PrewarmState {
@@ -810,8 +861,8 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
         let parsed: JsonValue = serde_json::from_str(&args_json).unwrap_or(JsonValue::Null);
         let cfg = RifeScriptConfig::from_json(&parsed);
         let gpu = probe_gpu_vendor();
-        let backend = resolve_backend(TargetOs::current(), gpu, cfg.backend);
         let packs_dir = resolve_ai_packs_dir();
+        let backend = select_backend(&packs_dir, gpu, cfg.backend);
         let cache_dir = backend_cache_dir(&packs_dir, backend);
         let started = Instant::now();
 
@@ -908,7 +959,7 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
             push_prewarm_log(&format!("[nexus] cache_dir: {}", cache_dir.display()));
 
             let mut cmd = Command::new(&python_bin);
-            cmd.args(["-u", "-c", &script])
+            cmd.args(["-I", "-u", "-c", &script])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
             #[cfg(target_os = "linux")]
@@ -923,6 +974,8 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
             }
             #[cfg(windows)]
             {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
                 let prev = std::env::var("PATH").unwrap_or_default();
                 cmd.env("PATH", format!("{};{prev}", backend_dir.to_string_lossy()));
             }
@@ -1100,16 +1153,15 @@ pub unsafe fn apply_rife_command(handle: *mut mpv_handle, args: &JsonValue) -> R
 
             let packs_dir = resolve_ai_packs_dir();
             let gpu = probe_gpu_vendor();
-            let preferred = resolve_backend(TargetOs::current(), gpu, cfg.backend);
-            let backend = if is_backend_installed(&packs_dir, preferred) {
-                preferred
-            } else if let Some(fb) = preferred.fallback()
-                && is_backend_installed(&packs_dir, fb)
+            let backend = select_backend(&packs_dir, gpu, cfg.backend);
+            if !is_runtime_installed(&packs_dir)
+                || !is_backend_installed(&packs_dir, backend)
+                || !is_model_installed(&packs_dir, cfg.quality)
             {
-                fb
-            } else {
-                preferred
-            };
+                return Err("AI 扩展包不完整，请在补帧设置中重新下载".to_owned());
+            }
+            #[cfg(windows)]
+            load_managed_vsscript(&packs_dir)?;
 
             let cache_dir = backend_cache_dir(&packs_dir, backend);
             if backend.requires_cache() {
@@ -1122,8 +1174,11 @@ pub unsafe fn apply_rife_command(handle: *mut mpv_handle, args: &JsonValue) -> R
 
             ensure_vsmlrt_str_compat(&packs_dir);
             let script_path = packs_dir.join("nexus_ai_interp.vpy");
-            fs::write(&script_path, generate_vsmlrt_script(&cfg, &packs_dir, backend))
-                .map_err(|e| format!("write vs-mlrt script failed: {e}"))?;
+            fs::write(
+                &script_path,
+                generate_vsmlrt_script(&cfg, &packs_dir, backend),
+            )
+            .map_err(|e| format!("write vs-mlrt script failed: {e}"))?;
 
             // Coordinate hwdec -> auto-copy while AI filter is active so frames can enter VapourSynth
             if let Some(current_hwdec) = unsafe { mpv::get_property_str(handle, "hwdec") }
@@ -1137,9 +1192,11 @@ pub unsafe fn apply_rife_command(handle: *mut mpv_handle, args: &JsonValue) -> R
                 let _ = unsafe { mpv::set_property_str(handle, "hwdec", "auto-copy") };
             }
 
+            let path = script_path.to_string_lossy();
             let filter_spec = format!(
-                "@nexus_rife:vapoursynth=file={}:buffered-frames=4:concurrent-frames=4",
-                script_path.to_string_lossy()
+                "@nexus_rife:vapoursynth=file=%{}%{}:buffered-frames=4:concurrent-frames=4",
+                path.len(),
+                path
             );
             let _ = unsafe { mpv::run_command(handle, &["vf", "remove", "@nexus_rife"]) };
             unsafe { mpv::run_command(handle, &["vf", "add", &filter_spec]) }?;
@@ -1164,6 +1221,63 @@ pub unsafe fn apply_rife_command(handle: *mut mpv_handle, args: &JsonValue) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_runtime_never_selects_system_python() {
+        let root = Path::new("missing-packs");
+        assert!(resolve_managed_python(root).starts_with(root.join("runtime")));
+        assert!(!is_runtime_installed(root));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn auto_uses_directml_without_complete_tensorrt() {
+        let root = Path::new("missing-packs");
+        assert_eq!(
+            select_backend(root, GpuVendor::Nvidia, InferenceBackend::Auto),
+            ResolvedBackend::VsortDml
+        );
+        assert_eq!(
+            select_backend(root, GpuVendor::Nvidia, InferenceBackend::Vstrt),
+            ResolvedBackend::Vstrt
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires installed Windows DirectML and balanced model packs"]
+    fn managed_playback() {
+        unsafe {
+            let h = mpv::mpv_create();
+            assert!(!h.is_null());
+            for (key, val) in [("config", "no"), ("vo", "null"), ("ao", "null")] {
+                mpv::set_option_str(h, key, val).unwrap();
+            }
+            assert!(mpv::mpv_initialize(h) >= 0);
+            assert!(apply_rife_command(h, &json!({"tier":"ai","backend":"vsort-dml"})).unwrap());
+            mpv::run_command(
+                h,
+                &[
+                    "loadfile",
+                    "av://lavfi:testsrc2=size=320x192:rate=24:duration=5",
+                ],
+            )
+            .unwrap();
+            let start = Instant::now();
+            let mut fps = 0.;
+            while start.elapsed().as_secs() < 10 {
+                mpv::mpv_wait_event(h, 0.05);
+                fps = mpv::get_property_str(h, "estimated-vf-fps")
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .unwrap_or_default();
+                if fps > 47. {
+                    break;
+                }
+            }
+            mpv::mpv_terminate_destroy(h);
+            assert!((fps - 48.).abs() < 1., "fps={fps}");
+        }
+    }
 
     #[test]
     fn resolves_all_four_v1_backends_by_os_and_gpu() {

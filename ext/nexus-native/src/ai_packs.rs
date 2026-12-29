@@ -203,6 +203,15 @@ fn extract_tar_gz_atomic(archive_path: &Path, target_dir: &Path, staging_root: &
             .map_err(|e| format!("unpack {} failed: {e}", rel_path.display()))?;
     }
 
+    // A legacy script-only archive must never replace a working private runtime.
+    if target_dir.ends_with("runtime")
+        && !stage_dir.join("python.exe").is_file()
+        && !stage_dir.join("bin/python3").is_file()
+    {
+        let _ = fs::remove_dir_all(&stage_dir);
+        return Err("此扩展包缺少独立运行环境，请更新扩展包下载源或稍后重试".to_owned());
+    }
+
     if let Some(parent) = target_dir.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create target parent failed: {e}"))?;
     }
@@ -307,15 +316,6 @@ fn run_install_pipeline(
         .timeout_global(Some(Duration::from_secs(300)))
         .build()
         .new_agent();
-
-    update_status(|st| {
-        st.state = "downloading".to_owned();
-        st.current_pack = "manifest".to_owned();
-        st.progress = 0.0;
-        st.downloaded_bytes = 0;
-        st.total_bytes = 0;
-        st.error.clear();
-    });
 
     record(
         Event::log(
@@ -514,6 +514,15 @@ impl AiPackManager {
             .unwrap_or("")
             .to_owned();
 
+        update_status(|st| {
+            st.state = "downloading".to_owned();
+            st.current_pack = "manifest".to_owned();
+            st.progress = 0.0;
+            st.downloaded_bytes = 0;
+            st.total_bytes = 0;
+            st.error.clear();
+        });
+
         thread::spawn(move || {
             let packs_dir = resolve_ai_packs_dir();
             let res = run_install_pipeline(
@@ -652,7 +661,10 @@ mod tests {
 
     #[test]
     fn install_pipeline_downloads_verifies_sha256_and_extracts_atomically() {
-        let runtime_tgz = make_tar_gz_bytes(&[("vsmlrt.py", b"# vsmlrt mock\n")]);
+        let runtime_tgz = make_tar_gz_bytes(&[
+            ("vsmlrt.py", b"# vsmlrt mock\n"),
+            ("bin/python3", b"mock"),
+        ]);
         let backend_tgz = make_tar_gz_bytes(&[("libvstrt.so", b"ELF-mock")]);
         let model_tgz = make_tar_gz_bytes(&[("rife_v4.22_lite.onnx", b"ONNX-mock")]);
 
@@ -740,6 +752,10 @@ mod tests {
         server.join().unwrap();
         assert!(res.is_ok(), "install failed: {res:?}");
         assert!(tmp.join("runtime/vsmlrt.py").is_file());
+        let legacy = tmp.join("legacy.tar.gz");
+        fs::write(&legacy, make_tar_gz_bytes(&[("vsmlrt.py", b"legacy")])).unwrap();
+        assert!(extract_tar_gz_atomic(&legacy, &tmp.join("runtime"), &tmp.join(".staging")).is_err());
+        assert!(tmp.join("runtime/bin/python3").is_file());
         assert!(tmp.join("backends/vstrt/libvstrt.so").is_file());
         assert!(tmp.join("models/rife-v4.22-lite/rife_v4.22_lite.onnx").is_file());
 
