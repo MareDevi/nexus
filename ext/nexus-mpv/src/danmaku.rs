@@ -36,6 +36,36 @@ pub(crate) struct DanmakuItem {
 }
 
 const FIXED_DURATION_SEC: f64 = 4.5;
+pub(crate) const TOP_PAD: f32 = 12.0;
+const STROKE_LINE_PAD: f32 = 12.0;
+const SUBTITLE_SAFE_MARGIN: f32 = 48.0;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DanmakuStats {
+    pub load_count: u64,
+    pub seek_count: u64,
+    pub active_count: usize,
+    pub dropped_max_screen: u64,
+    pub dropped_no_lane: u64,
+    pub dropped_blocked: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LayoutMetrics {
+    pub line_height: f32,
+    pub area_bottom: f32,
+    pub total_lanes: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LayoutSignature {
+    viewport_w_px: u32,
+    viewport_h_px: u32,
+    font_scale_tenths: u32,
+    speed_tenths: u32,
+    area_ratio_hundredths: u32,
+    offset_ms: i64,
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct DanmakuConfig {
@@ -154,7 +184,7 @@ impl MonotonicClock {
 #[derive(Debug, Clone)]
 struct ActiveComment {
     item_idx: usize,
-    lane: usize,
+    row: usize,
     spawn_time: f64,
     duration: f64,
     width_px: f32,
@@ -179,6 +209,8 @@ pub(crate) struct DanmakuEngine {
     active: Vec<ActiveComment>,
     last_media_sec: f64,
     last_viewport: (f32, f32),
+    last_layout: Option<LayoutSignature>,
+    stats: DanmakuStats,
 }
 
 impl Default for DanmakuEngine {
@@ -191,6 +223,8 @@ impl Default for DanmakuEngine {
             active: Vec::new(),
             last_media_sec: 0.0,
             last_viewport: (0.0, 0.0),
+            last_layout: None,
+            stats: DanmakuStats::default(),
         }
     }
 }
@@ -214,13 +248,52 @@ impl DanmakuEngine {
         (vw, vh)
     }
 
-    fn lane_counts(&self, viewport_h: f32) -> (f32, usize, usize) {
-        let line_height = (28.0 * self.config.font_scale).max(18.0);
-        let max_lanes = ((viewport_h * self.config.area_ratio) / line_height)
-            .floor()
-            .max(1.0) as usize;
-        let fixed_lanes = ((viewport_h * 0.4) / line_height).floor().max(1.0) as usize;
-        (line_height, max_lanes, fixed_lanes)
+    fn layout_signature(&self, viewport_w: f32, viewport_h: f32) -> LayoutSignature {
+        LayoutSignature {
+            viewport_w_px: viewport_w.round().max(0.0) as u32,
+            viewport_h_px: viewport_h.round().max(0.0) as u32,
+            font_scale_tenths: (self.config.font_scale * 10.0).round() as u32,
+            speed_tenths: (self.config.speed_px_per_sec * 10.0).round() as u32,
+            area_ratio_hundredths: (self.config.area_ratio * 100.0).round() as u32,
+            offset_ms: (self.config.offset_sec * 1000.0).round() as i64,
+        }
+    }
+
+    pub(crate) fn layout_metrics(&self, viewport_h: f32) -> LayoutMetrics {
+        let line_height = (36.0 * self.config.font_scale + STROKE_LINE_PAD).max(24.0);
+        let subtitle_safe_margin = if self.config.area_ratio >= 0.95 {
+            SUBTITLE_SAFE_MARGIN
+        } else {
+            0.0
+        };
+        let area_bottom = (viewport_h * self.config.area_ratio)
+            .min((viewport_h - subtitle_safe_margin).max(TOP_PAD));
+        let usable_h = (area_bottom - TOP_PAD).max(line_height);
+        let total_lanes = (usable_h / line_height).floor().max(1.0) as usize;
+        LayoutMetrics {
+            line_height,
+            area_bottom,
+            total_lanes,
+        }
+    }
+
+    pub(crate) fn apply_config_json(&mut self, value: &JsonValue) {
+        self.config.apply_json(value);
+        if value.get("blockedKeywords").is_some() {
+            self.prune_blocked_active();
+        }
+    }
+
+    fn prune_blocked_active(&mut self) {
+        if self.config.blocked_keywords.is_empty() || self.active.is_empty() {
+            return;
+        }
+        let keywords = &self.config.blocked_keywords;
+        let items = &self.items;
+        let before = self.active.len();
+        self.active
+            .retain(|c| !text_matches_keywords(&items[c.item_idx].text, keywords));
+        self.stats.dropped_blocked += (before - self.active.len()) as u64;
     }
 
     fn try_spawn_item(
@@ -228,14 +301,15 @@ impl DanmakuEngine {
         item_idx: usize,
         spawn_now: f64,
         viewport_w: f32,
-        max_lanes: usize,
-        fixed_lanes: usize,
+        total_lanes: usize,
         min_end_sec: Option<f64>,
     ) {
         if self.active.len() >= self.config.max_on_screen {
+            self.stats.dropped_max_screen += 1;
             return;
         }
         if self.is_blocked(&self.items[item_idx].text) {
+            self.stats.dropped_blocked += 1;
             return;
         }
 
@@ -253,16 +327,18 @@ impl DanmakuEngine {
                 {
                     return;
                 }
-                if let Some(lane) =
-                    self.find_scroll_lane(max_lanes, viewport_w, est_width, spawn_now, duration)
+                if let Some(row) =
+                    self.find_scroll_row(total_lanes, viewport_w, est_width, spawn_now, duration)
                 {
                     self.active.push(ActiveComment {
                         item_idx,
-                        lane,
+                        row,
                         spawn_time: item_time,
                         duration,
                         width_px: est_width,
                     });
+                } else {
+                    self.stats.dropped_no_lane += 1;
                 }
             }
             DanmakuMode::Top | DanmakuMode::Bottom => {
@@ -272,23 +348,27 @@ impl DanmakuEngine {
                 {
                     return;
                 }
-                if let Some(lane) = self.find_fixed_lane(item.mode, fixed_lanes) {
+                if let Some(row) = self.find_fixed_row(item.mode, total_lanes, spawn_now) {
                     self.active.push(ActiveComment {
                         item_idx,
-                        lane,
+                        row,
                         spawn_time: item_time,
                         duration,
                         width_px: est_width,
                     });
+                } else {
+                    self.stats.dropped_no_lane += 1;
                 }
             }
         }
     }
 
     pub(crate) fn load_json(&mut self, value: &JsonValue) -> usize {
+        self.stats.load_count += 1;
         self.active.clear();
         self.cursor = 0;
         self.last_media_sec = 0.0;
+        self.last_layout = None;
         let Some(arr) = value.as_array() else {
             self.items.clear();
             return 0;
@@ -342,11 +422,14 @@ impl DanmakuEngine {
         self.active.clear();
         self.cursor = 0;
         self.last_media_sec = 0.0;
+        self.last_layout = None;
     }
 
     pub(crate) fn seek_to(&mut self, media_sec: f64) {
+        self.stats.seek_count += 1;
         self.active.clear();
-        let effective_sec = self.effective_time(media_sec.max(0.0));
+        let raw_sec = media_sec.max(0.0);
+        let effective_sec = self.effective_time(raw_sec);
         self.last_media_sec = effective_sec;
         if self.items.is_empty() {
             self.cursor = 0;
@@ -363,7 +446,7 @@ impl DanmakuEngine {
             .items
             .partition_point(|item| item.time_sec < lookback_start);
 
-        let (_, max_lanes, fixed_lanes) = self.lane_counts(vh);
+        let metrics = self.layout_metrics(vh);
         while self.cursor < self.items.len() {
             let item_time = self.items[self.cursor].time_sec;
             if item_time > effective_sec {
@@ -375,8 +458,7 @@ impl DanmakuEngine {
                 item_idx,
                 item_time,
                 vw,
-                max_lanes,
-                fixed_lanes,
+                metrics.total_lanes,
                 Some(effective_sec),
             );
         }
@@ -386,15 +468,38 @@ impl DanmakuEngine {
         !self.items.is_empty()
     }
 
-    fn is_blocked(&self, text: &str) -> bool {
-        if self.config.blocked_keywords.is_empty() {
-            return false;
+    pub(crate) fn has_active(&self) -> bool {
+        !self.active.is_empty()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn stats(&self) -> DanmakuStats {
+        DanmakuStats {
+            active_count: self.active.len(),
+            ..self.stats
         }
-        let lower = text.to_ascii_lowercase();
-        self.config
-            .blocked_keywords
-            .iter()
-            .any(|kw| lower.contains(kw))
+    }
+
+    pub(crate) fn next_wake_delay_ms(&self, now: Instant) -> Option<u64> {
+        if !self.config.enabled || self.items.is_empty() || self.clock.is_paused() {
+            return None;
+        }
+        if !self.active.is_empty() {
+            return Some(0);
+        }
+        let next_item = self.items.get(self.cursor)?;
+        let eff = self.effective_time(self.clock.now_sec(now));
+        let delta_sec = (next_item.time_sec - eff).max(0.0);
+        if delta_sec <= 0.0 {
+            return Some(0);
+        }
+        let real_sec = delta_sec / self.clock.rate().max(0.25);
+        let ms = (real_sec * 1000.0).ceil() as u64;
+        Some(ms.clamp(16, 60_000))
+    }
+
+    fn is_blocked(&self, text: &str) -> bool {
+        text_matches_keywords(text, &self.config.blocked_keywords)
     }
 
     /// Advances layout to `now` and returns all visible danmaku positioned for `(viewport_w, viewport_h)`.
@@ -412,19 +517,27 @@ impl DanmakuEngine {
 
         let raw_media_sec = self.clock.now_sec(now);
         let effective_sec = self.effective_time(raw_media_sec);
+
+        let sig = self.layout_signature(viewport_w, viewport_h);
+        let layout_changed = self.last_layout.is_some_and(|prev| prev != sig);
+        self.last_layout = Some(sig);
+
         let forward_jump_threshold = (2.5 * self.clock.rate()).max(2.5);
-        if effective_sec + 0.25 < self.last_media_sec
+        if layout_changed {
+            self.seek_to(raw_media_sec);
+        } else if effective_sec + 0.25 < self.last_media_sec
             || effective_sec - self.last_media_sec > forward_jump_threshold
         {
             self.seek_to(raw_media_sec);
         }
         self.last_media_sec = effective_sec;
 
-        // Drop expired comments
+        // Drop expired comments and enforce live keyword filter
         self.active
             .retain(|c| effective_sec >= c.spawn_time && effective_sec <= c.spawn_time + c.duration);
+        self.prune_blocked_active();
 
-        let (line_height, max_lanes, fixed_lanes) = self.lane_counts(viewport_h);
+        let metrics = self.layout_metrics(viewport_h);
 
         // Spawn newly due comments
         while self.cursor < self.items.len() {
@@ -442,13 +555,12 @@ impl DanmakuEngine {
                 item_idx,
                 effective_sec,
                 viewport_w,
-                max_lanes,
-                fixed_lanes,
+                metrics.total_lanes,
                 Some(effective_sec),
             );
         }
 
-        // Compute frame positions
+        // Compute frame positions strictly within [TOP_PAD, area_bottom]
         let mut out = Vec::with_capacity(self.active.len());
         for c in &self.active {
             let item = &self.items[c.item_idx];
@@ -457,17 +569,19 @@ impl DanmakuEngine {
             let (x, y) = match item.mode {
                 DanmakuMode::Scroll => {
                     let x = viewport_w - progress * (viewport_w + c.width_px);
-                    let y = 12.0 + (c.lane as f32) * line_height;
+                    let y = TOP_PAD + (c.row as f32) * metrics.line_height;
                     (x, y)
                 }
                 DanmakuMode::Top => {
                     let x = ((viewport_w - c.width_px) * 0.5).max(8.0);
-                    let y = 12.0 + (c.lane as f32) * line_height;
+                    let y = TOP_PAD + (c.row as f32) * metrics.line_height;
                     (x, y)
                 }
                 DanmakuMode::Bottom => {
                     let x = ((viewport_w - c.width_px) * 0.5).max(8.0);
-                    let y = (viewport_h - 48.0 - ((c.lane + 1) as f32) * line_height).max(12.0);
+                    let lane = metrics.total_lanes.saturating_sub(1).saturating_sub(c.row);
+                    let y = (metrics.area_bottom - ((lane + 1) as f32) * metrics.line_height)
+                        .max(TOP_PAD);
                     (x, y)
                 }
             };
@@ -484,56 +598,77 @@ impl DanmakuEngine {
         out
     }
 
-    fn find_scroll_lane(
+    fn find_scroll_row(
         &self,
-        max_lanes: usize,
+        total_lanes: usize,
         viewport_w: f32,
         new_width: f32,
         now_sec: f64,
         new_duration: f64,
     ) -> Option<usize> {
         let gap = 36.0_f32;
-        for lane in 0..max_lanes {
+        for row in 0..total_lanes {
             let mut occupied = false;
             for c in &self.active {
-                if self.items[c.item_idx].mode != DanmakuMode::Scroll || c.lane != lane {
+                if c.row != row || c.spawn_time + c.duration <= now_sec {
                     continue;
                 }
-                let elapsed = (now_sec - c.spawn_time).max(0.0);
-                let prev_progress = (elapsed / c.duration) as f32;
-                let prev_right = viewport_w - prev_progress * (viewport_w + c.width_px) + c.width_px;
-                if prev_right + gap > viewport_w {
-                    occupied = true;
-                    break;
-                }
-                // Prevent rear-end catch-up before previous comment leaves left edge
-                let prev_remaining = (c.spawn_time + c.duration - now_sec).max(0.0);
-                let new_speed = (viewport_w + new_width) as f64 / new_duration.max(0.1);
-                let new_travel = new_speed * prev_remaining;
-                if new_travel > viewport_w as f64 {
-                    occupied = true;
-                    break;
+                match self.items[c.item_idx].mode {
+                    DanmakuMode::Top | DanmakuMode::Bottom => {
+                        occupied = true;
+                        break;
+                    }
+                    DanmakuMode::Scroll => {
+                        let elapsed = (now_sec - c.spawn_time).max(0.0);
+                        let prev_progress = (elapsed / c.duration) as f32;
+                        let prev_right =
+                            viewport_w - prev_progress * (viewport_w + c.width_px) + c.width_px;
+                        if prev_right + gap > viewport_w {
+                            occupied = true;
+                            break;
+                        }
+                        // Prevent rear-end catch-up before previous comment leaves left edge
+                        let prev_remaining = (c.spawn_time + c.duration - now_sec).max(0.0);
+                        let new_speed = (viewport_w + new_width) as f64 / new_duration.max(0.1);
+                        let new_travel = new_speed * prev_remaining;
+                        if new_travel > viewport_w as f64 {
+                            occupied = true;
+                            break;
+                        }
+                    }
                 }
             }
             if !occupied {
-                return Some(lane);
+                return Some(row);
             }
         }
         None
     }
 
-    fn find_fixed_lane(&self, mode: DanmakuMode, max_lanes: usize) -> Option<usize> {
-        for lane in 0..max_lanes {
+    fn find_fixed_row(&self, mode: DanmakuMode, total_lanes: usize, now_sec: f64) -> Option<usize> {
+        for lane in 0..total_lanes {
+            let row = match mode {
+                DanmakuMode::Bottom => total_lanes - 1 - lane,
+                DanmakuMode::Top | DanmakuMode::Scroll => lane,
+            };
             let taken = self
                 .active
                 .iter()
-                .any(|c| self.items[c.item_idx].mode == mode && c.lane == lane);
+                .any(|c| c.row == row && c.spawn_time + c.duration > now_sec);
             if !taken {
-                return Some(lane);
+                return Some(row);
             }
         }
         None
     }
+}
+
+fn text_matches_keywords(text: &str, keywords: &[String]) -> bool {
+    if keywords.is_empty() {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    keywords.iter().any(|kw| lower.contains(kw))
 }
 
 fn estimate_text_width(text: &str, font_size: f32) -> f32 {
@@ -681,5 +816,192 @@ mod tests {
         let delayed = engine.step(1280.0, 720.0, t1);
         assert_eq!(delayed.len(), 1);
         assert_eq!(delayed[0].text, "Delayed comment");
+    }
+
+    #[test]
+    fn strict_area_bounds_enforced_for_all_modes_at_1080p() {
+        let mut engine = DanmakuEngine::default();
+        engine.apply_config_json(&json!({ "areaRatio": 0.25, "fontScale": 1.0 }));
+        engine.load_json(&json!([
+            { "time": 1.0, "mode": "scroll", "color": 0xFFFFFF, "text": "Scroll 1", "fontSize": 24 },
+            { "time": 1.0, "mode": "scroll", "color": 0xFFFFFF, "text": "Scroll 2", "fontSize": 24 },
+            { "time": 1.0, "mode": "top", "color": 0xFF0000, "text": "Top 1", "fontSize": 24 },
+            { "time": 1.0, "mode": "bottom", "color": 0x00FF00, "text": "Bottom 1", "fontSize": 24 },
+            { "time": 1.0, "mode": "bottom", "color": 0x00FF00, "text": "Bottom 2", "fontSize": 24 },
+            { "time": 1.0, "mode": "scroll", "color": 0xFFFFFF, "text": "Overflow dropped", "fontSize": 24 }
+        ]));
+
+        let t0 = Instant::now();
+        engine.clock.sync(1.1, false, 1.0, t0);
+        let frame = engine.step(1920.0, 1080.0, t0);
+        let metrics = engine.layout_metrics(1080.0);
+        assert!((metrics.area_bottom - 270.0).abs() < 1e-3);
+        assert_eq!(frame.len(), metrics.total_lanes);
+        assert!(engine.stats().dropped_no_lane >= 1);
+
+        for item in &frame {
+            assert!(
+                item.y >= TOP_PAD,
+                "{} y={} below TOP_PAD {}",
+                item.text,
+                item.y,
+                TOP_PAD
+            );
+            assert!(
+                item.y + metrics.line_height <= 270.0 + 1e-3,
+                "{} bottom {} exceeds 270.0",
+                item.text,
+                item.y + metrics.line_height
+            );
+        }
+
+        // Full-screen (area_ratio = 1.0) preserves 48px subtitle safe margin
+        engine.apply_config_json(&json!({ "areaRatio": 1.0 }));
+        let full_frame = engine.step(1920.0, 1080.0, t0);
+        let full_metrics = engine.layout_metrics(1080.0);
+        assert!((full_metrics.area_bottom - (1080.0 - 48.0)).abs() < 1e-3);
+        for item in &full_frame {
+            assert!(item.y >= TOP_PAD);
+            assert!(item.y + full_metrics.line_height <= 1032.0 + 1e-3);
+        }
+    }
+
+    #[test]
+    fn mixed_mode_same_second_spawn_never_shares_row_or_overlaps_y() {
+        let mut engine = DanmakuEngine::default();
+        engine.apply_config_json(&json!({ "areaRatio": 0.25, "fontScale": 1.0 }));
+        engine.load_json(&json!([
+            { "time": 1.0, "mode": "scroll", "color": 0xFFFFFF, "text": "S1", "fontSize": 24 },
+            { "time": 1.0, "mode": "top", "color": 0xFF0000, "text": "T1", "fontSize": 24 },
+            { "time": 1.0, "mode": "bottom", "color": 0x00FF00, "text": "B1", "fontSize": 24 },
+            { "time": 1.0, "mode": "scroll", "color": 0xFFFFFF, "text": "S2", "fontSize": 24 },
+            { "time": 1.0, "mode": "top", "color": 0xFF0000, "text": "T2", "fontSize": 24 },
+            { "time": 1.0, "mode": "bottom", "color": 0x00FF00, "text": "B2", "fontSize": 24 }
+        ]));
+
+        let t0 = Instant::now();
+        engine.clock.sync(1.05, false, 1.0, t0);
+        let frame = engine.step(1920.0, 1080.0, t0);
+        let metrics = engine.layout_metrics(1080.0);
+
+        // Verify distinct shared rows in active state
+        let mut rows: Vec<usize> = engine.active.iter().map(|c| c.row).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        assert_eq!(rows.len(), engine.active.len());
+
+        // Verify no vertical overlap between any pair of visible comments
+        for i in 0..frame.len() {
+            for j in (i + 1)..frame.len() {
+                let a = &frame[i];
+                let b = &frame[j];
+                let separated = a.y + metrics.line_height <= b.y + 1e-3
+                    || b.y + metrics.line_height <= a.y + 1e-3;
+                assert!(
+                    separated,
+                    "comments '{}' (y={}) and '{}' (y={}) overlap vertically (line_height={})",
+                    a.text, a.y, b.text, b.y, metrics.line_height
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn updating_blocked_keywords_while_paused_removes_active_comments_on_next_step() {
+        let mut engine = DanmakuEngine::default();
+        engine.load_json(&json!([
+            { "time": 2.0, "mode": "scroll", "color": 0xFFFFFF, "text": "Safe comment", "fontSize": 24 },
+            { "time": 2.0, "mode": "top", "color": 0xFF0000, "text": "Major SPOILER alert", "fontSize": 24 }
+        ]));
+
+        let t0 = Instant::now();
+        engine.clock.sync(2.2, true, 1.0, t0);
+        engine.seek_to(2.2);
+        let before = engine.step(1280.0, 720.0, t0);
+        assert_eq!(before.len(), 2);
+
+        // Update keywords while paused via config.apply_json and step()
+        engine.config.apply_json(&json!({ "blockedKeywords": ["spoiler"] }));
+        let after = engine.step(1280.0, 720.0, t0 + Duration::from_millis(100));
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].text, "Safe comment");
+        assert_eq!(engine.stats().dropped_blocked, 1);
+    }
+
+    #[test]
+    fn updating_layout_config_while_paused_reflows_without_reload_and_opacity_does_not() {
+        let mut engine = DanmakuEngine::default();
+        engine.load_json(&json!([
+            { "time": 2.0, "mode": "bottom", "color": 0x00FF00, "text": "Bottom note", "fontSize": 24 }
+        ]));
+
+        let t0 = Instant::now();
+        engine.clock.sync(2.5, true, 1.0, t0);
+        engine.seek_to(2.5);
+        let initial = engine.step(1920.0, 1080.0, t0);
+        assert_eq!(initial.len(), 1);
+        let initial_y = initial[0].y;
+        let initial_seeks = engine.stats().seek_count;
+        let initial_loads = engine.stats().load_count;
+
+        // Opacity-only change must NOT trigger reflow
+        engine.apply_config_json(&json!({ "opacity": 0.4 }));
+        let after_opacity = engine.step(1920.0, 1080.0, t0 + Duration::from_millis(50));
+        assert_eq!(after_opacity.len(), 1);
+        assert!((after_opacity[0].opacity - 0.4).abs() < 1e-6);
+        assert_eq!(engine.stats().seek_count, initial_seeks);
+        assert_eq!(engine.stats().load_count, initial_loads);
+
+        // areaRatio change while paused triggers reflow without load_json
+        engine.apply_config_json(&json!({ "areaRatio": 0.25 }));
+        let after_area = engine.step(1920.0, 1080.0, t0 + Duration::from_millis(100));
+        assert_eq!(after_area.len(), 1);
+        assert!(after_area[0].y < initial_y);
+        assert!(after_area[0].y + engine.layout_metrics(1080.0).line_height <= 270.0 + 1e-3);
+        assert_eq!(engine.stats().seek_count, initial_seeks + 1);
+        assert_eq!(engine.stats().load_count, initial_loads);
+
+        // fontScale change while paused triggers reflow without load_json
+        engine.apply_config_json(&json!({ "fontScale": 1.5 }));
+        let after_font = engine.step(1920.0, 1080.0, t0 + Duration::from_millis(150));
+        assert_eq!(after_font.len(), 1);
+        assert!((after_font[0].font_size - 36.0).abs() < 1e-3);
+        assert_eq!(engine.stats().seek_count, initial_seeks + 2);
+        assert_eq!(engine.stats().load_count, initial_loads);
+    }
+
+    #[test]
+    fn next_wake_delay_ms_tracks_idle_gaps_rate_pause_and_end_of_stream() {
+        let mut engine = DanmakuEngine::default();
+        engine.load_json(&json!([
+            { "time": 10.0, "mode": "top", "color": 0xFFFFFF, "text": "Only comment", "fontSize": 24 }
+        ]));
+
+        let t0 = Instant::now();
+        // Paused -> None
+        engine.clock.sync(2.0, true, 1.0, t0);
+        assert_eq!(engine.next_wake_delay_ms(t0), None);
+
+        // Playing at 1.0x with 8.0s until next comment -> 8000ms
+        engine.clock.sync(2.0, false, 1.0, t0);
+        assert_eq!(engine.next_wake_delay_ms(t0), Some(8000));
+
+        // Playing at 2.0x with 8.0s media gap -> 4000ms wall-clock
+        engine.clock.sync(2.0, false, 2.0, t0);
+        assert_eq!(engine.next_wake_delay_ms(t0), Some(4000));
+
+        // Active comment on screen -> Some(0)
+        let t1 = t0 + Duration::from_secs(4); // media_sec = 2.0 + 4.0 * 2.0 = 10.0
+        let active_frame = engine.step(1280.0, 720.0, t1);
+        assert_eq!(active_frame.len(), 1);
+        assert!(engine.has_active());
+        assert_eq!(engine.next_wake_delay_ms(t1), Some(0));
+
+        // After last comment expires -> None
+        let t2 = t1 + Duration::from_secs(5); // media_sec = 20.0, past 10.0 + 4.5
+        let empty_frame = engine.step(1280.0, 720.0, t2);
+        assert!(empty_frame.is_empty());
+        assert!(!engine.has_active());
+        assert_eq!(engine.next_wake_delay_ms(t2), None);
     }
 }
