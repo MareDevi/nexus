@@ -246,12 +246,16 @@ export function RifeSection() {
           </View>
         ) : null}
 
-        {/* One-click managed AI pack downloader */}
-        {caps().mpvVapourSynthSupported && !packReady() ? (
+        {/* One-click managed AI pack downloader & live progress for upgrades/repairs */}
+        {caps().mpvVapourSynthSupported && (!packReady() || installing()) ? (
           <View class="rounded-md border border-border bg-muted/30 px-3.5 py-3 gap-3">
             <View class="flex-row items-center justify-between gap-3 flex-wrap">
               <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-sm font-medium text-foreground">{t("rife.packInstallTitle")}</Text>
+                <Text class="text-sm font-medium text-foreground">
+                  {canUpgradeTrt() && installing()
+                    ? t("rife.upgradeTrtTitle")
+                    : t("rife.packInstallTitle")}
+                </Text>
                 <Text class="text-xs text-muted-foreground">
                   {installing()
                     ? t("rife.packInstallingDetail", {
@@ -287,6 +291,18 @@ export function RifeSection() {
                 {t("rife.packInstallFailed", { detail: packInstallStatus().error })}
               </Text>
             ) : null}
+          </View>
+        ) : null}
+
+        {caps().mpvVapourSynthSupported
+        && packReady()
+        && !installing()
+        && packInstallStatus().state === "error"
+        && packInstallStatus().error ? (
+          <View class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2">
+            <Text class="text-xs text-destructive">
+              {t("rife.packInstallFailed", { detail: packInstallStatus().error })}
+            </Text>
           </View>
         ) : null}
 
