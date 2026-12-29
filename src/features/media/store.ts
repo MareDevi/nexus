@@ -10,6 +10,7 @@ import {
 import { sources as sourceAdapters } from "../../sources";
 import { nextSession, record } from "../../lib/diagnostics";
 import { signal } from "nsh";
+import { resolveDetailTarget } from "../detail/episodeDetailTarget";
 import { t } from "nsh/i18n";
 import { CacheStore } from "nexus-native";
 import { toast } from "nsh-shadcn";
@@ -126,6 +127,7 @@ export const favoriteItems = signal<EmbyMediaItem[]>([]);
 export const detailActions = signal({ favorite: false, played: false });
 export const detailSource = signal<SourceIdentity | null>(null);
 export const detailItem = signal<EmbyMediaItem | null>(null);
+export const detailFocusEpisodeId = signal<string | null>(null);
 export const detailEpisodes = signal<EmbyMediaItem[]>([]);
 export const detailSimilar = signal<EmbyMediaItem[]>([]);
 export const detailMergedSources = signal<MergedWorkSource[]>([]);
@@ -868,6 +870,7 @@ export async function loadMediaDetail(
   if (!resolved || !catalog) {
     detailSource.set(null);
     detailItem.set(null);
+    detailFocusEpisodeId.set(null);
     detailEpisodes.set([]);
     detailSimilar.set([]);
     return;
@@ -878,12 +881,19 @@ export async function loadMediaDetail(
     request === detailRequest && isSourceSessionAlive(identity, accountGeneration);
   detailSource.set(identity);
 
-  const cacheKey = sourceItemKey({ ...identity, itemId });
+  const localPreview = isSameServerAccount(activeServer(), identity)
+    ? findItemInLoadedLists(itemId)
+    : null;
+  const initialTarget = resolveDetailTarget(itemId, localPreview);
+  let targetId = initialTarget.targetId;
+  let focusEpisodeId = initialTarget.focusEpisodeId;
+  const cacheKey = sourceItemKey({ ...identity, itemId: targetId });
   let hasFullCache = false;
 
   const mem = detailCache.get(cacheKey);
   if (mem) {
     detailItem.set(mem.data.item);
+    detailFocusEpisodeId.set(focusEpisodeId);
     void loadDetailTrackerStatuses(mem.data.item);
     detailEpisodes.set(mem.data.episodes);
     detailSimilar.set(mem.data.similar);
@@ -892,11 +902,10 @@ export async function loadMediaDetail(
       return;
     }
   } else {
-    // Instant preview from already-loaded Home/Library card only when target matches active server
-    const preview = isSameServerAccount(activeServer(), identity)
-      ? findItemInLoadedLists(itemId)
-      : null;
+    // Instant preview only when not redirecting an Episode to its parent Series
+    const preview = focusEpisodeId ? null : localPreview;
     detailItem.set(preview);
+    detailFocusEpisodeId.set(focusEpisodeId);
     detailEpisodes.set([]);
     detailSimilar.set([]);
   }
@@ -907,19 +916,37 @@ export async function loadMediaDetail(
   let loaded = false;
   try {
     await withDelayedSkeleton(showDetailSkeleton, !hasFullCache && !detailItem(), current, async () => {
-      const [item, similar] = await Promise.all([
-        catalog.detail(itemId),
-        catalog.similar(itemId),
-      ]);
+      let item = await catalog.detail(targetId);
       if (!current()) return;
-      if (item.Id !== itemId) throw new Error(t("library.detailMismatch"));
+      if (item.Id !== targetId) throw new Error(t("library.detailMismatch"));
+
+      const redirected = resolveDetailTarget(item.Id, item);
+      let similar: EmbyMediaItem[];
+      if (redirected.focusEpisodeId && redirected.targetId !== item.Id) {
+        focusEpisodeId = redirected.focusEpisodeId;
+        targetId = redirected.targetId;
+        const [seriesItem, seriesSimilar] = await Promise.all([
+          catalog.detail(targetId),
+          catalog.similar(targetId),
+        ]);
+        if (!current()) return;
+        if (seriesItem.Id !== targetId) throw new Error(t("library.detailMismatch"));
+        item = seriesItem;
+        similar = seriesSimilar;
+      } else {
+        similar = await catalog.similar(targetId);
+        if (!current()) return;
+      }
+
       const episodes = await catalog.episodes(item);
       if (!current()) return;
+      const finalCacheKey = sourceItemKey({ ...identity, itemId: item.Id });
       detailSource.set(identity);
       detailItem.set(item);
+      detailFocusEpisodeId.set(focusEpisodeId);
       detailEpisodes.set(episodes);
       detailSimilar.set(similar);
-      detailCache.set(cacheKey, { item, episodes, similar });
+      detailCache.set(finalCacheKey, { item, episodes, similar });
       void loadDetailTrackerStatuses(item);
       loaded = true;
     });

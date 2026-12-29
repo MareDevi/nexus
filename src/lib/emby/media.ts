@@ -13,6 +13,7 @@ export {
   formatPositionTicks,
   formatRuntimeTicks,
   hideItemFromResume,
+  resolveBackdropImageUrl,
   resolveLogoImageUrl,
   searchEmbyItems,
   searchMediaItems,

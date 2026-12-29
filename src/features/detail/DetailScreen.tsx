@@ -27,6 +27,7 @@ import {
   formatFileSizeBytes,
   formatPositionTicks,
   formatRuntimeTicks,
+  resolveBackdropImageUrl,
   resolveLogoImageUrl,
   type EmbyMediaItem,
 } from "../../lib/emby/media";
@@ -79,6 +80,7 @@ import {
 import {
   detailActions,
   detailEpisodes,
+  detailFocusEpisodeId,
   detailItem,
   detailMergedSources,
   detailSource,
@@ -87,6 +89,7 @@ import {
   toggleDetailFavorite,
   toggleDetailPlayed,
 } from "../media/store";
+import { resolveInitialEpisodeSelection } from "./episodeDetailTarget";
 
 export interface DetailScreenProps {
   animateEntry: boolean;
@@ -199,34 +202,21 @@ export function DetailScreen(props: DetailScreenProps) {
             const item = detailItem()!;
             const { src: currentDetailSource, serverUrl, serverKind } = resolveDetailServerContext();
             const posterUrl = posterImageFor(item, serverUrl, serverKind);
-            const backdropTag = item.BackdropImageTags?.[0];
-            const backdropUrl =
-              serverUrl && backdropTag
-                ? buildImageUrl(serverUrl, item.Id, "Backdrop", backdropTag, 1920, serverKind)
-                : null;
+            const backdropUrl = resolveBackdropImageUrl(serverUrl, item, 1920, serverKind);
             const logoUrl = resolveLogoImageUrl(serverUrl, item, 800, serverKind);
 
             const allEps = detailEpisodes();
-            const seasonNumbers = Array.from(
-              new Set(allEps.map((ep) => ep.ParentIndexNumber ?? 1)),
-            ).sort((a, b) => {
-              if (a === 0) return 1;
-              if (b === 0) return -1;
-              return a - b;
-            });
-            const activeSeason =
-              selectedSeason() !== null && seasonNumbers.includes(selectedSeason()!)
-                ? selectedSeason()!
-                : (seasonNumbers[0] ?? 1);
-            const seasonEps = allEps.filter((ep) => (ep.ParentIndexNumber ?? 1) === activeSeason);
-
-            const activeEpisode =
-              allEps.length > 0
-                ? (allEps.find((e) => e.Id === selectedEpisodeId()) ??
-                  seasonEps.find((e) => !e.UserData?.Played) ??
-                  seasonEps[0] ??
-                  allEps[0])
-                : null;
+            const {
+              seasonNumbers,
+              activeSeason,
+              seasonEpisodes: seasonEps,
+              activeEpisode,
+            } = resolveInitialEpisodeSelection(
+              allEps,
+              detailFocusEpisodeId(),
+              selectedSeason(),
+              selectedEpisodeId(),
+            );
             const playableTarget = activeEpisode ?? item;
 
             const fallbackServer = activeServer();

@@ -76,6 +76,8 @@ export interface MediaItem extends WorkMetadata {
   UserData?: MediaUserData;
   ImageTags?: Record<string, string>;
   BackdropImageTags?: string[];
+  ParentBackdropItemId?: string;
+  ParentBackdropImageTags?: string[];
   ParentLogoItemId?: string;
   ParentLogoImageTag?: string;
 }
@@ -140,6 +142,24 @@ export function buildImageUrl(
     params.set("tag", tag);
   }
   return `${baseUrl}${flavor.pathPrefix}/Items/${encodeURIComponent(itemId)}/Images/${kind}?${params.toString()}`;
+}
+
+export function resolveBackdropImageUrl(
+  rawUrl: string,
+  item: Pick<MediaItem, "Id" | "BackdropImageTags" | "ParentBackdropItemId" | "ParentBackdropImageTags">,
+  maxWidth = 1920,
+  serverKind: MediaServerKind = "emby",
+): string | null {
+  if (!rawUrl) return null;
+  const ownTag = item.BackdropImageTags?.[0];
+  if (ownTag) {
+    return buildImageUrl(rawUrl, item.Id, "Backdrop", ownTag, maxWidth, serverKind);
+  }
+  const parentTag = item.ParentBackdropImageTags?.[0];
+  if (item.ParentBackdropItemId && parentTag) {
+    return buildImageUrl(rawUrl, item.ParentBackdropItemId, "Backdrop", parentTag, maxWidth, serverKind);
+  }
+  return null;
 }
 
 export function resolveLogoImageUrl(
