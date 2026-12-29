@@ -1,5 +1,6 @@
 //! Windows libmpv surface. NSH composites this DXGI swap chain in the
 //! normal view order, so the TSX transport controls stay above the video.
+mod danmaku_overlay;
 mod hdr;
 
 use crate::{mpv::*, playback::*};
@@ -34,6 +35,10 @@ pub fn register_components(components: &nsh_platform_windows::Components) {
     components.register(
         "nexus/mpv-surface",
         Rc::new(|ctx| Box::new(WindowsSurface::new(ctx))),
+    );
+    components.register(
+        "nexus/danmaku-overlay",
+        Rc::new(|ctx| Box::new(danmaku_overlay::WindowsDanmakuOverlay::new(ctx))),
     );
 }
 

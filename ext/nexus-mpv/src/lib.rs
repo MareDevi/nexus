@@ -36,8 +36,11 @@ impl MpvInfo {
     }
 
     /// Returns whether the native danmaku overlay is supported on this platform.
+    /// Windows stays disabled by default until real-device verification passes,
+    /// and can be opted in via `NEXUS_ENABLE_WINDOWS_DANMAKU`.
     pub fn is_danmaku_supported() -> bool {
         cfg!(target_os = "linux")
+            || (cfg!(windows) && std::env::var_os("NEXUS_ENABLE_WINDOWS_DANMAKU").is_some())
     }
 
     /// Probes linked libmpv VapourSynth support, GPU vendor, managed vs-mlrt pack, and cache state (JSON).
