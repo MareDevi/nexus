@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gtk4::cairo::{self, Format, ImageSurface};
-use gtk4::{self as gtk, glib, prelude::*};
+use gtk4::{self as gtk, gdk, glib, gsk, pango, prelude::*};
 use nsh_platform_linux::{ComponentContext, NativeComponent};
 use serde_json::Value as JsonValue;
 
@@ -77,7 +77,11 @@ impl SurfaceCache {
         );
     }
 
-    fn get_or_render(&mut self, item: &VisibleDanmaku) -> Option<ImageSurface> {
+    fn get_or_render(
+        &mut self,
+        area: &gtk::DrawingArea,
+        item: &VisibleDanmaku,
+    ) -> Option<ImageSurface> {
         let size_key = (item.font_size * 10.0).round() as u32;
         if let Some(hit) = self.map.get(&item.id)
             && hit.font_size_key == size_key
@@ -87,7 +91,7 @@ impl SurfaceCache {
             return Some(surface);
         }
 
-        let surface = rasterize_danmaku(item)?;
+        let surface = rasterize_danmaku(area, item)?;
         self.insert_surface(item.id, size_key, surface.clone());
         Some(surface)
     }
@@ -99,41 +103,51 @@ impl SurfaceCache {
     }
 }
 
-fn rasterize_danmaku(item: &VisibleDanmaku) -> Option<ImageSurface> {
-    let probe = ImageSurface::create(Format::ARgb32, 1, 1).ok()?;
-    let probe_cr = cairo::Context::new(&probe).ok()?;
-    probe_cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-    probe_cr.set_font_size(f64::from(item.font_size));
-    let extents = probe_cr.text_extents(&item.text).ok()?;
+fn rasterize_danmaku(area: &gtk::DrawingArea, item: &VisibleDanmaku) -> Option<ImageSurface> {
+    // Shape the entire comment with GTK's font fallback. Cairo's single-face
+    // text_path renders .notdef for CJK when the default face is Latin-only.
+    if item.text.contains('\0') {
+        return None;
+    }
+    let layout = area.create_pango_layout(Some(&item.text));
+    let mut font = pango::FontDescription::new();
+    font.set_family("Sans");
+    font.set_weight(pango::Weight::Bold);
+    font.set_absolute_size(f64::from(item.font_size) * f64::from(pango::SCALE));
+    layout.set_font_description(Some(&font));
+    layout.set_single_paragraph_mode(true);
 
-    let pad = 6.0;
-    let w = (extents.width() + pad * 2.0).ceil().clamp(8.0, 2048.0) as i32;
-    let h = (f64::from(item.font_size) * 1.45 + pad * 2.0)
-        .ceil()
-        .clamp(16.0, 256.0) as i32;
-
+    const PAD: i32 = 6;
+    let (ink, _) = layout.pixel_extents();
+    let w = (ink.width() + PAD * 2).clamp(8, 2048);
+    let h = (ink.height() + PAD * 2).clamp(16, 256);
     let surface = ImageSurface::create(Format::ARgb32, w, h).ok()?;
     let cr = cairo::Context::new(&surface).ok()?;
-    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-    cr.set_font_size(f64::from(item.font_size));
+    cr.translate(f64::from(PAD - ink.x()), f64::from(PAD - ink.y()));
 
-    let x = pad - extents.x_bearing();
-    let y = pad + f64::from(item.font_size) * 1.05;
-
-    // Dark outline for legibility over bright HDR/SDR frames
-    cr.move_to(x, y);
-    cr.text_path(&item.text);
-    cr.set_source_rgba(0.0, 0.0, 0.0, 0.85);
-    cr.set_line_width(3.0);
-    cr.set_line_join(cairo::LineJoin::Round);
-    let _ = cr.stroke_preserve();
-
-    let r = f64::from((item.color_rgb >> 16) & 0xFF) / 255.0;
-    let g = f64::from((item.color_rgb >> 8) & 0xFF) / 255.0;
-    let b = f64::from(item.color_rgb & 0xFF) / 255.0;
-    cr.set_source_rgba(r, g, b, 1.0);
-    let _ = cr.fill();
-
+    // Surround the shaped glyphs with a crisp dark outline on bright frames.
+    let snapshot = gtk::Snapshot::new();
+    let outline = gdk::RGBA::new(0.0, 0.0, 0.0, 0.85);
+    let shadows = [
+        (-1.0, -1.0),
+        (0.0, -1.5),
+        (1.0, -1.0),
+        (-1.5, 0.0),
+        (1.5, 0.0),
+        (-1.0, 1.0),
+        (0.0, 1.5),
+        (1.0, 1.0),
+    ]
+    .map(|(x, y)| gsk::Shadow::new(outline, x, y, 0.0));
+    snapshot.push_shadow(&shadows);
+    let channel = |shift: u32| ((item.color_rgb >> shift) & 0xff) as f32 / 255.0;
+    snapshot.append_layout(
+        &layout,
+        &gdk::RGBA::new(channel(16), channel(8), channel(0), 1.0),
+    );
+    snapshot.pop();
+    snapshot.to_node()?.draw(&cr);
+    cr.status().ok()?;
     Some(surface)
 }
 
@@ -224,7 +238,7 @@ impl DanmakuOverlaySurface {
                 } else {
                     state.cancel_wake();
                     for item in &visible {
-                        if let Some(surface) = state.cache.get_or_render(item) {
+                        if let Some(surface) = state.cache.get_or_render(area, item) {
                             let _ = cr.set_source_surface(
                                 &surface,
                                 f64::from(item.x),
