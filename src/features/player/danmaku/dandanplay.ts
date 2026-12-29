@@ -57,6 +57,14 @@ export interface SetDanmakuCredentialsResult {
   error: string | null;
 }
 
+export interface SetDanmakuApiHostsResult {
+  ok: boolean;
+  hosts: string[];
+  error: string | null;
+}
+
+export const DEFAULT_DANMAKU_API_HOST = "https://api.dandanplay.net";
+
 export interface DanmakuTransport {
   matchEpisode(payloadJson: string): Promise<string>;
   searchEpisodes(anime: string, episode: string): Promise<string>;
@@ -114,6 +122,41 @@ export function clearDanmakuCredentials(): boolean {
     return DanmakuClient.clearCredentials();
   } catch {
     return false;
+  }
+}
+
+export function getDanmakuApiHosts(): string[] {
+  try {
+    const parsed = JSON.parse(DanmakuClient.getApiHosts()) as unknown;
+    if (Array.isArray(parsed)) {
+      const hosts = parsed.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+      if (hosts.length > 0) return hosts;
+    }
+  } catch {
+    // Fall back to official host.
+  }
+  return [DEFAULT_DANMAKU_API_HOST];
+}
+
+export function setDanmakuApiHosts(hosts: string[]): SetDanmakuApiHostsResult {
+  try {
+    const parsed = JSON.parse(
+      DanmakuClient.setApiHosts(JSON.stringify(hosts)),
+    ) as Partial<SetDanmakuApiHostsResult>;
+    const normalized = Array.isArray(parsed.hosts)
+      ? parsed.hosts.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      : getDanmakuApiHosts();
+    return {
+      ok: parsed.ok === true,
+      hosts: normalized.length > 0 ? normalized : [DEFAULT_DANMAKU_API_HOST],
+      error: typeof parsed.error === "string" ? parsed.error : null,
+    };
+  } catch {
+    return {
+      ok: false,
+      hosts: getDanmakuApiHosts(),
+      error: "Failed to save API hosts",
+    };
   }
 }
 

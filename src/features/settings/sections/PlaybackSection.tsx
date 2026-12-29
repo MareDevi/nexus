@@ -5,7 +5,10 @@ import { ConfigStore } from "nexus-native";
 import { persistAppConfig } from "../../../lib/config";
 import {
   clearDanmakuCredentials,
+  DEFAULT_DANMAKU_API_HOST,
+  getDanmakuApiHosts,
   getDanmakuCredentialStatus,
+  setDanmakuApiHosts,
   setDanmakuCredentials,
   type DanmakuCredentialStatus,
 } from "../../player/danmaku/dandanplay";
@@ -45,6 +48,50 @@ export function PlaybackSection() {
   const danmakuAppIdDraft = signal<string>("");
   const danmakuAppSecretDraft = signal<string>("");
   const danmakuCredError = signal<string | null>(null);
+  const danmakuApiHosts = signal<string[]>(getDanmakuApiHosts());
+  const danmakuApiHostDraft = signal<string>("");
+  const danmakuApiHostsError = signal<string | null>(null);
+
+  function commitDanmakuApiHosts(nextHosts: string[], resetToast = false) {
+    const res = setDanmakuApiHosts(nextHosts);
+    if (!res.ok) {
+      const msg = t("danmaku.apiHostsSaveFailed");
+      danmakuApiHostsError.set(msg);
+      toast(msg);
+      return false;
+    }
+    danmakuApiHosts.set(res.hosts);
+    danmakuApiHostsError.set(null);
+    clearDanmakuContentCache();
+    toast(resetToast ? t("danmaku.apiHostsResetToast") : t("danmaku.apiHostsSavedToast"));
+    return true;
+  }
+
+  function handleAddDanmakuApiHost() {
+    const draft = danmakuApiHostDraft().trim();
+    if (draft && commitDanmakuApiHosts([...danmakuApiHosts(), draft])) {
+      danmakuApiHostDraft.set("");
+    }
+  }
+
+  function handleMoveDanmakuApiHostUp(index: number) {
+    if (index <= 0) return;
+    const list = [...danmakuApiHosts()];
+    const item = list[index];
+    if (!item) return;
+    list.splice(index, 1);
+    list.splice(index - 1, 0, item);
+    commitDanmakuApiHosts(list);
+  }
+
+  function handleRemoveDanmakuApiHost(index: number) {
+    const list = danmakuApiHosts().filter((_, idx) => idx !== index);
+    commitDanmakuApiHosts(list, list.length === 0);
+  }
+
+  function handleResetDanmakuApiHosts() {
+    commitDanmakuApiHosts([], true);
+  }
 
   function handleSaveDanmakuCredentials() {
     const appId = danmakuAppIdDraft().trim();
@@ -412,6 +459,76 @@ export function PlaybackSection() {
               variant="ghost"
               onPress={handleClearDanmakuCredentials}
             />
+          ) : null}
+        </View>
+
+        <View class="border-t border-border/70 pt-5 gap-2">
+          <View class="flex-row items-center justify-between gap-2 flex-wrap">
+            <Text class="text-foreground text-sm font-medium">{t("danmaku.apiHostsTitle")}</Text>
+            {!(
+              danmakuApiHosts().length === 1 &&
+              danmakuApiHosts()[0] === DEFAULT_DANMAKU_API_HOST
+            ) ? (
+              <Button
+                label={t("danmaku.resetApiHosts")}
+                size="xs"
+                variant="ghost"
+                onPress={handleResetDanmakuApiHosts}
+              />
+            ) : null}
+          </View>
+          <Text class="text-muted-foreground text-xs">{t("danmaku.apiHostsHint")}</Text>
+
+          <View class="gap-1.5">
+            {danmakuApiHosts().map((host, idx) => (
+              <View class="flex-row items-center justify-between gap-2 rounded-md border border-border px-2.5 py-1.5">
+                <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                  <Text class="text-foreground text-xs truncate">{host}</Text>
+                  {idx === 0 ? (
+                    <Badge label={t("danmaku.apiHostPrimary")} variant="secondary" />
+                  ) : null}
+                </View>
+                <View class="flex-row items-center gap-1">
+                  {idx > 0 ? (
+                    <Button
+                      label={t("danmaku.apiHostMoveUp")}
+                      size="xs"
+                      variant="ghost"
+                      onPress={() => handleMoveDanmakuApiHostUp(idx)}
+                    />
+                  ) : null}
+                  {danmakuApiHosts().length > 1 || host !== DEFAULT_DANMAKU_API_HOST ? (
+                    <Button
+                      label={t("danmaku.apiHostRemove")}
+                      size="xs"
+                      variant="ghost"
+                      onPress={() => handleRemoveDanmakuApiHost(idx)}
+                    />
+                  ) : null}
+                </View>
+              </View>
+            ))}
+          </View>
+
+          <View class="flex-row items-center gap-2">
+            <View class="flex-1 min-w-0">
+              <Input
+                value={danmakuApiHostDraft()}
+                placeholder={t("danmaku.apiHostPlaceholder")}
+                onChange={(e) => danmakuApiHostDraft.set(e.value)}
+              />
+            </View>
+            <Button
+              label={t("danmaku.addApiHost")}
+              size="sm"
+              variant="outline"
+              disabled={!danmakuApiHostDraft().trim() || danmakuApiHosts().length >= 10}
+              onPress={handleAddDanmakuApiHost}
+            />
+          </View>
+
+          {danmakuApiHostsError() ? (
+            <Text class="text-destructive text-xs">{danmakuApiHostsError()}</Text>
           ) : null}
         </View>
 

@@ -426,7 +426,7 @@ async function fetchCommentsWithCacheAndDedup(
     opts.transport,
   )
     .then((result) => {
-      if (result.ok) {
+      if (result.ok && inFlightDownloads.get(cacheKey) === request) {
         const nowMs = now();
         const ttlMs = resolveCommentCacheTtlMs(item, nowMs);
         setCachedComments(cacheKey, result.data, nowMs + ttlMs);

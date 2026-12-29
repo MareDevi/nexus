@@ -1,6 +1,9 @@
 import { expect, test } from "nsh/test";
 import { parseAssDanmaku, parseBilibiliXmlDanmaku } from "./parser";
 import {
+  DEFAULT_DANMAKU_API_HOST,
+  getDanmakuApiHosts,
+  setDanmakuApiHosts,
   fetchDanDanPlayCommentsDetailed,
   matchDanDanPlayEpisodeDetailed,
   searchDanDanPlayEpisodesDetailed,
@@ -232,4 +235,19 @@ test("search does not truncate results at 20 items", async () => {
   if (!result.ok) return;
   expect(result.data.length).toBe(25);
   expect(result.data[24]?.episodeId).toBe(50025);
+});
+
+test("API host ordering persists, invalid changes preserve it, and reset restores the official host", () => {
+  const original = getDanmakuApiHosts();
+  const mirror = "https://mirror.example.org/proxy";
+  try {
+    expect(setDanmakuApiHosts(["Mirror.example.org/proxy/", DEFAULT_DANMAKU_API_HOST, mirror]).ok).toBe(true);
+    expect(getDanmakuApiHosts()).toEqual([mirror, DEFAULT_DANMAKU_API_HOST]);
+    expect(setDanmakuApiHosts(["http://remote.example.org"]).ok).toBe(false);
+    expect(getDanmakuApiHosts()).toEqual([mirror, DEFAULT_DANMAKU_API_HOST]);
+    expect(setDanmakuApiHosts([]).ok).toBe(true);
+    expect(getDanmakuApiHosts()).toEqual([DEFAULT_DANMAKU_API_HOST]);
+  } finally {
+    setDanmakuApiHosts(original);
+  }
 });

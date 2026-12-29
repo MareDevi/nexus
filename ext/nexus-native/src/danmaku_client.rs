@@ -6,12 +6,14 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::blocking::run_on_thread;
+use crate::db::StateStore;
 use crate::secret::SecretStore;
 
-const DANDANPLAY_HOST: &str = "api.dandanplay.net";
 const DANDANPLAY_ORIGIN: &str = "https://api.dandanplay.net";
 const KEY_APP_ID: &str = "dandanplay:app_id";
 const KEY_APP_SECRET: &str = "dandanplay:app_secret";
+const API_HOSTS_SETTING_NS: &str = "danmaku.api_hosts";
+const MAX_API_HOSTS: usize = 10;
 const MAX_REDIRECTS: usize = 5;
 const CONNECT_TIMEOUT_SECS: u64 = 10;
 const GLOBAL_TIMEOUT_SECS: u64 = 15;
@@ -58,6 +60,14 @@ struct CredentialStatusResponse {
 struct SetCredentialsResponse {
     ok: bool,
     uses_fallback: bool,
+    error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetApiHostsResponse {
+    ok: bool,
+    hosts: Vec<String>,
     error: Option<String>,
 }
 
@@ -262,7 +272,100 @@ fn resolve_redirect_url(base: &str, location: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}{dir}{loc}"))
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    lower == "localhost" || lower == "127.0.0.1" || lower == "[::1]" || lower == "::1"
+}
+
+fn is_official_dandanplay_base(base: &str) -> bool {
+    // Only the normalized official base may receive signed requests.
+    base == DANDANPLAY_ORIGIN
+}
+
+fn normalize_api_base(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("API host cannot be empty");
+    }
+    if trimmed.contains('?') || trimmed.contains('#') {
+        return Err("API host must not contain query parameters or fragments");
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let uri = with_scheme
+        .parse::<ureq::http::Uri>()
+        .map_err(|_| "Invalid API host URL")?;
+    let scheme = uri
+        .scheme_str()
+        .ok_or("Invalid API host scheme")?
+        .to_ascii_lowercase();
+    let authority = uri.authority().ok_or("Missing API host")?;
+    if authority.as_str().contains('@') {
+        return Err("API host must not contain embedded credentials");
+    }
+    let host = uri.host().ok_or("Missing API host")?.to_ascii_lowercase();
+    let valid_host = if let Some(ip) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        ip.parse::<std::net::Ipv6Addr>().is_ok()
+    } else {
+        host.len() <= 253
+            && host.split('.').all(|label| {
+                (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+    };
+    if !valid_host
+        || (authority.as_str().len() != host.len() && !matches!(uri.port_u16(), Some(1..)))
+    {
+        return Err("Invalid API host or port");
+    }
+    if scheme != "https" && !(scheme == "http" && is_loopback_host(&host)) {
+        return Err("Only HTTPS hosts (or http://localhost for local development) are allowed");
+    }
+    let port_part = match uri.port_u16() {
+        Some(443) if scheme == "https" => String::new(),
+        Some(80) if scheme == "http" => String::new(),
+        Some(p) => format!(":{p}"),
+        None => String::new(),
+    };
+    let path = uri.path().trim_end_matches('/');
+    Ok(format!("{scheme}://{host}{port_part}{path}"))
+}
+
+fn normalize_api_hosts(raw_hosts: &[String]) -> Result<Vec<String>, &'static str> {
+    if raw_hosts.len() > MAX_API_HOSTS {
+        return Err("Too many API hosts configured");
+    }
+    let mut out: Vec<String> = Vec::new();
+    for raw in raw_hosts {
+        let normalized = normalize_api_base(raw)?;
+        if !out.contains(&normalized) {
+            out.push(normalized);
+        }
+    }
+    Ok(out)
+}
+
+fn resolve_active_api_hosts() -> Vec<String> {
+    let raw = StateStore::get_setting("global".to_owned(), API_HOSTS_SETTING_NS.to_owned());
+    if !raw.trim().is_empty()
+        && let Ok(parsed) = serde_json::from_str::<Vec<String>>(&raw)
+        && let Ok(valid) = normalize_api_hosts(&parsed)
+        && !valid.is_empty()
+    {
+        return valid;
+    }
+    vec![DANDANPLAY_ORIGIN.to_owned()]
+}
+
 fn evaluate_redirect(
+    origin_base: &str,
     current_url: &str,
     location: &str,
     status: u16,
@@ -281,20 +384,39 @@ fn evaluate_redirect(
     let Some(scheme) = next_uri.scheme_str() else {
         return Err("Disallowed redirect target");
     };
-    if !scheme.eq_ignore_ascii_case("https") {
-        return Err("Disallowed non-HTTPS redirect target");
-    }
     let Some(host) = next_uri.host() else {
         return Err("Invalid redirect host");
     };
-    let is_same_dandanplay_host =
-        host.eq_ignore_ascii_case(DANDANPLAY_HOST) && next_uri.port_u16().unwrap_or(443) == 443;
-    let switch_to_get =
-        status == 303 || (matches!(status, 301 | 302) && !current_method.eq_ignore_ascii_case("GET"));
+    let origin = origin_base
+        .parse::<ureq::http::Uri>()
+        .map_err(|_| "Invalid origin")?;
+    let default_port = if scheme.eq_ignore_ascii_case("http") {
+        80
+    } else {
+        443
+    };
+    let is_same_origin = origin.scheme() == next_uri.scheme()
+        && origin
+            .host()
+            .is_some_and(|original| original.eq_ignore_ascii_case(host))
+        && origin.port_u16().unwrap_or(default_port) == next_uri.port_u16().unwrap_or(default_port);
+    if !scheme.eq_ignore_ascii_case("https")
+        && !(is_same_origin && scheme.eq_ignore_ascii_case("http") && is_loopback_host(host))
+    {
+        return Err("Disallowed non-HTTPS redirect target");
+    }
+    if next_uri
+        .authority()
+        .is_some_and(|a| a.as_str().contains('@'))
+    {
+        return Err("Invalid redirect authority");
+    }
+    let switch_to_get = status == 303
+        || (matches!(status, 301 | 302) && !current_method.eq_ignore_ascii_case("GET"));
 
     Ok(RedirectDecision {
         next_url,
-        strip_auth_headers: !is_same_dandanplay_host,
+        strip_auth_headers: !is_same_origin,
         switch_to_get,
     })
 }
@@ -351,22 +473,32 @@ fn record_danmaku_log(
     let _ = nexus_diagnostics::record_json(&event.to_string());
 }
 
-fn execute_signed_request(
+fn execute_signed_request_on_base(
+    origin_base: &str,
+    host_index: usize,
+    host_count: usize,
     endpoint: &'static str,
     initial_method: &'static str,
     path_without_query: &str,
     query: Option<&str>,
-    post_body: Option<String>,
+    post_body: Option<&str>,
 ) -> ClientEnvelope {
     let started = Instant::now();
-    let Some(creds) = resolve_active_credentials() else {
+    let is_official = is_official_dandanplay_base(origin_base);
+    let creds = is_official.then(resolve_active_credentials).flatten();
+    if is_official && creds.is_none() {
         record_danmaku_log(
             "warn",
             "danmaku.auth_unconfigured",
             "DanDanPlay credentials are not configured",
             None,
             None,
-            json!({ "endpoint": endpoint, "credentialSource": "none" }),
+            json!({
+                "endpoint": endpoint,
+                "credentialSource": "none",
+                "hostIndex": host_index,
+                "hostCount": host_count,
+            }),
         );
         return ClientEnvelope::err(
             0,
@@ -374,25 +506,27 @@ fn execute_signed_request(
             None,
             "DanDanPlay credentials are not configured",
         );
+    }
+
+    let (cred_source, app_id_preview) = match &creds {
+        Some(c) => (c.source.as_str(), Some(format_app_id_preview(&c.app_id))),
+        None => ("none_custom_host", None),
     };
 
-    let cred_source = creds.source.as_str();
-    let app_id_preview = format_app_id_preview(&creds.app_id);
-    let timestamp = current_unix_timestamp_secs();
-    let signature = compute_signature(&creds.app_id, timestamp, path_without_query, &creds.app_secret);
-
     let mut current_url = match query {
-        Some(q) if !q.is_empty() => format!("{DANDANPLAY_ORIGIN}{path_without_query}?{q}"),
-        _ => format!("{DANDANPLAY_ORIGIN}{path_without_query}"),
+        Some(q) if !q.is_empty() => format!("{origin_base}{path_without_query}?{q}"),
+        _ => format!("{origin_base}{path_without_query}"),
     };
     let mut method = initial_method;
     let mut body = post_body;
-    let mut headers = vec![
-        ("X-AppId".to_owned(), creds.app_id),
-        ("X-Timestamp".to_owned(), timestamp.to_string()),
-        ("X-Signature".to_owned(), signature),
-        ("Accept".to_owned(), "application/json".to_owned()),
-    ];
+    let mut headers = vec![("Accept".to_owned(), "application/json".to_owned())];
+    if let Some(c) = creds {
+        let timestamp = current_unix_timestamp_secs();
+        let signature = compute_signature(&c.app_id, timestamp, path_without_query, &c.app_secret);
+        headers.push(("X-AppId".to_owned(), c.app_id.clone()));
+        headers.push(("X-Timestamp".to_owned(), timestamp.to_string()));
+        headers.push(("X-Signature".to_owned(), signature));
+    }
     if method == "POST" {
         headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
     }
@@ -405,7 +539,7 @@ fn execute_signed_request(
             for (k, v) in &headers {
                 req = req.header(k, v);
             }
-            req.send(body.as_deref().unwrap_or(""))
+            req.send(body.unwrap_or(""))
         } else {
             let mut req = agent.get(&current_url);
             for (k, v) in &headers {
@@ -428,6 +562,8 @@ fn execute_signed_request(
                         "endpoint": endpoint,
                         "kind": "timeout",
                         "credentialSource": cred_source,
+                        "hostIndex": host_index,
+                        "hostCount": host_count,
                         "redirects": hop,
                     }),
                 );
@@ -445,20 +581,24 @@ fn execute_signed_request(
                         "endpoint": endpoint,
                         "kind": "network",
                         "credentialSource": cred_source,
+                        "hostIndex": host_index,
+                        "hostCount": host_count,
                         "redirects": hop,
                     }),
                 );
-                return ClientEnvelope::err(0, "network", None, "DanDanPlay network request failed");
+                return ClientEnvelope::err(
+                    0,
+                    "network",
+                    None,
+                    "DanDanPlay network request failed",
+                );
             }
         };
 
         let status = resp.status().as_u16();
         let elapsed = started.elapsed().as_millis() as u64;
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            let Some(location) = resp
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
+            let Some(location) = resp.headers().get("location").and_then(|v| v.to_str().ok())
             else {
                 record_danmaku_log(
                     "warn",
@@ -466,7 +606,7 @@ fn execute_signed_request(
                     "DanDanPlay redirect missing Location header",
                     Some(status),
                     Some(elapsed),
-                    json!({ "endpoint": endpoint, "redirects": hop }),
+                    json!({ "endpoint": endpoint, "hostIndex": host_index, "redirects": hop }),
                 );
                 return ClientEnvelope::err(
                     status,
@@ -475,7 +615,14 @@ fn execute_signed_request(
                     "Redirect missing Location header",
                 );
             };
-            let decision = match evaluate_redirect(&current_url, location, status, method, hop) {
+            let decision = match evaluate_redirect(
+                origin_base,
+                &current_url,
+                location,
+                status,
+                method,
+                hop,
+            ) {
                 Ok(d) => d,
                 Err(reason) => {
                     record_danmaku_log(
@@ -484,7 +631,7 @@ fn execute_signed_request(
                         reason,
                         Some(status),
                         Some(elapsed),
-                        json!({ "endpoint": endpoint, "redirects": hop }),
+                        json!({ "endpoint": endpoint, "hostIndex": host_index, "redirects": hop }),
                     );
                     return ClientEnvelope::err(status, "network", None, reason);
                 }
@@ -509,6 +656,8 @@ fn execute_signed_request(
                     "endpoint": endpoint,
                     "credentialSource": cred_source,
                     "appIdPreview": app_id_preview,
+                    "hostIndex": host_index,
+                    "hostCount": host_count,
                     "redirects": hop,
                 }),
             );
@@ -529,6 +678,8 @@ fn execute_signed_request(
                 json!({
                     "endpoint": endpoint,
                     "credentialSource": cred_source,
+                    "hostIndex": host_index,
+                    "hostCount": host_count,
                     "redirects": hop,
                 }),
             );
@@ -550,6 +701,8 @@ fn execute_signed_request(
                     "endpoint": endpoint,
                     "kind": "http_error",
                     "credentialSource": cred_source,
+                    "hostIndex": host_index,
+                    "hostCount": host_count,
                     "redirects": hop,
                 }),
             );
@@ -577,6 +730,8 @@ fn execute_signed_request(
                     json!({
                         "endpoint": endpoint,
                         "credentialSource": cred_source,
+                        "hostIndex": host_index,
+                        "hostCount": host_count,
                         "redirects": hop,
                     }),
                 );
@@ -593,6 +748,8 @@ fn execute_signed_request(
                         "endpoint": endpoint,
                         "kind": "invalid_response",
                         "credentialSource": cred_source,
+                        "hostIndex": host_index,
+                        "hostCount": host_count,
                         "redirects": hop,
                     }),
                 );
@@ -613,9 +770,62 @@ fn execute_signed_request(
         "Exceeded maximum redirect hops",
         None,
         Some(elapsed),
-        json!({ "endpoint": endpoint, "redirects": MAX_REDIRECTS }),
+        json!({ "endpoint": endpoint, "hostIndex": host_index, "redirects": MAX_REDIRECTS }),
     );
     ClientEnvelope::err(0, "network", None, "Exceeded maximum redirect hops")
+}
+
+fn should_try_next_host(env: &ClientEnvelope) -> bool {
+    if env.ok {
+        return false;
+    }
+    matches!(env.kind, "network" | "timeout" | "unconfigured")
+        || (env.kind == "http_error" && (env.status >= 500 || env.status == 404))
+}
+
+fn execute_signed_request(
+    endpoint: &'static str,
+    initial_method: &'static str,
+    path_without_query: &str,
+    query: Option<&str>,
+    post_body: Option<String>,
+) -> ClientEnvelope {
+    let hosts = resolve_active_api_hosts();
+    let host_count = hosts.len();
+    for (idx, base) in hosts.iter().enumerate() {
+        let env = execute_signed_request_on_base(
+            base,
+            idx,
+            host_count,
+            endpoint,
+            initial_method,
+            path_without_query,
+            query,
+            post_body.as_deref(),
+        );
+        if env.ok || idx + 1 >= host_count || !should_try_next_host(&env) {
+            return env;
+        }
+        record_danmaku_log(
+            "warn",
+            "danmaku.host_fallback",
+            "Falling back to next DanDanPlay API host",
+            if env.status > 0 {
+                Some(env.status)
+            } else {
+                None
+            },
+            None,
+            json!({
+                "endpoint": endpoint,
+                "fromHostIndex": idx,
+                "nextHostIndex": idx + 1,
+                "hostCount": host_count,
+                "kind": env.kind,
+            }),
+        );
+    }
+    ClientEnvelope::err(0, "unconfigured", None, "No API hosts configured")
 }
 
 /// Restricted native DanDanPlay v2 API client with dual-track credentials and request signing.
@@ -757,7 +967,90 @@ impl DanmakuClient {
         ok
     }
 
-    /// Sends a signed POST `/api/v2/match` request.
+    /// Returns the ordered list of configured DanDanPlay-compatible API base URLs (JSON array).
+    pub fn get_api_hosts() -> String {
+        serde_json::to_string(&resolve_active_api_hosts())
+            .unwrap_or_else(|_| format!(r#"["{DANDANPLAY_ORIGIN}"]"#))
+    }
+
+    /// Validates and persists the ordered list of DanDanPlay-compatible API base URLs.
+    /// Passing an empty array resets to the default official API host.
+    pub fn set_api_hosts(hosts_json: String) -> String {
+        let parsed = match serde_json::from_str::<Vec<String>>(&hosts_json) {
+            Ok(list) => list,
+            Err(_) => {
+                return serde_json::to_string(&SetApiHostsResponse {
+                    ok: false,
+                    hosts: resolve_active_api_hosts(),
+                    error: Some("Invalid API hosts list".to_owned()),
+                })
+                .unwrap_or_default();
+            }
+        };
+
+        let normalized = match normalize_api_hosts(&parsed) {
+            Ok(list) => list,
+            Err(reason) => {
+                record_danmaku_log(
+                    "warn",
+                    "danmaku.api_hosts_rejected",
+                    reason,
+                    None,
+                    None,
+                    json!({ "count": parsed.len() }),
+                );
+                return serde_json::to_string(&SetApiHostsResponse {
+                    ok: false,
+                    hosts: resolve_active_api_hosts(),
+                    error: Some(reason.to_owned()),
+                })
+                .unwrap_or_default();
+            }
+        };
+
+        let saved = if normalized.is_empty() {
+            StateStore::delete_setting("global".to_owned(), API_HOSTS_SETTING_NS.to_owned())
+        } else {
+            let encoded = serde_json::to_string(&normalized).unwrap_or_default();
+            StateStore::set_setting(
+                "global".to_owned(),
+                API_HOSTS_SETTING_NS.to_owned(),
+                encoded,
+            )
+        };
+
+        let effective = resolve_active_api_hosts();
+        let has_custom = effective.iter().any(|h| !is_official_dandanplay_base(h));
+        record_danmaku_log(
+            if saved { "info" } else { "warn" },
+            if saved {
+                "danmaku.api_hosts_updated"
+            } else {
+                "danmaku.api_hosts_save_failed"
+            },
+            if saved {
+                "Updated DanDanPlay-compatible API host list"
+            } else {
+                "Failed to persist DanDanPlay-compatible API host list"
+            },
+            None,
+            None,
+            json!({ "count": effective.len(), "hasCustomHost": has_custom }),
+        );
+
+        serde_json::to_string(&SetApiHostsResponse {
+            ok: saved,
+            hosts: effective,
+            error: if saved {
+                None
+            } else {
+                Some("Failed to save API hosts".to_owned())
+            },
+        })
+        .unwrap_or_default()
+    }
+
+    /// Sends a POST `/api/v2/match` request.
     pub async fn match_episode(payload_json: String) -> String {
         run_on_thread(move || {
             if serde_json::from_str::<serde_json::Value>(&payload_json).is_err() {
@@ -774,7 +1067,7 @@ impl DanmakuClient {
         .await
     }
 
-    /// Sends a signed GET `/api/v2/search/episodes` request.
+    /// Sends a GET `/api/v2/search/episodes` request.
     pub async fn search_episodes(anime: String, episode: String) -> String {
         run_on_thread(move || {
             let trimmed_anime = anime.trim();
@@ -798,7 +1091,7 @@ impl DanmakuClient {
         .await
     }
 
-    /// Sends a signed GET `/api/v2/comment/{episode_id}` request.
+    /// Sends a GET `/api/v2/comment/{episode_id}` request.
     pub async fn fetch_comments(episode_id: i64, with_related: bool, ch_convert: i32) -> String {
         run_on_thread(move || {
             if episode_id <= 0 {
@@ -907,13 +1200,25 @@ mod tests {
 
     #[test]
     fn redirect_policy_enforces_https_auth_stripping_and_hop_limit() {
+        let origin = "https://api.dandanplay.net";
         let base = "https://api.dandanplay.net/api/v2/comment/10001?withRelated=true";
 
         // Rejects non-HTTPS redirect.
-        assert!(evaluate_redirect(base, "http://cdn.example.com/10001.json", 302, "GET", 0).is_err());
+        assert!(
+            evaluate_redirect(
+                origin,
+                base,
+                "http://cdn.example.com/10001.json",
+                302,
+                "GET",
+                0
+            )
+            .is_err()
+        );
 
         // Strips auth headers on cross-host HTTPS redirect.
         let cross = evaluate_redirect(
+            origin,
             base,
             "https://cdn.example.net/comments/10001.json",
             302,
@@ -922,7 +1227,10 @@ mod tests {
         )
         .expect("cross-host https redirect should be allowed");
         assert!(cross.strip_auth_headers);
-        assert_eq!(cross.next_url, "https://cdn.example.net/comments/10001.json");
+        assert_eq!(
+            cross.next_url,
+            "https://cdn.example.net/comments/10001.json"
+        );
 
         let mut headers = vec![
             ("X-AppId".to_owned(), "id".to_owned()),
@@ -932,11 +1240,21 @@ mod tests {
             ("Accept".to_owned(), "application/json".to_owned()),
         ];
         apply_redirect_headers(&mut headers, &cross);
-        assert_eq!(headers, vec![("Accept".to_owned(), "application/json".to_owned())]);
+        assert_eq!(
+            headers,
+            vec![("Accept".to_owned(), "application/json".to_owned())]
+        );
 
         // Keeps auth headers on same-host HTTPS redirect.
-        let same = evaluate_redirect(base, "/api/v2/comment/10001?withRelated=true&v=2", 302, "GET", 0)
-            .expect("same-host https redirect should be allowed");
+        let same = evaluate_redirect(
+            origin,
+            base,
+            "/api/v2/comment/10001?withRelated=true&v=2",
+            302,
+            "GET",
+            0,
+        )
+        .expect("same-host https redirect should be allowed");
         assert!(!same.strip_auth_headers);
         assert_eq!(
             same.next_url,
@@ -951,9 +1269,101 @@ mod tests {
         apply_redirect_headers(&mut same_headers, &same);
         assert_eq!(same_headers.len(), 4);
 
+        // Custom compatible origin keeps auth on same custom host and strips on cross-host.
+        let custom_origin = "https://danmu.example.com/proxy";
+        let custom_req = "https://danmu.example.com/proxy/api/v2/comment/42";
+        let custom_same = evaluate_redirect(
+            custom_origin,
+            custom_req,
+            "/proxy/api/v2/comment/42?v=2",
+            302,
+            "GET",
+            0,
+        )
+        .expect("same custom host redirect should be allowed");
+        assert!(!custom_same.strip_auth_headers);
+        let custom_cross = evaluate_redirect(
+            custom_origin,
+            custom_req,
+            "https://other.cdn.net/42.json",
+            302,
+            "GET",
+            0,
+        )
+        .expect("cross-host redirect from custom host should be allowed");
+        assert!(custom_cross.strip_auth_headers);
+
         // Enforces max hops (5 redirects allowed: hops 0..4; hop 5 fails).
-        assert!(evaluate_redirect(base, "https://cdn.example.net/c", 302, "GET", 4).is_ok());
-        assert!(evaluate_redirect(base, "https://cdn.example.net/c", 302, "GET", 5).is_err());
+        assert!(
+            evaluate_redirect(origin, base, "https://cdn.example.net/c", 302, "GET", 4).is_ok()
+        );
+        assert!(
+            evaluate_redirect(origin, base, "https://cdn.example.net/c", 302, "GET", 5).is_err()
+        );
+    }
+
+    #[test]
+    fn normalize_api_hosts_validates_deduplicates_and_supports_custom_origins() {
+        let hosts = normalize_api_hosts(&[
+            "danmu.example.com/".to_owned(),
+            "HTTPS://DANMU.EXAMPLE.COM".to_owned(),
+            "https://mirror.example.org/dandan/".to_owned(),
+            "http://localhost:8080/".to_owned(),
+        ])
+        .expect("valid host list should normalize");
+        assert_eq!(
+            hosts,
+            vec![
+                "https://danmu.example.com",
+                "https://mirror.example.org/dandan",
+                "http://localhost:8080",
+            ]
+        );
+
+        assert!(normalize_api_base("http://evil.example.com").is_err());
+        assert!(normalize_api_base("https://user:pass@danmu.example.com").is_err());
+        assert!(normalize_api_base("https://danmu.example.com?token=1").is_err());
+        assert!(normalize_api_base("   ").is_err());
+        assert!(normalize_api_base("example.org:65536").is_err());
+        assert!(normalize_api_base("example.org:abc").is_err());
+        assert!(normalize_api_base("example..org").is_err());
+        assert!(normalize_api_base("http://[::1]:8080").is_ok());
+        assert!(normalize_api_hosts(&vec!["example.org".to_owned(); MAX_API_HOSTS + 1]).is_err());
+        assert!(is_official_dandanplay_base(
+            &normalize_api_base("API.DANDANPLAY.NET:443/").unwrap()
+        ));
+        assert!(!is_official_dandanplay_base(
+            "https://api.dandanplay.net:8443"
+        ));
+        assert!(!is_official_dandanplay_base("https://mirror.example.org"));
+    }
+
+    #[test]
+    fn fallback_only_retries_unavailable_hosts() {
+        for (status, kind) in [
+            (0, "unconfigured"),
+            (0, "timeout"),
+            (0, "network"),
+            (503, "http_error"),
+            (404, "http_error"),
+        ] {
+            assert!(should_try_next_host(&ClientEnvelope::err(
+                status, kind, None, "test"
+            )));
+        }
+        for (status, kind) in [
+            (401, "auth_failed"),
+            (429, "rate_limited"),
+            (400, "http_error"),
+        ] {
+            assert!(!should_try_next_host(&ClientEnvelope::err(
+                status, kind, None, "test"
+            )));
+        }
+        assert!(!should_try_next_host(&ClientEnvelope::ok(
+            200,
+            String::new()
+        )));
     }
 
     #[test]
