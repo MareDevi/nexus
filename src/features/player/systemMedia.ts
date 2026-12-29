@@ -1,6 +1,7 @@
 import { PowerInhibit, SystemMedia } from "nexus-native";
 import { buildImageUrl, type EmbyMediaItem } from "../../lib/emby/media";
 import { resolveServerKind, type EmbyServerConfig } from "../../lib/emby/types";
+import { resolveActiveRouteUrl } from "../../lib/mediabrowser/routes";
 
 export type SystemPlaybackStatus = "playing" | "paused" | "stopped";
 
@@ -119,12 +120,13 @@ export function buildSystemMediaSnapshot(input: {
   let artUrl = "";
   if (server) {
     const serverKind = resolveServerKind(server);
+    const baseUrl = resolveActiveRouteUrl(server);
     if (item.ImageTags?.Primary) {
-      artUrl = buildImageUrl(server.url, item.Id, "Primary", item.ImageTags.Primary, 512, serverKind);
+      artUrl = buildImageUrl(baseUrl, item.Id, "Primary", item.ImageTags.Primary, 512, serverKind);
     } else if (item.SeriesId) {
-      artUrl = buildImageUrl(server.url, item.SeriesId, "Primary", undefined, 512, serverKind);
+      artUrl = buildImageUrl(baseUrl, item.SeriesId, "Primary", undefined, 512, serverKind);
     } else if (item.BackdropImageTags?.[0]) {
-      artUrl = buildImageUrl(server.url, item.Id, "Backdrop", item.BackdropImageTags[0], 640, serverKind);
+      artUrl = buildImageUrl(baseUrl, item.Id, "Backdrop", item.BackdropImageTags[0], 640, serverKind);
     }
   }
 

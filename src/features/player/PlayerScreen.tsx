@@ -52,12 +52,14 @@ import {
 } from "./shaders";
 import { persistAppConfig } from "../../lib/config";
 import { activeServer, savedServers } from "../../lib/emby/store";
+import { resolveServerForSource } from "../../lib/emby/sourceSession";
 import {
   getRouteMetrics,
   normalizeServerRoutes,
   probeServerRoutes,
   resolveActiveRoute,
 } from "../../lib/mediabrowser/routes";
+import { routePlayerKeyEvent } from "./keyRouting";
 import { buildSystemMediaSnapshot, createSystemMediaBridge } from "./systemMedia";
 import { preloadedNextState } from "./preload";
 import {
@@ -70,13 +72,13 @@ import {
   dismissSkipSegment,
   findActiveChapter,
   formatCacheSizeMb,
-  formatMpvKeyName,
   formatPlaybackClock,
   formatResolutionTag,
   handlePlaybackInterruption,
   hasMeaningfulPointerMove,
   isCurrentOutputEvent,
   playerActivePopover,
+  playerActiveSource,
   playerBuffering,
   playerBufferPercent,
   playerCacheDuration,
@@ -109,7 +111,6 @@ import {
   pokePlayerOsd,
   reportDiscretePlayerEvent,
   resetOsdInteractionState,
-  resolvePlayerShortcut,
   retryCurrentPlaybackRoute,
   setActivePlayerPopover,
   setPointerInOsd,
@@ -124,7 +125,9 @@ export interface PlayerScreenProps {
 }
 
 export function PlayerScreen(props: PlayerScreenProps) {
+  type PlayerPopoverId = "tracks" | "speed" | "shaders" | "routes" | "danmaku";
   let rootRef: { focus: () => void } | null = null;
+  const popoverTriggerRefs: Partial<Record<PlayerPopoverId, { focus: () => void } | null>> = {};
   let surfaceRef: NativeComponentRef | null = null;
   let danmakuRef: NativeComponentRef | null = null;
   let lastLoadedKey: string | null = null;
@@ -135,6 +138,15 @@ export function PlayerScreen(props: PlayerScreenProps) {
 
   function focusPlayerRoot() {
     rootRef?.focus();
+  }
+
+  function restorePopoverFocus(popover: PlayerPopoverId | null) {
+    const trigger = popover ? popoverTriggerRefs[popover] : null;
+    if (trigger) {
+      trigger.focus();
+    } else {
+      focusPlayerRoot();
+    }
   }
 
   const isFullscreen = signal<boolean>(false);
@@ -448,11 +460,22 @@ export function PlayerScreen(props: PlayerScreenProps) {
     };
   });
 
+  const activeBaseServer = computed(() => {
+    const source = playerActiveSource();
+    if (source) {
+      const resolved = resolveServerForSource(source);
+      if (resolved) return resolved;
+    }
+    const active = activeServer();
+    if (!active) return null;
+    return savedServers().find((s) => s.id === active.id) ?? active;
+  });
+
   effect(() => {
     systemMediaBridge.sync(
       buildSystemMediaSnapshot({
         item: playerCurrentItem(),
-        server: activeServer(),
+        server: activeBaseServer(),
         paused: playerPaused(),
         loading: playerLoading(),
         error: playerError(),
@@ -467,61 +490,74 @@ export function PlayerScreen(props: PlayerScreenProps) {
   });
 
   function handleKeyDown(e: KeyEvent) {
-    const hasModifier = Boolean(
-      e.modifiers.control || e.modifiers.alt || e.modifiers.platform,
-    );
-    const action = hasModifier ? null : resolvePlayerShortcut(e.key);
-    if (!action) {
-      const mpvKey = formatMpvKeyName(e);
-      if (!mpvKey) return;
-      if (isExternalMpv()) {
-        sendCommand("keypress", { key: mpvKey });
-      } else {
-        const matched = findPresetByShortcut(mpvKey, playbackShaders());
-        if (matched) {
-          handleSelectShaderPreset(matched);
-        }
+    const route = routePlayerKeyEvent(e, {
+      activePopover: playerActivePopover(),
+      scrubbing: playerScrubPreview() !== null,
+      hasNextCountdown: playerNextCountdown() !== null,
+    });
+    switch (route.kind) {
+      case "pass-to-popover":
+      case "ignore":
+        return;
+      case "close-popover": {
+        const closed = playerActivePopover();
+        setActivePlayerPopover(null);
+        restorePopoverFocus(closed);
+        return;
       }
-      return;
-    }
-    switch (action.type) {
-      case "togglePause":
-        handleTogglePause();
-        break;
-      case "seekRelative":
-        handleSeekRelative(action.seconds);
-        break;
-      case "volumeDelta":
-        handleVolumeChange(playerVolume() + action.delta);
-        break;
-      case "toggleMute":
-        handleToggleMute();
-        break;
-      case "toggleFullscreen":
-        handleToggleFullscreen();
-        break;
-      case "toggleStats":
-        playerStatsVisible.set(!playerStatsVisible());
+      case "cancel-scrub":
+        playerScrubPreview.set(null);
+        focusPlayerRoot();
         pokePlayerOsd();
-        break;
-      case "skipActiveSegment": {
-        if (playerActivePopover() !== null || playerNextCountdown() !== null) break;
-        const seg = activeSkipSeg();
-        if (seg) {
-          handleSeekAbsolute(seg.endSeconds);
-          dismissSkipSegment(seg);
-        }
-        break;
-      }
-      case "escape":
-        if (playerActivePopover() !== null) {
-          setActivePlayerPopover(null);
-        } else if (isFullscreen()) {
-          handleToggleFullscreen();
+        return;
+      case "mpv-or-shader-key":
+        if (isExternalMpv()) {
+          sendCommand("keypress", { key: route.mpvKey });
         } else {
-          handleExitPlayer();
+          const matched = findPresetByShortcut(route.mpvKey, playbackShaders());
+          if (matched) {
+            handleSelectShaderPreset(matched);
+          }
         }
-        break;
+        return;
+      case "player-shortcut":
+        switch (route.action.type) {
+          case "togglePause":
+            handleTogglePause();
+            break;
+          case "seekRelative":
+            handleSeekRelative(route.action.seconds);
+            break;
+          case "volumeDelta":
+            handleVolumeChange(playerVolume() + route.action.delta);
+            break;
+          case "toggleMute":
+            handleToggleMute();
+            break;
+          case "toggleFullscreen":
+            handleToggleFullscreen();
+            break;
+          case "toggleStats":
+            playerStatsVisible.set(!playerStatsVisible());
+            pokePlayerOsd();
+            break;
+          case "skipActiveSegment": {
+            const seg = activeSkipSeg();
+            if (seg) {
+              handleSeekAbsolute(seg.endSeconds);
+              dismissSkipSegment(seg);
+            }
+            break;
+          }
+          case "escape":
+            if (isFullscreen()) {
+              handleToggleFullscreen();
+            } else {
+              handleExitPlayer();
+            }
+            break;
+        }
+        return;
     }
   }
 
@@ -616,11 +652,6 @@ export function PlayerScreen(props: PlayerScreenProps) {
       }));
   });
 
-  const activeBaseServer = computed(() => {
-    const active = activeServer();
-    if (!active) return null;
-    return savedServers().find((s) => s.id === active.id) ?? active;
-  });
   const availableRoutes = computed(() => {
     const srv = activeBaseServer();
     return srv ? normalizeServerRoutes(srv) : [];
@@ -1263,6 +1294,9 @@ export function PlayerScreen(props: PlayerScreenProps) {
                 offset={10}
                 trigger={
                   <Button
+                    ref={(node) => {
+                      popoverTriggerRefs.danmaku = node as { focus: () => void } | null;
+                    }}
                     label={danmakuPrefs().enabled ? t("danmaku.label") : `${t("danmaku.label")} · ${t("danmaku.disabled")}`}
                     onPress={() => setActivePlayerPopover("danmaku")}
                     variant={playerActivePopover() === "danmaku" ? "secondary" : "ghost"}
@@ -1318,6 +1352,9 @@ export function PlayerScreen(props: PlayerScreenProps) {
                   offset={10}
                   trigger={
                     <Button
+                      ref={(node) => {
+                        popoverTriggerRefs.routes = node as { focus: () => void } | null;
+                      }}
                       label={currentActiveRoute()?.name ?? t("routes.popoverTitle")}
                       onPress={() => setActivePlayerPopover("routes")}
                       variant={playerActivePopover() === "routes" ? "secondary" : "ghost"}
@@ -1368,6 +1405,9 @@ export function PlayerScreen(props: PlayerScreenProps) {
                 offset={10}
                 trigger={
                   <Button
+                    ref={(node) => {
+                      popoverTriggerRefs.speed = node as { focus: () => void } | null;
+                    }}
                     label={`${playerSpeed().toFixed(2).replace(/\.00$/, ".0")}×`}
                     onPress={() => setActivePlayerPopover("speed")}
                     variant={playerActivePopover() === "speed" ? "secondary" : "ghost"}
@@ -1401,6 +1441,9 @@ export function PlayerScreen(props: PlayerScreenProps) {
                 offset={10}
                 trigger={
                   <Button
+                    ref={(node) => {
+                      popoverTriggerRefs.tracks = node as { focus: () => void } | null;
+                    }}
                     label={t("player.tracks")}
                     icon="file-text"
                     onPress={() => setActivePlayerPopover("tracks")}
@@ -1460,6 +1503,9 @@ export function PlayerScreen(props: PlayerScreenProps) {
                   offset={10}
                   trigger={
                     <Button
+                      ref={(node) => {
+                        popoverTriggerRefs.shaders = node as { focus: () => void } | null;
+                      }}
                       label={t("shaders.button")}
                       icon="settings-2"
                       onPress={() => setActivePlayerPopover("shaders")}

@@ -9,6 +9,10 @@ import {
 } from "./systemMedia";
 import type { EmbyMediaItem } from "../../lib/emby/media";
 import type { EmbyServerConfig } from "../../lib/emby/types";
+import {
+  resetRouteRuntimeState,
+  setActiveRouteForServer,
+} from "../../lib/mediabrowser/routes";
 
 const SERVER: EmbyServerConfig = {
   id: "srv-1",
@@ -74,6 +78,43 @@ test("buildSystemMediaSnapshot formats episode and movie metadata accurately", (
   expect(movieSnap.artist).toBe("2021");
   expect(movieSnap.volume).toBe(0);
   expect(movieSnap.artUrl).toContain("/Items/mov-1/Images/Primary");
+});
+
+test("buildSystemMediaSnapshot resolves artwork URL from active route instead of raw server.url", () => {
+  resetRouteRuntimeState();
+  const multiRouteServer: EmbyServerConfig = {
+    ...SERVER,
+    id: "srv-multi",
+    url: "https://remote.example.com",
+    routes: [
+      { id: "remote", name: "Remote", url: "https://remote.example.com" },
+      { id: "lan", name: "LAN", url: "http://192.168.1.50:8096", isLocal: true },
+    ],
+  };
+  setActiveRouteForServer("srv-multi", "lan");
+
+  const snap = buildSystemMediaSnapshot({
+    item: {
+      Id: "mov-9",
+      Name: "Arrival",
+      Type: "Movie",
+      ImageTags: { Primary: "tag-9" },
+    },
+    server: multiRouteServer,
+    paused: false,
+    loading: false,
+    error: null,
+    durationSeconds: 6960,
+    positionSeconds: 45,
+    rate: 1,
+    volume: 100,
+    muted: false,
+    canGoNext: false,
+  });
+
+  expect(snap.artUrl.startsWith("http://192.168.1.50:8096/")).toBe(true);
+  expect(snap.artUrl).toContain("/Items/mov-9/Images/Primary");
+  resetRouteRuntimeState();
 });
 
 test("parseSystemMediaCommand and dispatchSystemMediaCommand route all control actions", () => {
