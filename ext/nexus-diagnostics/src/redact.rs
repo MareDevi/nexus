@@ -8,6 +8,11 @@ const SENSITIVE_KEYS: &[&str] = &[
     "x-emby-token",
     "x-mediabrowser-token",
     "x-emby-authorization",
+    "x-appid",
+    "x-signature",
+    "appid",
+    "app_id",
+    "app_secret",
     "token",
     "access_token",
     "refresh_token",
@@ -210,6 +215,8 @@ fn redact_line_secrets(line: &str) -> String {
         "authorization:",
         "x-emby-authorization:",
         "x-emby-token:",
+        "x-appid:",
+        "x-signature:",
         "x-mediabrowser-token:",
         "cookie:",
         "set-cookie:",
@@ -520,5 +527,29 @@ mod tests {
         assert!(!got.contains("raw-emby-tok"));
         assert!(!got.contains("cookie-secret"));
         assert!(!got.contains("setcookie-secret"));
+    }
+
+    #[test]
+    fn redacts_dandanplay_auth_headers_and_json_fields() {
+        let headers = [
+            "X-AppId: my-secret-appid-1234",
+            "X-Signature: IapXXPxwn07tFqirPiztFm8PSrDNQ3FbT2qqox71Zl0=",
+            "X-Timestamp: 1700000000",
+        ]
+        .join("\n");
+        let got = redact_text(&headers);
+        assert!(got.contains("X-AppId: <redacted>"));
+        assert!(got.contains("X-Signature: <redacted>"));
+        assert!(got.contains("X-Timestamp: 1700000000"));
+        assert!(!got.contains("my-secret-appid-1234"));
+        assert!(!got.contains("IapXXPxwn07tFqirPiztFm8PSrDNQ3FbT2qqox71Zl0="));
+
+        let json_line = r#"{"appId":"raw-app-id","appSecret":"raw-app-secret","appIdPreview":"my-s…34"}"#;
+        let got_json = redact_text(json_line);
+        assert!(got_json.contains(r#""appId":"<redacted>""#));
+        assert!(got_json.contains(r#""appSecret":"<redacted>""#));
+        assert!(got_json.contains(r#""appIdPreview":"my-s…34""#));
+        assert!(!got_json.contains("raw-app-id"));
+        assert!(!got_json.contains("raw-app-secret"));
     }
 }

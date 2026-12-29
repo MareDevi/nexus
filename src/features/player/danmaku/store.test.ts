@@ -1,5 +1,6 @@
 import { expect, test } from "nsh/test";
 import { StateStore } from "nexus-native";
+import { setLogSinkForTest } from "../../../lib/logger";
 import type { DanmakuTransport, NativeDanmakuEnvelope } from "./dandanplay";
 import {
   bindAndLoadDanmakuEpisode,
@@ -645,6 +646,61 @@ test("genuine empty comment list transitions to empty status distinct from error
     expect(danmakuMatchedTitle()).toBe("Quiet Show · Quiet Ep");
     expect(danmakuComments()).toEqual([]);
   } finally {
+    StateStore.purgeSource(sourceId);
+  }
+});
+
+test("logs sanitized danmaku auth failures and load events without leaking titles or comment text", async () => {
+  const sourceId = createTestSource("logging");
+  const work: DanmakuWorkItem = {
+    Id: "ep-log",
+    Name: "Secret Episode Title",
+    Type: "Episode",
+    SeriesName: "Private Anime Name",
+    IndexNumber: 7,
+  };
+  const recorded: string[] = [];
+  setLogSinkForTest({
+    record(json: string) {
+      recorded.push(json);
+      return true;
+    },
+  });
+
+  resetTestEnv(true);
+  try {
+    const authFailTransport = makeTransport({
+      matchEpisode: async () =>
+        envelope({
+          ok: false,
+          status: 401,
+          kind: "auth_failed",
+          errorCode: "401",
+          message: "DanDanPlay authentication failed",
+        }),
+    });
+    await loadDanmakuForWork(sourceId, work, 1440, { transport: authFailTransport });
+
+    const okTransport = makeTransport({
+      matchEpisode: async () => matchOk(9201, "Private Anime Name", "Secret Episode Title"),
+      fetchComments: async () => commentsOk(["SUPER_PRIVATE_COMMENT_BODY"]),
+    });
+    await loadDanmakuForWork(sourceId, work, 1440, { transport: okTransport });
+
+    const parsed = recorded.map((line) => JSON.parse(line) as Record<string, unknown>);
+    const authEvent = parsed.find((e) => e.code === "danmaku.match_failed");
+    const loadedEvent = parsed.find((e) => e.code === "danmaku.loaded");
+    expect(authEvent?.module).toBe("danmaku");
+    expect(authEvent?.level).toBe("error");
+    expect(loadedEvent?.module).toBe("danmaku");
+    expect(loadedEvent?.count).toBe(1);
+
+    const joined = recorded.join("\n");
+    expect(joined.includes("Private Anime Name")).toBe(false);
+    expect(joined.includes("Secret Episode Title")).toBe(false);
+    expect(joined.includes("SUPER_PRIVATE_COMMENT_BODY")).toBe(false);
+  } finally {
+    setLogSinkForTest(null);
     StateStore.purgeSource(sourceId);
   }
 });

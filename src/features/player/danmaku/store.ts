@@ -1,5 +1,6 @@
 import { signal } from "nsh";
 import { StateStore } from "nexus-native";
+import { logger } from "../../../lib/logger";
 import type { WorkMetadata } from "../../../sources/catalog";
 import {
   fetchDanDanPlayCommentsDetailed,
@@ -455,6 +456,17 @@ async function downloadForBoundEpisode(
   if (!isCurrentWork(gen, sourceId, itemId)) return 0;
 
   if (!result.ok) {
+    const logFn = result.kind === "auth_failed" ? logger.error : logger.warn;
+    logFn("danmaku", "Danmaku comment download failed", {
+      code: "danmaku.download_failed",
+      error: result.message,
+      context: {
+        kind: result.kind,
+        errorCode: result.errorCode,
+        episodeId: bound.episodeId,
+        isManual: bound.isManual,
+      },
+    });
     commitSessionState({
       status: "error",
       kind: result.kind,
@@ -466,6 +478,14 @@ async function downloadForBoundEpisode(
   }
 
   if (result.data.length === 0) {
+    logger.info("danmaku", "Danmaku episode has no comments", {
+      code: "danmaku.empty",
+      count: 0,
+      context: {
+        episodeId: bound.episodeId,
+        isManual: bound.isManual,
+      },
+    });
     commitSessionState({
       status: "empty",
       episodeId: bound.episodeId,
@@ -475,6 +495,14 @@ async function downloadForBoundEpisode(
     return 0;
   }
 
+  logger.info("danmaku", "Danmaku comments loaded", {
+    code: "danmaku.loaded",
+    count: result.data.length,
+    context: {
+      episodeId: bound.episodeId,
+      isManual: bound.isManual,
+    },
+  });
   commitSessionState(
     {
       status: "matched",
@@ -564,6 +592,9 @@ export function clearDanmakuSourceData(sourceId: string): void {
   if (activeWork && activeWork.sourceId === sourceId) {
     clearDanmakuSession();
   }
+  logger.info("danmaku", "Cleared danmaku bindings and offsets for source", {
+    code: "danmaku.source_cleared",
+  });
 }
 
 export function clearDanmakuSession(): void {
@@ -607,6 +638,15 @@ export async function loadDanmakuForWork(
     if (!isCurrentWork(gen, sourceId, item.Id)) return 0;
 
     if (!matchRes.ok) {
+      const logFn = matchRes.kind === "auth_failed" ? logger.error : logger.warn;
+      logFn("danmaku", "Danmaku episode match failed", {
+        code: "danmaku.match_failed",
+        error: matchRes.message,
+        context: {
+          kind: matchRes.kind,
+          errorCode: matchRes.errorCode,
+        },
+      });
       commitSessionState({
         status: "error",
         kind: matchRes.kind,
@@ -618,11 +658,18 @@ export async function loadDanmakuForWork(
 
     const { isMatched, candidates } = matchRes.data;
     if (candidates.length === 0) {
+      logger.info("danmaku", "Danmaku episode match returned no candidates", {
+        code: "danmaku.unmatched",
+      });
       commitSessionState({ status: "unmatched" });
       return 0;
     }
 
     if (!isMatched || candidates.length !== 1) {
+      logger.info("danmaku", "Danmaku episode match requires user confirmation", {
+        code: "danmaku.needs_confirmation",
+        count: candidates.length,
+      });
       commitSessionState({ status: "needs_confirmation", candidates });
       return 0;
     }
@@ -666,6 +713,10 @@ export async function bindAndLoadDanmakuEpisode(
     label: formatEpisodeLabel(candidate.animeTitle, candidate.episodeTitle),
     isManual: true,
   };
+  logger.info("danmaku", "Manually bound danmaku episode", {
+    code: "danmaku.rebound",
+    context: { episodeId: candidate.episodeId },
+  });
 
   return downloadForBoundEpisode(gen, sourceId, itemId, bound, opts.item, opts);
 }
@@ -740,6 +791,15 @@ export async function searchDanDanPlayForUi(
   if (result.ok) {
     danmakuSearchResults.set(result.data);
   } else {
+    const logFn = result.kind === "auth_failed" ? logger.error : logger.warn;
+    logFn("danmaku", "Danmaku episode search failed", {
+      code: "danmaku.search_failed",
+      error: result.message,
+      context: {
+        kind: result.kind,
+        errorCode: result.errorCode,
+      },
+    });
     danmakuSearchResults.set([]);
     danmakuSearchError.set({
       kind: result.kind,

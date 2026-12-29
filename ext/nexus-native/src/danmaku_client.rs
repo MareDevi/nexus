@@ -1,7 +1,8 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nsh_core::prelude::*;
 use serde::Serialize;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::blocking::run_on_thread;
@@ -324,13 +325,49 @@ fn current_unix_timestamp_secs() -> i64 {
         .unwrap_or(0)
 }
 
+fn record_danmaku_log(
+    level: &str,
+    code: &str,
+    message: &str,
+    http: Option<u16>,
+    ms: Option<u64>,
+    context: serde_json::Value,
+) {
+    let mut event = json!({
+        "module": "danmaku",
+        "level": level,
+        "code": code,
+        "message": message,
+        "context": context,
+    });
+    if let Some(status) = http
+        && (100..=599).contains(&status)
+    {
+        event["http"] = json!(status);
+    }
+    if let Some(elapsed) = ms {
+        event["ms"] = json!(elapsed);
+    }
+    let _ = nexus_diagnostics::record_json(&event.to_string());
+}
+
 fn execute_signed_request(
+    endpoint: &'static str,
     initial_method: &'static str,
     path_without_query: &str,
     query: Option<&str>,
     post_body: Option<String>,
 ) -> ClientEnvelope {
+    let started = Instant::now();
     let Some(creds) = resolve_active_credentials() else {
+        record_danmaku_log(
+            "warn",
+            "danmaku.auth_unconfigured",
+            "DanDanPlay credentials are not configured",
+            None,
+            None,
+            json!({ "endpoint": endpoint, "credentialSource": "none" }),
+        );
         return ClientEnvelope::err(
             0,
             "unconfigured",
@@ -339,6 +376,8 @@ fn execute_signed_request(
         );
     };
 
+    let cred_source = creds.source.as_str();
+    let app_id_preview = format_app_id_preview(&creds.app_id);
     let timestamp = current_unix_timestamp_secs();
     let signature = compute_signature(&creds.app_id, timestamp, path_without_query, &creds.app_secret);
 
@@ -378,20 +417,57 @@ fn execute_signed_request(
         let resp = match result {
             Ok(r) => r,
             Err(ureq::Error::Timeout(_)) => {
+                let elapsed = started.elapsed().as_millis() as u64;
+                record_danmaku_log(
+                    "warn",
+                    "danmaku.request_failed",
+                    "DanDanPlay request timed out",
+                    None,
+                    Some(elapsed),
+                    json!({
+                        "endpoint": endpoint,
+                        "kind": "timeout",
+                        "credentialSource": cred_source,
+                        "redirects": hop,
+                    }),
+                );
                 return ClientEnvelope::err(0, "timeout", None, "DanDanPlay request timed out");
             }
             Err(_) => {
+                let elapsed = started.elapsed().as_millis() as u64;
+                record_danmaku_log(
+                    "warn",
+                    "danmaku.request_failed",
+                    "DanDanPlay network request failed",
+                    None,
+                    Some(elapsed),
+                    json!({
+                        "endpoint": endpoint,
+                        "kind": "network",
+                        "credentialSource": cred_source,
+                        "redirects": hop,
+                    }),
+                );
                 return ClientEnvelope::err(0, "network", None, "DanDanPlay network request failed");
             }
         };
 
         let status = resp.status().as_u16();
+        let elapsed = started.elapsed().as_millis() as u64;
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             let Some(location) = resp
                 .headers()
                 .get("location")
                 .and_then(|v| v.to_str().ok())
             else {
+                record_danmaku_log(
+                    "warn",
+                    "danmaku.redirect_rejected",
+                    "DanDanPlay redirect missing Location header",
+                    Some(status),
+                    Some(elapsed),
+                    json!({ "endpoint": endpoint, "redirects": hop }),
+                );
                 return ClientEnvelope::err(
                     status,
                     "network",
@@ -401,7 +477,17 @@ fn execute_signed_request(
             };
             let decision = match evaluate_redirect(&current_url, location, status, method, hop) {
                 Ok(d) => d,
-                Err(reason) => return ClientEnvelope::err(status, "network", None, reason),
+                Err(reason) => {
+                    record_danmaku_log(
+                        "warn",
+                        "danmaku.redirect_rejected",
+                        reason,
+                        Some(status),
+                        Some(elapsed),
+                        json!({ "endpoint": endpoint, "redirects": hop }),
+                    );
+                    return ClientEnvelope::err(status, "network", None, reason);
+                }
             };
             apply_redirect_headers(&mut headers, &decision);
             if decision.switch_to_get {
@@ -413,6 +499,19 @@ fn execute_signed_request(
         }
 
         if status == 401 || status == 403 {
+            record_danmaku_log(
+                "error",
+                "danmaku.auth_failed",
+                "DanDanPlay authentication failed",
+                Some(status),
+                Some(elapsed),
+                json!({
+                    "endpoint": endpoint,
+                    "credentialSource": cred_source,
+                    "appIdPreview": app_id_preview,
+                    "redirects": hop,
+                }),
+            );
             return ClientEnvelope::err(
                 status,
                 "auth_failed",
@@ -421,6 +520,18 @@ fn execute_signed_request(
             );
         }
         if status == 429 {
+            record_danmaku_log(
+                "warn",
+                "danmaku.rate_limited",
+                "DanDanPlay rate limit exceeded",
+                Some(status),
+                Some(elapsed),
+                json!({
+                    "endpoint": endpoint,
+                    "credentialSource": cred_source,
+                    "redirects": hop,
+                }),
+            );
             return ClientEnvelope::err(
                 status,
                 "rate_limited",
@@ -429,6 +540,19 @@ fn execute_signed_request(
             );
         }
         if !(200..300).contains(&status) {
+            record_danmaku_log(
+                "warn",
+                "danmaku.request_failed",
+                "DanDanPlay returned non-2xx HTTP status",
+                Some(status),
+                Some(elapsed),
+                json!({
+                    "endpoint": endpoint,
+                    "kind": "http_error",
+                    "credentialSource": cred_source,
+                    "redirects": hop,
+                }),
+            );
             return ClientEnvelope::err(
                 status,
                 "http_error",
@@ -443,16 +567,54 @@ fn execute_signed_request(
             .limit(MAX_RESPONSE_BYTES)
             .read_to_string()
         {
-            Ok(text) => ClientEnvelope::ok(status, text),
-            Err(_) => ClientEnvelope::err(
-                status,
-                "invalid_response",
-                None,
-                "Failed to read DanDanPlay response body",
-            ),
+            Ok(text) => {
+                record_danmaku_log(
+                    "debug",
+                    "danmaku.request_ok",
+                    "DanDanPlay request completed",
+                    Some(status),
+                    Some(elapsed),
+                    json!({
+                        "endpoint": endpoint,
+                        "credentialSource": cred_source,
+                        "redirects": hop,
+                    }),
+                );
+                ClientEnvelope::ok(status, text)
+            }
+            Err(_) => {
+                record_danmaku_log(
+                    "warn",
+                    "danmaku.request_failed",
+                    "Failed to read DanDanPlay response body",
+                    Some(status),
+                    Some(elapsed),
+                    json!({
+                        "endpoint": endpoint,
+                        "kind": "invalid_response",
+                        "credentialSource": cred_source,
+                        "redirects": hop,
+                    }),
+                );
+                ClientEnvelope::err(
+                    status,
+                    "invalid_response",
+                    None,
+                    "Failed to read DanDanPlay response body",
+                )
+            }
         };
     }
 
+    let elapsed = started.elapsed().as_millis() as u64;
+    record_danmaku_log(
+        "warn",
+        "danmaku.redirect_rejected",
+        "Exceeded maximum redirect hops",
+        None,
+        Some(elapsed),
+        json!({ "endpoint": endpoint, "redirects": MAX_REDIRECTS }),
+    );
     ClientEnvelope::err(0, "network", None, "Exceeded maximum redirect hops")
 }
 
@@ -495,6 +657,14 @@ impl DanmakuClient {
         let trimmed_id = app_id.trim();
         let trimmed_secret = app_secret.trim();
         if trimmed_id.is_empty() || trimmed_secret.is_empty() {
+            record_danmaku_log(
+                "warn",
+                "danmaku.credentials_save_failed",
+                "Rejected empty DanDanPlay credentials",
+                None,
+                None,
+                json!({ "reason": "empty_input" }),
+            );
             return serde_json::to_string(&SetCredentialsResponse {
                 ok: false,
                 uses_fallback: false,
@@ -504,6 +674,14 @@ impl DanmakuClient {
         }
 
         if !SecretStore::set_secret(KEY_APP_ID.to_owned(), trimmed_id.to_owned()) {
+            record_danmaku_log(
+                "error",
+                "danmaku.credentials_save_failed",
+                "Failed to store DanDanPlay AppId in OS keyring",
+                None,
+                None,
+                json!({ "reason": "keyring_write_failed" }),
+            );
             return serde_json::to_string(&SetCredentialsResponse {
                 ok: false,
                 uses_fallback: false,
@@ -514,6 +692,14 @@ impl DanmakuClient {
 
         if !SecretStore::set_secret(KEY_APP_SECRET.to_owned(), trimmed_secret.to_owned()) {
             let _ = SecretStore::delete_secret(KEY_APP_ID.to_owned());
+            record_danmaku_log(
+                "error",
+                "danmaku.credentials_save_failed",
+                "Failed to store DanDanPlay AppSecret in OS keyring",
+                None,
+                None,
+                json!({ "reason": "keyring_write_failed" }),
+            );
             return serde_json::to_string(&SetCredentialsResponse {
                 ok: false,
                 uses_fallback: false,
@@ -524,6 +710,21 @@ impl DanmakuClient {
 
         let uses_fallback = SecretStore::uses_fallback(KEY_APP_ID.to_owned())
             || SecretStore::uses_fallback(KEY_APP_SECRET.to_owned());
+        record_danmaku_log(
+            if uses_fallback { "warn" } else { "info" },
+            "danmaku.credentials_saved",
+            if uses_fallback {
+                "Saved DanDanPlay credentials using local fallback file"
+            } else {
+                "Saved DanDanPlay credentials in OS keyring"
+            },
+            None,
+            None,
+            json!({
+                "appIdPreview": format_app_id_preview(trimmed_id),
+                "usesFallback": uses_fallback,
+            }),
+        );
         serde_json::to_string(&SetCredentialsResponse {
             ok: true,
             uses_fallback,
@@ -536,7 +737,24 @@ impl DanmakuClient {
     pub fn clear_credentials() -> bool {
         let ok_id = SecretStore::delete_secret(KEY_APP_ID.to_owned());
         let ok_secret = SecretStore::delete_secret(KEY_APP_SECRET.to_owned());
-        ok_id && ok_secret
+        let ok = ok_id && ok_secret;
+        record_danmaku_log(
+            if ok { "info" } else { "warn" },
+            if ok {
+                "danmaku.credentials_cleared"
+            } else {
+                "danmaku.credentials_clear_failed"
+            },
+            if ok {
+                "Cleared custom DanDanPlay credentials"
+            } else {
+                "Failed to clear custom DanDanPlay credentials"
+            },
+            None,
+            None,
+            json!({}),
+        );
+        ok
     }
 
     /// Sends a signed POST `/api/v2/match` request.
@@ -551,7 +769,7 @@ impl DanmakuClient {
                 )
                 .to_json();
             }
-            execute_signed_request("POST", "/api/v2/match", None, Some(payload_json)).to_json()
+            execute_signed_request("match", "POST", "/api/v2/match", None, Some(payload_json)).to_json()
         })
         .await
     }
@@ -575,7 +793,7 @@ impl DanmakuClient {
                 query.push_str("&episode=");
                 query.push_str(&percent_encode_query_component(trimmed_episode));
             }
-            execute_signed_request("GET", "/api/v2/search/episodes", Some(&query), None).to_json()
+            execute_signed_request("search", "GET", "/api/v2/search/episodes", Some(&query), None).to_json()
         })
         .await
     }
@@ -601,7 +819,7 @@ impl DanmakuClient {
                 "withRelated={}&chConvert={normalized_convert}",
                 if with_related { "true" } else { "false" }
             );
-            execute_signed_request("GET", &path, Some(&query), None).to_json()
+            execute_signed_request("comments", "GET", &path, Some(&query), None).to_json()
         })
         .await
     }
