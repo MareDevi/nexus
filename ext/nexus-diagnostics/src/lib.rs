@@ -64,6 +64,7 @@ fn definition(code: &str) -> Option<(&'static str, &'static str)> {
         "mpv.proxy_frame" => ("mpv", "info"),
         "mpv.load" => ("mpv", "info"),
         "mpv.loaded" => ("mpv", "info"),
+        "mpv.shader_applied" => ("mpv", "info"),
         "mpv.gate_released" => ("mpv", "info"),
         "mpv.render_slow" => ("mpv", "warn"),
         "mpv.started" => ("mpv", "info"),

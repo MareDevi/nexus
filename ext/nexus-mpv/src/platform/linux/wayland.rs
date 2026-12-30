@@ -723,6 +723,9 @@ fn init_wayland_mpv_on_realize(
     });
     let mut client = HandlePtr::new(handle);
     client.gate = proxy.gate.clone();
+    if !is_external {
+        client.initial_shaders = initial_shaders;
+    }
     let handle_arc = Arc::new(client);
     let frame_client = handle_arc.clone();
     let frame_rx = proxy.frame_rx.clone();

@@ -57,6 +57,7 @@ pub(crate) struct ExternalSubtitle {
 pub(crate) struct HandlePtr {
     pub raw: *mut mpv_handle,
     shaders: Mutex<Option<Vec<String>>>,
+    pub initial_shaders: Vec<String>,
     pub gate: Arc<crate::playback_gate::Gate>,
 }
 unsafe impl Send for HandlePtr {}
@@ -64,7 +65,12 @@ unsafe impl Sync for HandlePtr {}
 
 impl HandlePtr {
     pub(crate) fn new(handle: *mut mpv_handle) -> Self {
-        Self { raw: handle, shaders: Mutex::default(), gate: Arc::default() }
+        Self {
+            raw: handle,
+            shaders: Mutex::default(),
+            gate: Arc::default(),
+            initial_shaders: Vec::new(),
+        }
     }
 
     pub(crate) fn submitted(&self, ticket: u64) {
@@ -80,14 +86,24 @@ impl HandlePtr {
         unsafe { mpv_wakeup(self.raw) };
     }
 
+    fn take_shaders(&self) -> Option<Vec<String>> {
+        self.shaders.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    fn apply_shaders(&self, shaders: &[String]) -> Result<String, String> {
+        if shaders.is_empty() {
+            // A missing shader directory must not prevent disabling shaders.
+            unsafe { set_property_str(self.raw, "glsl-shaders", "")? };
+            return Ok(String::new());
+        }
+        resolve_builtin_shaders_dir()
+            .ok_or_else(|| "builtin shaders directory unavailable".to_string())
+            .and_then(|dir| unsafe { apply_builtin_shaders(self.raw, &dir, shaders) })
+    }
+
+    #[cfg(test)]
     pub(crate) fn apply_pending_shaders(&self) -> Option<Result<String, String>> {
-        // Take only the latest preset and release the lock before I/O or mpv.
-        let shaders = self.shaders.lock().unwrap().take()?;
-        Some(
-            resolve_builtin_shaders_dir()
-                .ok_or_else(|| "builtin shaders directory unavailable".to_string())
-                .and_then(|dir| unsafe { apply_builtin_shaders(self.raw, &dir, &shaders) }),
-        )
+        self.take_shaders().map(|names| self.apply_shaders(&names))
     }
 }
 
@@ -493,6 +509,7 @@ pub(crate) fn apply_load_request_raw(
 #[derive(Default)]
 struct PlaybackSnapshot {
     internal_hold: bool,
+    switching_shaders: bool,
     render_generation: u64,
     position: f64,
     duration: f64,
@@ -545,6 +562,13 @@ pub(crate) fn run_mpv_event_loop(
     run_mpv_event_loop_inner(handle, alive, ctx, pending_after_load, sessions, output);
 }
 
+fn shader_failure(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    ["shader compilation failed", "failed to compile shader", "failed to compile fragment",
+        "failed to compile compute", "failed to compile vertex", "shader failed to compile"]
+        .iter().any(|pattern| lower.contains(pattern))
+}
+
 fn run_mpv_event_loop_inner(
     handle: Arc<HandlePtr>,
     alive: Arc<AtomicBool>,
@@ -569,8 +593,62 @@ fn run_mpv_event_loop_inner(
     let mut loaded = false;
     let mut initial_position = None;
     let mut buffering_since = None;
+    let mut active_shaders = if unsafe { get_property_str(handle.raw, "glsl-shaders") }
+        .is_some_and(|list| !list.is_empty()) {
+        handle.initial_shaders.clone()
+    } else {
+        Vec::new()
+    };
+    let mut last_good = Vec::new();
+    let mut fallback = None;
     while alive.load(Ordering::Relaxed) {
-        if let Some(result) = handle.apply_pending_shaders() {
+        let requested = handle.take_shaders().or_else(|| fallback.take());
+        if let Some(shaders) = requested {
+            fallback = None;
+            if shaders == active_shaders {
+                continue;
+            }
+            // Validate before arming a wait. Rejected paths never cause a redraw.
+            if !shaders.is_empty() && !resolve_builtin_shaders_dir()
+                .is_some_and(|dir| resolve_builtin_shader_paths(&dir, &shaders).is_ok()) {
+                ctx.emit("debug", json!({"kind":"setShaders","ok":false,"error":"Invalid shader paths"}));
+                continue;
+            }
+            let was_held = state.internal_hold;
+            let video = loaded && {
+                let gate = handle.gate.lock();
+                gate.tag == current_tag && !gate.audio_only
+            };
+            if video {
+                let paused = unsafe { get_property_str(handle.raw, "pause") }
+                    .is_some_and(|p| p == "yes");
+                if let Err(err) = unsafe { set_property_str(handle.raw, "pause", "yes") } {
+                    ctx.emit("debug", json!({"kind":"setShaders","ok":false,"error":err}));
+                    continue;
+                }
+                if let Some(generation) = handle.gate.switch(current_tag, paused) {
+                    state.internal_hold = true;
+                    state.switching_shaders = true;
+                    state.render_generation = generation;
+                    state.playing = false;
+                    initial_position = None;
+                    emit_state(&state, current_tag, &ctx);
+                }
+            }
+            let result = handle.apply_shaders(&shaders);
+            if result.is_ok() {
+                active_shaders = shaders;
+            } else if was_held {
+                // Re-arm rendering of the unchanged pipeline if its old frame was in flight.
+                let _ = unsafe { mpv::run_command(handle.raw, &["no-osd", "seek", "0", "relative+exact"]) };
+            } else if video {
+                // An atomic property failure leaves the previous image valid.
+                handle.submitted(state.render_generation);
+            }
+            if result.is_ok() && !active_shaders.is_empty() {
+                record(Event::new("mpv.shader_applied", current_tag.diagnostic_id)
+                    .with_context(json!({"shaders": active_shaders})));
+            }
             ctx.emit(
                 "debug",
                 match result {
@@ -607,6 +685,17 @@ fn run_mpv_event_loop_inner(
                         if is_err || is_render_warn {
                             let text = unsafe { CStr::from_ptr(msg.text) }.to_string_lossy();
                             let trimmed = text.trim();
+                            if is_err && loaded && !active_shaders.is_empty()
+                                && (prefix.starts_with("vo") || prefix.contains("gpu"))
+                                && shader_failure(trimmed)
+                            {
+                                fallback = Some(if active_shaders == last_good {
+                                    Vec::new()
+                                } else {
+                                    std::mem::take(&mut last_good)
+                                });
+                                ctx.emit("debug", json!({"kind":"setShaders","ok":false,"error":trimmed}));
+                            }
                             if !trimmed.is_empty() {
                                 let lvl = if is_err { "error" } else { "warn" };
                                 record(
@@ -647,6 +736,7 @@ fn run_mpv_event_loop_inner(
                 // Duration and pause events can publish a snapshot before the first time-pos.
                 state.position = current_tag.start.as_secs_f64();
                 let gate = handle.gate.lock();
+                state.switching_shaders = false;
                 state.internal_hold = gate.tag == current_tag && gate.started.is_some();
                 state.render_generation = gate.generation;
                 if state.internal_hold {
@@ -874,7 +964,12 @@ fn run_mpv_event_loop_inner(
                     record(Event::new("mpv.render_slow", current_tag.diagnostic_id)
                         .with_level("warn").with_message("Waiting for video presentation"));
                 }
-                if loaded && handle.gate.release(&mut gate, current_tag) {
+                if loaded && fallback.is_none()
+                    && handle.shaders.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+                    && handle.gate.release(&mut gate, current_tag)
+                {
+                    state.switching_shaders = false;
+                    last_good.clone_from(&active_shaders);
                     state.internal_hold = false;
                     let elapsed = start.elapsed().as_millis();
                     record(Event::new("mpv.gate_released", current_tag.diagnostic_id)
@@ -916,6 +1011,8 @@ fn state_payload(state: &PlaybackSnapshot, tag: SessionTag) -> JsonValue {
         "duration": state.duration,
         "paused": state.paused,
         "internalHold": state.internal_hold,
+        "videoPhase": if state.switching_shaders { "switchingShaders" }
+            else if state.internal_hold { "waitingForFrame" } else { "ready" },
         "renderGeneration": state.render_generation,
         "playing": state.playing,
         "eof": state.eof,
@@ -1070,6 +1167,13 @@ mod load_tests {
         assert_eq!(request.subtitle_track.as_deref(), Some("4"));
         assert!(request.external_subtitles[0].select && request.paused);
         assert!(parse_load_request(&json!({"url": "  "})).is_none());
+    }
+
+    #[test]
+    fn only_shader_compile_errors_trigger_fallback() {
+        assert!(shader_failure("Failed to compile fragment shader"));
+        assert!(!shader_failure("Using shader cache"));
+        assert!(!shader_failure("Failed to open subtitle stream"));
     }
 
     #[test]

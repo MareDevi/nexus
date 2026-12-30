@@ -42,6 +42,21 @@ impl Gate {
         self.waiting.store(s.generation, Ordering::Release);
     }
 
+    pub fn switch(&self, tag: SessionTag, paused: bool) -> Option<u64> {
+        let mut s = self.lock();
+        if s.tag != tag || s.audio_only {
+            return None;
+        }
+        if s.started.is_none() {
+            s.user_paused = paused;
+        }
+        s.generation += 1;
+        s.started = Some(Instant::now());
+        s.warned = false;
+        self.waiting.store(s.generation, Ordering::Release);
+        Some(s.generation)
+    }
+
     pub fn cancel(&self, tag: Option<SessionTag>) {
         let mut s = self.lock();
         if tag.is_none_or(|t| t == s.tag) {
@@ -114,6 +129,22 @@ mod tests {
         g.cancel(None);
         assert!(!g.submit(ticket));
         assert_eq!(g.ticket(), 0);
+    }
+
+    #[test]
+    fn only_latest_shader_can_resume_and_user_pause_survives_switches() {
+        let g = Gate::default();
+        let tag = SessionTag::default();
+        g.begin(tag, false);
+        g.lock().restarted = true;
+        let first = g.switch(tag, false).unwrap();
+        g.lock().user_paused = true;
+        let last = g.switch(tag, false).unwrap();
+        assert!(!g.submit(first));
+        assert!(g.submit(last));
+        let mut s = g.lock();
+        assert!(g.release(&mut s, tag));
+        assert!(s.user_paused);
     }
 
     #[test]

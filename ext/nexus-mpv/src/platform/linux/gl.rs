@@ -332,7 +332,11 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
 
     crate::playback::observe_playback(handle);
 
-    let handle_arc = Arc::new(HandlePtr::new(handle));
+    let mut client = HandlePtr::new(handle);
+    if !inner.borrow().external_config_active {
+        client.initial_shaders = initial_shaders;
+    }
+    let handle_arc = Arc::new(client);
     let pending_after_load = Arc::new(Mutex::new(None));
 
     let event_handle = Arc::clone(&handle_arc);

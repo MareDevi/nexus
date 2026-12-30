@@ -302,7 +302,11 @@ fn session(
     observe_playback(handle);
     let pending = Arc::new(Mutex::new(None));
     let sessions = Arc::new(Mutex::new(HashMap::new()));
-    let client = Arc::new(HandlePtr::new(handle));
+    let mut client = HandlePtr::new(handle);
+    if !external {
+        client.initial_shaders = options.shaders;
+    }
+    let client = Arc::new(client);
     let mut output = hdr::Output::new(handle);
     let target = Mutex::new(hdr::Target::default());
     // Client must outlive both the event reader and the render context.
