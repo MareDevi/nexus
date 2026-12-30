@@ -90,6 +90,7 @@ import {
   toggleDetailPlayed,
 } from "../media/store";
 import { resolveInitialEpisodeSelection } from "./episodeDetailTarget";
+import { SeasonSelector } from "./SeasonSelector";
 
 export interface DetailScreenProps {
   animateEntry: boolean;
@@ -873,23 +874,17 @@ export function DetailScreen(props: DetailScreenProps) {
                         cardWidth={mediaLayout.poster.episode}
                         action={
                           seasonNumbers.length > 1 ? (
-                            <View style={{ flexDirection: "row", gap: 4, marginRight: 6 }}>
-                              {seasonNumbers.map((num) => (
-                                <Button
-                                  style={transition()}
-                                  label={num === 0 ? t("detail.specials") : t("detail.seasonNumber", { number: num })}
-                                  size="sm"
-                                  variant={activeSeason === num ? "secondary" : "ghost"}
-                                  onPress={() => {
-                                    selectedSeason.set(num);
-                                    selectedEpisodeId.set(null);
-                                    selectedSourceId.set(null);
-                                    selectedAudioIdx.set(null);
-                                    selectedSubIdx.set(null);
-                                  }}
-                                />
-                              ))}
-                            </View>
+                            <SeasonSelector
+                              seasons={seasonNumbers}
+                              activeSeason={activeSeason}
+                              onSelectSeason={(num) => {
+                                selectedSeason.set(num);
+                                selectedEpisodeId.set(null);
+                                selectedSourceId.set(null);
+                                selectedAudioIdx.set(null);
+                                selectedSubIdx.set(null);
+                              }}
+                            />
                           ) : undefined
                         }
                       >

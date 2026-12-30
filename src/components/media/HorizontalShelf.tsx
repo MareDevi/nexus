@@ -57,32 +57,45 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
+          gap: mediaLayout.gap,
         }}
       >
-        <Text class="text-foreground font-semibold" style={{ fontSize: mediaLayout.heading }}>
+        <Text
+          class="text-foreground font-semibold shrink-0"
+          style={{ fontSize: mediaLayout.heading }}
+        >
           {props.title}
         </Text>
 
-        <View style={{ flexDirection: "row", alignItems: "center", gap: mediaLayout.actionGap }}>
-          {props.action}
-          <Button
-            style={transition()}
-            icon="chevron-left"
-            variant="ghost"
-            size="icon-xs"
-            disabled={!canScrollStart()}
-            accessibilityLabel={t("library.left", { title: props.title })}
-            onPress={() => scrollBy(-step())}
-          />
-          <Button
-            style={transition()}
-            icon="chevron-right"
-            variant="ghost"
-            size="icon-xs"
-            disabled={!canScrollEnd()}
-            accessibilityLabel={t("library.right", { title: props.title })}
-            onPress={() => scrollBy(step())}
-          />
+        <View
+          class="flex-1 min-w-0 flex-row items-center justify-end"
+          style={{ gap: mediaLayout.actionGap }}
+        >
+          {props.action ? (
+            <View class="flex-1 min-w-0 flex-row items-center justify-end overflow-hidden">
+              {props.action}
+            </View>
+          ) : null}
+          <View class="shrink-0 flex-row items-center" style={{ gap: mediaLayout.actionGap }}>
+            <Button
+              style={transition()}
+              icon="chevron-left"
+              variant="ghost"
+              size="icon-xs"
+              disabled={!canScrollStart()}
+              accessibilityLabel={t("library.left", { title: props.title })}
+              onPress={() => scrollBy(-step())}
+            />
+            <Button
+              style={transition()}
+              icon="chevron-right"
+              variant="ghost"
+              size="icon-xs"
+              disabled={!canScrollEnd()}
+              accessibilityLabel={t("library.right", { title: props.title })}
+              onPress={() => scrollBy(step())}
+            />
+          </View>
         </View>
       </View>
 
