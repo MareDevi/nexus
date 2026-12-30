@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 flate2 = "1"
 nexus-diagnostics = { path = "../nexus-diagnostics" }
-nsh-core = "0.11.0"
+nsh-core = "0.12.0"
 ring = "0.17"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
