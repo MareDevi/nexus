@@ -73,6 +73,7 @@ impl HandlePtr {
         }
     }
 
+    #[cfg(windows)]
     pub(crate) fn submitted(&self, ticket: u64) {
         if self.gate.submit(ticket) {
             unsafe { mpv_wakeup(self.raw) };
