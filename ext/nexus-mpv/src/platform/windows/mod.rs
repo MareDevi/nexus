@@ -512,7 +512,7 @@ fn render_loop(
                     end(),
                 ];
                 check(mpv_render_context_render(raw, args.as_mut_ptr()))?;
-            } else if visible && (fresh || redraw) {
+            } else if visible && (fresh || redraw || pending_present != 0) {
                 let texture: ID3D11Texture2D = swap.GetBuffer(0)?;
                 let mut fbo = D3DParam {
                     object: texture.as_raw(),
@@ -534,7 +534,15 @@ fn render_loop(
                     }
                 }
             }
-            updates.recv()?;
+            if visible && pending_present != 0 {
+                // An occluded, paused VO may never send a second update.
+                if matches!(updates.recv_timeout(Duration::from_millis(200)),
+                    Err(mpsc::RecvTimeoutError::Disconnected)) {
+                    return Ok(());
+                }
+            } else {
+                updates.recv()?;
+            }
         }
     }
 }
