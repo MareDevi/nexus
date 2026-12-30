@@ -546,3 +546,76 @@ fn render_loop(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a D3D11 adapter and the bundled libmpv"]
+    fn paused_video_submits_first_frame_and_shader_redraw() {
+        let (device, swap) = create_swap_chain().unwrap();
+        let h = unsafe { mpv_create() };
+        assert!(!h.is_null());
+        let _client = Client(h);
+        unsafe {
+            set_option_str(h, "vo", "libmpv").unwrap();
+            set_option_str(h, "ao", "null").unwrap();
+            set_option_str(h, "pause", "yes").unwrap();
+            configure_shader_cache(h, "d3d11");
+            check(mpv_initialize(h)).unwrap();
+        }
+        let player = Arc::new(HandlePtr::new(h));
+        let target = Mutex::new(hdr::Target::default());
+        thread::scope(|scope| {
+            let (sizes, changes) = mpsc::channel();
+            let (ready, started) = mpsc::channel();
+            let renderer = player.clone();
+            let target = &target;
+            scope.spawn(move || {
+                render_loop(renderer, device, swap, changes, ready, target).unwrap();
+            });
+            let notify = started.recv().unwrap();
+            sizes.send((640, 360)).unwrap();
+            let _ = notify.try_send(());
+            let tag = SessionTag::default();
+            player.gate.begin(tag, false);
+            let result = (|| -> Result<()> {
+                unsafe {
+                    run_command(h, &["loadfile", "av://lavfi:testsrc2=size=320x180"])?;
+                }
+                for stage in 0..3 {
+                    if stage != 0 {
+                        let generation = player.gate.switch(tag, false).ok_or("no active video")?;
+                        let dir = resolve_builtin_shaders_dir().ok_or("no shader directory")?;
+                        let shaders = if stage == 1 { vec!["ArtCNN_C4F16.glsl".into()] } else { vec![] };
+                        unsafe { apply_builtin_shaders(h, &dir, &shaders)? };
+                        player.redraw_after_switch(generation);
+                    }
+                    let deadline = Instant::now() + Duration::from_secs(120);
+                    loop {
+                        let ev = unsafe { &*mpv_wait_event(h, 0.05) };
+                        let mut gate = player.gate.lock();
+                        if ev.event_id == MPV_EVENT_PLAYBACK_RESTART {
+                            gate.restarted = true;
+                        }
+                        if player.gate.release(&mut gate, tag) {
+                            break;
+                        }
+                        if ev.event_id == MPV_EVENT_END_FILE || Instant::now() > deadline {
+                            return Err(format!("no presentation at stage {stage}").into());
+                        }
+                    }
+                    let pos = unsafe { get_property_str(h, "time-pos") }.ok_or("no clock")?;
+                    if pos.parse::<f64>()? > 0.1 {
+                        return Err(format!("advanced while paused: {pos}").into());
+                    }
+                }
+                Ok(())
+            })();
+            drop(sizes);
+            let _ = notify.try_send(());
+            result.unwrap();
+        });
+    }
+}

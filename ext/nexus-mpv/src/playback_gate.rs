@@ -54,8 +54,18 @@ impl Gate {
         s.generation += 1;
         s.started = Some(Instant::now());
         s.warned = false;
-        self.waiting.store(s.generation, Ordering::Release);
+        // Old OSD and pause redraws can still arrive during shader I/O.
+        self.waiting.store(0, Ordering::Release);
         Some(s.generation)
+    }
+
+    pub fn arm(&self, generation: u64) -> bool {
+        let s = self.lock();
+        if s.started.is_none() || s.generation != generation {
+            return false;
+        }
+        self.waiting.store(generation, Ordering::Release);
+        true
     }
 
     pub fn cancel(&self, tag: Option<SessionTag>) {
@@ -153,6 +163,9 @@ mod tests {
         let first = g.switch(tag, false).unwrap();
         g.lock().user_paused = true;
         let last = g.switch(tag, false).unwrap();
+        assert!(!g.arm(first));
+        assert!(!g.submit(last));
+        assert!(g.arm(last));
         assert!(!g.submit(first));
         assert!(g.submit(last));
         let mut s = g.lock();

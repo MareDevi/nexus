@@ -90,6 +90,20 @@ impl HandlePtr {
         self.shaders.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
+    // Arm after the property write. A very fast backend may already have
+    // consumed mpv's automatic redraw, so request a fresh one without seeking
+    // or changing the user's OSD text. This overlay is scoped to our client.
+    pub(crate) fn redraw_after_switch(&self, generation: u64) {
+        if self.gate.arm(generation) {
+            let result = unsafe {
+                mpv::run_command(self.raw, &["osd-overlay", "7922", "ass-events", ""])
+            };
+            if let Err(err) = result {
+                record(Event::log("mpv", "warn", format!("Shader redraw failed: {err}")));
+            }
+        }
+    }
+
     fn apply_shaders(&self, shaders: &[String]) -> Result<String, String> {
         if shaders.is_empty() {
             // A missing shader directory must not prevent disabling shaders.
@@ -614,7 +628,7 @@ fn run_mpv_event_loop_inner(
                 ctx.emit("debug", json!({"kind":"setShaders","ok":false,"error":"Invalid shader paths"}));
                 continue;
             }
-            let was_held = state.internal_hold;
+            let mut switch_generation = None;
             let video = loaded && {
                 let gate = handle.gate.lock();
                 gate.tag == current_tag && !gate.audio_only
@@ -629,6 +643,7 @@ fn run_mpv_event_loop_inner(
                 if let Some(generation) = handle.gate.switch(current_tag, paused) {
                     state.internal_hold = true;
                     state.switching_shaders = true;
+                    switch_generation = Some(generation);
                     state.render_generation = generation;
                     state.playing = false;
                     initial_position = None;
@@ -638,12 +653,9 @@ fn run_mpv_event_loop_inner(
             let result = handle.apply_shaders(&shaders);
             if result.is_ok() {
                 active_shaders = shaders;
-            } else if was_held {
-                // Re-arm rendering of the unchanged pipeline if its old frame was in flight.
-                let _ = unsafe { mpv::run_command(handle.raw, &["no-osd", "seek", "0", "relative+exact"]) };
-            } else if video {
-                // An atomic property failure leaves the previous image valid.
-                handle.submitted(state.render_generation);
+            }
+            if let Some(generation) = switch_generation {
+                handle.redraw_after_switch(generation);
             }
             if result.is_ok() && !active_shaders.is_empty() {
                 record(Event::new("mpv.shader_applied", current_tag.diagnostic_id)
