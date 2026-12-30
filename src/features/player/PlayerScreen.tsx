@@ -102,6 +102,7 @@ import {
   playerLoadGeneration,
   beginVideoLoad,
   playerInternalHold,
+  playerVideoPhase,
   playerLoading,
   playerMuted,
   playerNextCountdown,
@@ -201,6 +202,40 @@ export function PlayerScreen(props: PlayerScreenProps) {
   const isExternalMpv = computed(() => isExternalMpvConfigActive(playbackMpvConfigDir()));
   const allShaderPresets = computed(() => resolveAllShaderPresets(playbackShaders()));
   const activeShaderPreset = computed(() => resolveActiveShaderPreset(playbackShaders()));
+
+  const renderWait = signal<"hidden" | "short" | "long" | "slow">("hidden");
+  effect(() => {
+    const phase = playerVideoPhase();
+    renderWait.set("hidden");
+    if (phase === "ready" || playerError()) return;
+    const show = setTimeout(() => renderWait.set("short"), 300);
+    const detail = setTimeout(() => renderWait.set("long"), 3000);
+    const slow = setTimeout(() => renderWait.set("slow"), 10000);
+    return () => {
+      clearTimeout(show);
+      clearTimeout(detail);
+      clearTimeout(slow);
+    };
+  });
+
+  const canDisableShaders = computed(() => !isExternalMpv() && activeShaderPreset().shaders.length > 0);
+  const loadingMessage = computed(() => {
+    if (playerLoading()) return t("player.connectingStream");
+    if (playerBuffering() && playerBufferPercent() > 0 && playerBufferPercent() < 100) {
+      return t("player.bufferingPercent", { percent: playerBufferPercent() });
+    }
+    if (playerInternalHold() && !playerBuffering()) {
+      if (playerVideoPhase() === "switchingShaders") return t("player.switchingShaders");
+      if (renderWait() === "long" || renderWait() === "slow") {
+        if (canDisableShaders()) return t("player.preparingShaders");
+        return t("player.slowFrame");
+      }
+      return t("player.waitingForFrame");
+    }
+    return isActiveRecoveryPhase(playerRecoveryState().phase)
+      ? t("player.recoveryRetrying")
+      : t("player.buffering");
+  });
 
   function shaderPresetDisplayName(preset: ResolvedShaderPreset): string {
     return preset.nameKey ? t(preset.nameKey as Parameters<typeof t>[0]) : preset.name;
@@ -937,7 +972,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
           justifyContent: "center",
         }}
       >
-        {playerLoading() || playerBuffering() ? (
+        {!playerError() && (playerLoading() || playerBuffering() || renderWait() !== "hidden") ? (
           <View
             style={{
               flexDirection: "row",
@@ -955,14 +990,19 @@ export function PlayerScreen(props: PlayerScreenProps) {
           >
             {reducedMotion() ? null : <Spinner />}
             <Text style={{ color: "#f4f4f5", fontSize: 13 }}>
-              {playerLoading()
-                ? t("player.connectingStream")
-                : isActiveRecoveryPhase(playerRecoveryState().phase)
-                  ? t("player.recoveryRetrying")
-                  : playerBufferPercent() > 0 && playerBufferPercent() < 100
-                    ? t("player.bufferingPercent", { percent: playerBufferPercent() })
-                    : t("player.buffering")}
+              {loadingMessage()}
             </Text>
+            {renderWait() === "slow" && !playerBuffering() && canDisableShaders() ? (
+              <Button
+                label={t("player.disableShaders")}
+                variant="secondary"
+                size="sm"
+                onPress={() => {
+                  const off = allShaderPresets().find(p => p.id === "off");
+                  if (off) handleSelectShaderPreset(off);
+                }}
+              />
+            ) : null}
           </View>
         ) : null}
 
