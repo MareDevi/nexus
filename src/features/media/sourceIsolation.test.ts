@@ -2,10 +2,13 @@ import { expect, test } from "nsh/test";
 import { StateStore } from "nexus-native";
 import {
   activeServer,
+  multiServerBrowseEnabled,
   persistActiveSourceRef,
   reloadSourcesFromStore,
   saveMediaServer,
+  setMultiServerBrowseEnabled,
 } from "../../lib/config";
+import { setBrowseScope } from "./browseScope";
 import { deleteCredential, saveCredential } from "../../lib/credentials";
 import {
   invalidateAccountGeneration,
@@ -19,6 +22,9 @@ import {
   detailItem,
   detailSource,
   favoriteItems,
+  loadHomeFeed,
+  loadLibraryFeed,
+  loadMediaDetail,
   openMergedSourceInDetail,
   resetMediaCaches,
   resetMediaCatalogOpenerForTest,
@@ -253,6 +259,161 @@ test("toggleDetailFavorite and toggleCardFavorite target clicked source and stop
     await toggleCardFavorite("shared-id", true, sourceB);
     expect(calls.favorite).toEqual([]);
   } finally {
+    resetMediaCatalogOpenerForTest();
+    resetMediaCaches();
+    persistActiveSourceRef(null);
+    deleteCredential(credA);
+    deleteCredential(credB);
+    cleanupSources([srvAId, srvBId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("loadMediaDetail synchronously populates preview detailItem for aggregated home and library cards", async () => {
+  const now = Date.now();
+  const srvAId = `test-agg-preview-a-${now}`;
+  const srvBId = `test-agg-preview-b-${now}`;
+  const credA = crypto.randomUUID();
+  const credB = crypto.randomUUID();
+  const prevMulti = multiServerBrowseEnabled();
+
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+  resetMediaCaches();
+
+  const homeAItem: EmbyMediaItem = {
+    Id: "home-a-1",
+    Name: "Movie A",
+    Type: "Movie",
+    ImageTags: { Primary: "tag-a" },
+    DateCreated: "2026-01-02T00:00:00Z",
+  };
+  const homeBItem: EmbyMediaItem = {
+    Id: "home-b-1",
+    Name: "Movie B",
+    Type: "Movie",
+    ImageTags: { Primary: "tag-b" },
+    DateCreated: "2026-01-03T00:00:00Z",
+  };
+  const libBItem: EmbyMediaItem = {
+    Id: "lib-b-1",
+    Name: "Library Movie B",
+    Type: "Movie",
+    ImageTags: { Primary: "tag-lib-b" },
+    DateCreated: "2026-01-04T00:00:00Z",
+  };
+
+  let releaseDetail: (() => void) | null = null;
+
+  try {
+    expect(saveCredential(credA, { type: "token", token: "tok-a" })).toBe(true);
+    expect(saveCredential(credB, { type: "token", token: "tok-b" })).toBe(true);
+
+    expect(
+      saveMediaServer({
+        id: srvAId,
+        externalId: "ext-agg-a",
+        kind: "emby",
+        name: "Server A",
+        url: "http://10.0.0.1:8096",
+        userId: "u-a",
+        username: "alice",
+        credentialId: credA,
+      }),
+    ).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvBId,
+        externalId: "ext-agg-b",
+        kind: "jellyfin",
+        name: "Server B",
+        url: "https://jf-b.example.com",
+        userId: "u-b",
+        username: "bob",
+        credentialId: credB,
+      }),
+    ).toBe(true);
+
+    expect(persistActiveSourceRef({ kind: "emby", id: srvAId })).toBe(true);
+    expect(setMultiServerBrowseEnabled(true)).toBe(true);
+    setBrowseScope({ mode: "all" });
+
+    setMediaCatalogOpenerForTest((resolved) => {
+      const isA = resolved.identity.sourceId === srvAId;
+      return {
+        collections: async () => [],
+        home: async () => ({
+          resume: [],
+          nextUp: [],
+          latest: [isA ? homeAItem : homeBItem],
+          shelves: [],
+        }),
+        list: async () => ({
+          items: isA ? [homeAItem] : [libBItem],
+          totalCount: 1,
+          nextCursor: null,
+        }),
+        search: async () => [],
+        detail: async (id) => {
+          await new Promise<void>((resolve) => {
+            releaseDetail = resolve;
+          });
+          return {
+            Id: id,
+            Name: `Full ${id}`,
+            Type: "Movie",
+            ImageTags: { Primary: "tag-full" },
+          };
+        },
+        similar: async () => [],
+        episodes: async () => [],
+      };
+    });
+
+    await loadHomeFeed(true);
+
+    const sourceA: SourceIdentity = {
+      sourceId: srvAId,
+      sourceName: "Server A",
+      serverKind: "emby",
+      userId: "u-a",
+    };
+    const sourceB: SourceIdentity = {
+      sourceId: srvBId,
+      sourceName: "Server B",
+      serverKind: "jellyfin",
+      userId: "u-b",
+    };
+
+    // Clicking a secondary-server card in aggregated home must populate detailItem synchronously
+    // so DetailScreen can match the shared-element poster on mount.
+    const pendingB = loadMediaDetail("home-b-1", false, sourceB);
+    expect(detailSource()?.sourceId).toBe(srvBId);
+    expect(detailItem()?.Id).toBe("home-b-1");
+    expect(detailItem()?.ImageTags?.Primary).toBe("tag-b");
+    if (releaseDetail) (releaseDetail as () => void)();
+    await pendingB;
+
+    // Clicking an active-server card in aggregated home must also populate detailItem synchronously.
+    const pendingA = loadMediaDetail("home-a-1", false, sourceA);
+    expect(detailSource()?.sourceId).toBe(srvAId);
+    expect(detailItem()?.Id).toBe("home-a-1");
+    expect(detailItem()?.ImageTags?.Primary).toBe("tag-a");
+    if (releaseDetail) (releaseDetail as () => void)();
+    await pendingA;
+
+    // Clicking a secondary-server card in aggregated library must also populate detailItem synchronously.
+    await loadLibraryFeed(undefined, true);
+    const pendingLibB = loadMediaDetail("lib-b-1", false, sourceB);
+    expect(detailSource()?.sourceId).toBe(srvBId);
+    expect(detailItem()?.Id).toBe("lib-b-1");
+    expect(detailItem()?.ImageTags?.Primary).toBe("tag-lib-b");
+    if (releaseDetail) (releaseDetail as () => void)();
+    await pendingLibB;
+  } finally {
+    setMultiServerBrowseEnabled(prevMulti);
+    setBrowseScope({ mode: "all" });
     resetMediaCatalogOpenerForTest();
     resetMediaCaches();
     persistActiveSourceRef(null);

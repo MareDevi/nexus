@@ -204,11 +204,14 @@ interface ServerHomeBatch {
   nextUp: MediaCard[];
   latest: MediaCard[];
   catalogSample: MediaCard[];
+  rawItems: Map<string, EmbyMediaItem>;
 }
 
 let aggregatedHomeTargets: ServerSearchTarget[] = [];
 let aggregatedHomeResults: Record<string, ServerHomeBatch> = {};
 let aggregatedHomeStatuses: Record<string, ServerFetchStatus> = {};
+let aggregatedHomeRawItems = new Map<string, EmbyMediaItem>();
+let aggregatedLibraryRawItems = new Map<string, EmbyMediaItem>();
 let aggregatedHomeAttemptId = 0;
 let libraryPaginator: MultiServerPaginatorState | null = null;
 let libraryPaginatorTargets: ServerSearchTarget[] = [];
@@ -217,6 +220,8 @@ function clearAggregatedBrowseState(): void {
   aggregatedHomeTargets = [];
   aggregatedHomeResults = {};
   aggregatedHomeStatuses = {};
+  aggregatedHomeRawItems = new Map();
+  aggregatedLibraryRawItems = new Map();
   libraryPaginator = null;
   libraryPaginatorTargets = [];
   homeServerStatuses.set([]);
@@ -270,6 +275,16 @@ async function fetchServerHomeBatch(target: ServerSearchTarget): Promise<ServerH
     catalog.list({ sortBy: "DateCreated", cursor: "0" }).catch(() => null),
   ]);
   const adapter = sourceAdapters[target.serverKind];
+  const rawItems = new Map<string, EmbyMediaItem>();
+  const recordRaw = (items: EmbyMediaItem[]) => {
+    for (const item of items) {
+      rawItems.set(sourceItemKey({ ...resolved.identity, itemId: item.Id }), item);
+    }
+  };
+  recordRaw(home.resume);
+  recordRaw(home.nextUp);
+  recordRaw(home.latest);
+  if (catalogPage) recordRaw(catalogPage.items);
   const toCards = (items: EmbyMediaItem[]) =>
     items.map((item) => adapter.card(resolved.routeUrl, item, resolved.identity));
   const latest = toCards(home.latest);
@@ -280,6 +295,7 @@ async function fetchServerHomeBatch(target: ServerSearchTarget): Promise<ServerH
     nextUp: toCards(home.nextUp),
     latest,
     catalogSample,
+    rawItems,
   };
 }
 
@@ -293,6 +309,7 @@ function applyAggregatedHomeSnapshot(
   const nextUpBatches: Array<{ target: ServerSearchTarget; items: MediaCard[] }> = [];
   const latestBatches: Array<{ target: ServerSearchTarget; items: MediaCard[] }> = [];
   const poolBatches: Array<{ target: ServerSearchTarget; items: MediaCard[] }> = [];
+  const nextRawItems = new Map<string, EmbyMediaItem>();
 
   for (const target of targets) {
     const batch = results[target.sourceId];
@@ -301,7 +318,11 @@ function applyAggregatedHomeSnapshot(
     nextUpBatches.push({ target, items: batch.nextUp });
     latestBatches.push({ target, items: batch.latest });
     poolBatches.push({ target, items: [...batch.latest, ...batch.catalogSample] });
+    for (const [key, item] of batch.rawItems) {
+      nextRawItems.set(key, item);
+    }
   }
+  aggregatedHomeRawItems = nextRawItems;
 
   const resume = mergeResumeCards(resumeBatches, { activeServerId: activeId });
   const nextUp = mergeNextUpCards(nextUpBatches, resume, activeId);
@@ -336,6 +357,9 @@ async function fetchServerLibraryPage(
     cursor: cursor ?? undefined,
   });
   const adapter = sourceAdapters[target.serverKind];
+  for (const item of page.items) {
+    aggregatedLibraryRawItems.set(sourceItemKey({ ...resolved.identity, itemId: item.Id }), item);
+  }
   return {
     items: page.items.map((item) => adapter.card(resolved.routeUrl, item, resolved.identity)),
     totalCount: page.totalCount,
@@ -514,6 +538,7 @@ export async function loadHomeFeed(force = false): Promise<void> {
   }
 
   aggregatedHomeCards.set(null);
+  aggregatedHomeRawItems = new Map();
   homeServerStatuses.set([]);
 
   const srv = activeServer();
@@ -733,6 +758,7 @@ async function loadPage(feed: Feed, force: boolean, cursor: string | null = null
     if (!cursor || !libraryPaginator || libraryPaginator.sortBy !== sortBy) {
       libraryPaginatorTargets = targets;
       libraryPaginator = createPaginatorState(targets, sortBy);
+      aggregatedLibraryRawItems = new Map();
       aggregatedLibraryCards.set([]);
       libraryTotalCount.set(undefined);
       libraryServerStatuses.set(Object.values(libraryPaginator.serverStatuses));
@@ -777,6 +803,7 @@ async function loadPage(feed: Feed, force: boolean, cursor: string | null = null
 
   if (library) {
     aggregatedLibraryCards.set(null);
+    aggregatedLibraryRawItems = new Map();
     libraryServerStatuses.set([]);
     libraryPaginator = null;
   }
@@ -843,7 +870,13 @@ async function loadPage(feed: Feed, force: boolean, cursor: string | null = null
   }
 }
 
-function findItemInLoadedLists(itemId: string): EmbyMediaItem | null {
+function findItemInLoadedLists(itemId: string, identity?: SourceIdentity): EmbyMediaItem | null {
+  if (identity) {
+    const key = sourceItemKey({ ...identity, itemId });
+    const aggregated = aggregatedHomeRawItems.get(key) ?? aggregatedLibraryRawItems.get(key);
+    if (aggregated) return aggregated;
+    if (!isSameServerAccount(activeServer(), identity)) return null;
+  }
   const pools = [
     ...resumeItems(),
     ...nextUpItems(),
@@ -881,9 +914,7 @@ export async function loadMediaDetail(
     request === detailRequest && isSourceSessionAlive(identity, accountGeneration);
   detailSource.set(identity);
 
-  const localPreview = isSameServerAccount(activeServer(), identity)
-    ? findItemInLoadedLists(itemId)
-    : null;
+  const localPreview = findItemInLoadedLists(itemId, identity);
   const initialTarget = resolveDetailTarget(itemId, localPreview);
   let targetId = initialTarget.targetId;
   let focusEpisodeId = initialTarget.focusEpisodeId;
@@ -1425,10 +1456,8 @@ export async function resolvePlayableItem(
 ): Promise<EmbyMediaItem | null> {
   const resolved = resolveTargetSession(targetSource);
   if (!resolved) return null;
-  if (!targetSource || isSameServerAccount(activeServer(), resolved.identity)) {
-    const cached = findItemInLoadedLists(itemId);
-    if (cached) return cached;
-  }
+  const cached = findItemInLoadedLists(itemId, resolved.identity);
+  if (cached) return cached;
   const catalog = catalogOpener(resolved);
   if (!catalog) return null;
   try {
