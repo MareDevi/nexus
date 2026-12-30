@@ -622,6 +622,7 @@ fn init_wayland_mpv_on_realize(
             }
         } else {
             mpv::apply_builtin_quality_baseline(handle);
+            mpv::configure_shader_cache(handle, "gpu-next");
         }
         let _ = mpv::set_option_str(handle, "osc", "no");
         let _ = mpv::set_option_str(handle, "load-scripts", "no");

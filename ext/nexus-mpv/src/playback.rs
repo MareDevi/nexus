@@ -228,6 +228,7 @@ pub(crate) fn initialize_player(
             }
         } else {
             mpv::apply_builtin_quality_baseline(handle);
+            mpv::configure_shader_cache(handle, if cfg!(windows) { "d3d11" } else { "opengl" });
         }
         let _ = mpv::set_option_str(handle, "vo", "libmpv");
         let _ = mpv::set_option_str(handle, "osc", "no");
