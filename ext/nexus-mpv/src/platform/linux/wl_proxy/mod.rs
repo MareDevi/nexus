@@ -618,6 +618,7 @@ mod tests {
             let _ = mpv::set_option_str(handle, "idle", "yes");
             let rc = mpv::mpv_initialize(handle);
             assert!(rc >= 0, "mpv_initialize failed: {}", mpv::error_message(rc));
+            mpv::request_log_messages(handle, "error");
         }
 
         // A 16:10 SDR source should stay SDR through a fullscreen round trip.
@@ -680,6 +681,43 @@ mod tests {
             let video_h = height - margin("mt") - margin("mb");
             assert!((video_w * 10 - video_h * 16).abs() <= 16, "{osd}");
         }
+
+        let mut backend_errors = Vec::new();
+        loop {
+            let ev = unsafe { &*mpv::mpv_wait_event(handle, 0.0) };
+            if ev.event_id == mpv::MPV_EVENT_NONE {
+                break;
+            }
+            if ev.event_id == mpv::MPV_EVENT_LOG_MESSAGE && !ev.data.is_null() {
+                let msg = unsafe { &*(ev.data as *const mpv::mpv_event_log_message) };
+                let prefix = if msg.prefix.is_null() {
+                    ""
+                } else {
+                    unsafe { std::ffi::CStr::from_ptr(msg.prefix) }
+                        .to_str()
+                        .unwrap_or("")
+                };
+                let text = if msg.text.is_null() {
+                    ""
+                } else {
+                    unsafe { std::ffi::CStr::from_ptr(msg.text) }
+                        .to_str()
+                        .unwrap_or("")
+                        .trim()
+                };
+                if prefix.contains("libplacebo")
+                    || text.contains("Failed executing hook")
+                    || text.contains("shaderc compile status 'error'")
+                {
+                    backend_errors.push(format!("[{prefix}] {text}"));
+                }
+            }
+        }
+        assert!(
+            backend_errors.is_empty(),
+            "unexpected mpv shader/libplacebo errors:\n{}",
+            backend_errors.join("\n")
+        );
 
         proxy.shutdown();
         unsafe { mpv::mpv_terminate_destroy(handle) };

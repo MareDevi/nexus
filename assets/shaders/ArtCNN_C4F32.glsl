@@ -1,4 +1,3 @@
-#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
 // Revised 03/07/26
 //
 // https://github.com/Artoriuz/ArtCNN
@@ -36,15 +35,9 @@
 //!COMPONENTS 4
 //!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *
 
-#ifdef GL_EXT_shader_explicit_arithmetic_types_float16
-#	define V4 f16vec4
-#	define M4 f16mat4
-#	define F float16_t
-#else
-#	define V4 vec4
-#	define M4 mat4
-#	define F float
-#endif
+#define V4 vec4
+#define M4 mat4
+#define F float
 
 const ivec2 ksize = ivec2(3, 3);
 const ivec2 offset = ksize / 2;
@@ -172,15 +165,9 @@ void hook() {
 //!COMPONENTS 4
 //!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *
 
-#ifdef GL_EXT_shader_explicit_arithmetic_types_float16
-#	define V4 f16vec4
-#	define M4 f16mat4
-#	define F float16_t
-#else
-#	define V4 vec4
-#	define M4 mat4
-#	define F float
-#endif
+#define V4 vec4
+#define M4 mat4
+#define F float
 
 const ivec2 ksize = ivec2(3, 3);
 const ivec2 offset = ksize / 2;
@@ -882,15 +869,9 @@ void hook() {
 //!COMPONENTS 4
 //!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *
 
-#ifdef GL_EXT_shader_explicit_arithmetic_types_float16
-#	define V4 f16vec4
-#	define M4 f16mat4
-#	define F float16_t
-#else
-#	define V4 vec4
-#	define M4 mat4
-#	define F float
-#endif
+#define V4 vec4
+#define M4 mat4
+#define F float
 
 const ivec2 ksize = ivec2(3, 3);
 const ivec2 offset = ksize / 2;
@@ -1592,15 +1573,9 @@ void hook() {
 //!COMPONENTS 4
 //!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *
 
-#ifdef GL_EXT_shader_explicit_arithmetic_types_float16
-#	define V4 f16vec4
-#	define M4 f16mat4
-#	define F float16_t
-#else
-#	define V4 vec4
-#	define M4 mat4
-#	define F float
-#endif
+#define V4 vec4
+#define M4 mat4
+#define F float
 
 const ivec2 ksize = ivec2(3, 3);
 const ivec2 offset = ksize / 2;
@@ -2302,15 +2277,9 @@ void hook() {
 //!COMPONENTS 4
 //!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *
 
-#ifdef GL_EXT_shader_explicit_arithmetic_types_float16
-#	define V4 f16vec4
-#	define M4 f16mat4
-#	define F float16_t
-#else
-#	define V4 vec4
-#	define M4 mat4
-#	define F float
-#endif
+#define V4 vec4
+#define M4 mat4
+#define F float
 
 const ivec2 ksize = ivec2(3, 3);
 const ivec2 offset = ksize / 2;
@@ -3012,15 +2981,9 @@ void hook() {
 //!COMPONENTS 4
 //!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *
 
-#ifdef GL_EXT_shader_explicit_arithmetic_types_float16
-#	define V4 f16vec4
-#	define M4 f16mat4
-#	define F float16_t
-#else
-#	define V4 vec4
-#	define M4 mat4
-#	define F float
-#endif
+#define V4 vec4
+#define M4 mat4
+#define F float
 
 const ivec2 ksize = ivec2(3, 3);
 const ivec2 offset = ksize / 2;
@@ -3723,15 +3686,9 @@ void hook() {
 //!COMPONENTS 4
 //!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *
 
-#ifdef GL_EXT_shader_explicit_arithmetic_types_float16
-#	define V4 f16vec4
-#	define M4 f16mat4
-#	define F float16_t
-#else
-#	define V4 vec4
-#	define M4 mat4
-#	define F float
-#endif
+#define V4 vec4
+#define M4 mat4
+#define F float
 
 const ivec2 ksize = ivec2(3, 3);
 const ivec2 offset = ksize / 2;
@@ -3911,18 +3868,12 @@ void hook() {
 //!BIND conv2d_6
 //!WIDTH LUMA.w 2.0 *
 //!HEIGHT LUMA.h 2.0 *
-//!COMPONENTS 4
+//!COMPONENTS 1
 //!WHEN OUTPUT.w LUMA.w / 1.3 > OUTPUT.h LUMA.h / 1.3 > *
 
-#ifdef GL_EXT_shader_explicit_arithmetic_types_float16
-#	define V4 f16vec4
-#	define M4 f16mat4
-#	define F float16_t
-#else
-#	define V4 vec4
-#	define M4 mat4
-#	define F float
-#endif
+#define V4 vec4
+#define M4 mat4
+#define F float
 
 void hook() {
     vec4 result = vec4(0.0, 0.0, 0.0, 1.0);
