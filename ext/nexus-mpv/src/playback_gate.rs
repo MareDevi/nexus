@@ -12,6 +12,7 @@ pub(crate) struct Gate {
     state: Mutex<State>,
     waiting: AtomicU64,
     submitted: AtomicU64,
+    failed: AtomicU64,
 }
 
 #[derive(Default)]
@@ -73,6 +74,18 @@ impl Gate {
         ticket != 0
             && ticket == self.ticket()
             && self.submitted.fetch_max(ticket, Ordering::AcqRel) < ticket
+    }
+
+    #[cfg(any(test, target_os = "linux"))]
+    pub fn fail(&self, ticket: u64) {
+        if ticket != 0 && self.ticket() == ticket {
+            self.failed.fetch_max(ticket, Ordering::AcqRel);
+        }
+    }
+
+    pub fn failed(&self, s: &State) -> bool {
+        s.started.is_some() && self.failed.load(Ordering::Acquire) == s.generation
+            && self.submitted.load(Ordering::Acquire) != s.generation
     }
 
     pub fn release(&self, s: &mut State, tag: SessionTag) -> bool {
@@ -145,6 +158,19 @@ mod tests {
         let mut s = g.lock();
         assert!(g.release(&mut s, tag));
         assert!(s.user_paused);
+    }
+
+    #[test]
+    fn stale_failure_cannot_abort_a_later_render() {
+        let g = Gate::default();
+        let tag = SessionTag::default();
+        g.begin(tag, false);
+        let old = g.ticket();
+        g.fail(old);
+        assert!(g.failed(&g.lock()));
+        g.switch(tag, false);
+        g.fail(old);
+        assert!(!g.failed(&g.lock()));
     }
 
     #[test]

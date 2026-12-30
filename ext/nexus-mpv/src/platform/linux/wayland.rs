@@ -93,6 +93,7 @@ mod paintable_imp {
         pub(super) output_state: Arc<Mutex<FrameOutputState>>,
         pub video_size: Cell<(i32, i32)>,
         pub frame_callbacks: RefCell<Vec<FrameCallbacks>>,
+        pub(super) pending_frame: RefCell<Option<(Arc<crate::playback_gate::Gate>, u64)>>,
     }
 
     #[glib::object_subclass]
@@ -145,6 +146,13 @@ mod paintable_imp {
                     texture,
                     &gtk::graphene::Rect::new(0.0, 0.0, 1.0, 1.0),
                 );
+            }
+            // Do not release playback just because GTK imported a DMA-BUF.
+            // Hidden widgets only snapshot the pending image after being mapped.
+            if width > 0.0 && height > 0.0
+                && let Some((gate, ticket)) = self.pending_frame.take()
+            {
+                gate.submit(ticket);
             }
             let time_ms = (glib::monotonic_time() / 1_000) as u32;
             for cb in self.frame_callbacks.take() {
@@ -256,6 +264,7 @@ impl DmabufPaintable {
     }
 
     pub fn clear(&self) {
+        self.imp().pending_frame.take();
         self.imp().hdr.take();
         self.imp().hdr_unavailable.set(false);
         {
@@ -727,7 +736,7 @@ fn init_wayland_mpv_on_realize(
         client.initial_shaders = initial_shaders;
     }
     let handle_arc = Arc::new(client);
-    let frame_client = handle_arc.clone();
+    let frame_gate = handle_arc.gate.clone();
     let frame_rx = proxy.frame_rx.clone();
     let frame_alive = Arc::clone(&alive);
     let widget_weak = container.downgrade();
@@ -740,8 +749,11 @@ fn init_wayland_mpv_on_realize(
             let Some(widget) = widget_weak.upgrade() else { break };
             let Some(paintable) = widget.imp().paintable.upgrade() else { break };
             let ticket = update.ticket;
+            let is_frame = matches!(&update.content, SurfaceContentUpdate::Frame(_));
             if paintable.apply_update(&widget, update) && ticket != 0 {
-                frame_client.submitted(ticket);
+                paintable.imp().pending_frame.replace(Some((frame_gate.clone(), ticket)));
+            } else if is_frame && ticket != 0 {
+                frame_gate.fail(ticket);
             }
         }
     });

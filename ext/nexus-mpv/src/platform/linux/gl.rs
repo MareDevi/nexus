@@ -436,8 +436,12 @@ fn render_mpv_frame(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
                 && flags & MPV_RENDER_UPDATE_FRAME != 0 && mpv::has_next_frame(live.render_ctx.0);
             let rc = mpv::mpv_render_context_render(live.render_ctx.0, params.as_mut_ptr());
             if rc >= 0 && present {
-                live.handle.submitted(ticket);
+                let gate = live.handle.gate.clone();
+                glib::idle_add_local_once(move || {
+                    gate.submit(ticket);
+                });
             } else if rc < 0 {
+                live.handle.gate.fail(ticket);
                 nexus_diagnostics::record(nexus_diagnostics::Event::log(
                     "mpv", "error", mpv::error_message(rc),
                 ));

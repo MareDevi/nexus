@@ -657,7 +657,9 @@ fn run_mpv_event_loop_inner(
                 },
             );
         }
-        let ev_ptr = unsafe { mpv::mpv_wait_event(handle.raw, 0.2) };
+        // GTK snapshots publish via atomics only, without retaining an mpv handle.
+        let timeout = if cfg!(target_os = "linux") && state.internal_hold { 0.016 } else { 0.2 };
+        let ev_ptr = unsafe { mpv::mpv_wait_event(handle.raw, timeout) };
         if ev_ptr.is_null() {
             continue;
         }
@@ -958,6 +960,18 @@ fn run_mpv_event_loop_inner(
                 if state.paused != gate.user_paused {
                     state.paused = gate.user_paused;
                     state_dirty = true;
+                }
+                if handle.gate.failed(&gate) {
+                    if !active_shaders.is_empty() {
+                        fallback = Some(Vec::new());
+                        ctx.emit("debug", json!({"kind":"setShaders","ok":false}));
+                    } else {
+                        drop(gate);
+                        handle.gate.cancel(Some(current_tag));
+                        ctx.emit("error", error_payload("renderContextFailed",
+                            "Video frame submission failed", current_tag));
+                    }
+                    continue;
                 }
                 if !gate.warned && start.elapsed() >= Duration::from_secs(30) {
                     gate.warned = true;
