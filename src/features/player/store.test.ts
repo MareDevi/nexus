@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { StateStore } from "nexus-native";
+import { DeviceInfo, StateStore } from "nexus-native";
 import {
   persistActiveSourceRef,
   reloadSourcesFromStore,
@@ -124,9 +124,11 @@ test("resolvePlayerShortcut maps Space, arrows, M, F, I, and Escape cleanly", ()
 });
 
 test("activeVisibleSkipSegment respects dismissal and playbackPreferences round-trips", () => {
+  const platform = DeviceInfo.platform();
+  const hwdec = platform === "windows" ? "d3d11va" : platform === "macos" ? "videotoolbox" : "vaapi";
   hydratePlaybackPreferences({
     separateWindow: true,
-    hwdec: "vaapi",
+    hwdec,
     subFontsDir: "/usr/share/fonts/anime",
     mpvConfigDir: "/home/maredevi/.config/mpv",
     autoPlayNext: true,
@@ -136,7 +138,7 @@ test("activeVisibleSkipSegment respects dismissal and playbackPreferences round-
   });
   expect(snapshotPlaybackPreferences()).toEqual({
     separateWindow: true,
-    hwdec: "vaapi",
+    hwdec,
     subFontsDir: "/usr/share/fonts/anime",
     mpvConfigDir: "/home/maredevi/.config/mpv",
     autoPlayNext: true,
