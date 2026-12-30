@@ -1,3 +1,4 @@
+import { appInfo } from "nsh";
 import { t } from "nsh/i18n";
 import { platformName } from "../platform";
 import type { FetchLike } from "../http";
@@ -19,7 +20,12 @@ import {
 const BANGUMI_API_BASE = "https://api.bgm.tv/v0";
 const BANGUMI_AUTH_URL = "https://bgm.tv/oauth/authorize";
 const BANGUMI_TOKEN_URL = "https://bgm.tv/oauth/access_token";
-const BANGUMI_USER_AGENT = `Nexus/1.0.0 (${platformName} Emby Client)`;
+const FALLBACK_CLIENT_VERSION = "1.0.0";
+
+function bangumiUserAgent(): string {
+  const version = appInfo().version?.trim().replace(/[\r\n]/g, "") || FALLBACK_CLIENT_VERSION;
+  return `Nexus/${version} (${platformName} Emby Client)`;
+}
 
 function toBangumiCollectionType(status: TrackerWatchStatus): number {
   switch (status) {
@@ -57,7 +63,7 @@ function bgmHeaders(token: string): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: "application/json",
     "Content-Type": "application/json",
-    "User-Agent": BANGUMI_USER_AGENT,
+    "User-Agent": bangumiUserAgent(),
   };
   if (token.trim()) {
     headers.Authorization = `Bearer ${token.trim()}`;
@@ -107,7 +113,7 @@ export const bangumiTracker: MediaTracker = {
       headers: {
         Accept: "application/json",
         "Content-Type": "application/json",
-        "User-Agent": BANGUMI_USER_AGENT,
+        "User-Agent": bangumiUserAgent(),
       },
       body: JSON.stringify({
         grant_type: "authorization_code",

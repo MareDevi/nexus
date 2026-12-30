@@ -1,8 +1,14 @@
+import { appInfo } from "nsh";
 import { t } from "nsh/i18n";
 import type { MediaServerKind } from "./types";
 
 const CLIENT_NAME = "Nexus";
-const CLIENT_VERSION = "1.0.0";
+const FALLBACK_CLIENT_VERSION = "1.0.0";
+
+function resolveClientVersion(): string {
+  const version = appInfo().version?.trim().replace(/"/g, "");
+  return version || FALLBACK_CLIENT_VERSION;
+}
 
 export function buildMediaBrowserAuthValue(
   deviceId: string,
@@ -15,7 +21,7 @@ export function buildMediaBrowserAuthValue(
     `Client="${CLIENT_NAME}"`,
     `Device="${safeDeviceName}"`,
     `DeviceId="${safeDeviceId}"`,
-    `Version="${CLIENT_VERSION}"`,
+    `Version="${resolveClientVersion()}"`,
   ];
   if (token && token.trim()) {
     parts.push(`Token="${token.trim()}"`);

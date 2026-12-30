@@ -1,3 +1,4 @@
+import { appInfo } from "nsh";
 import { expect, test } from "nsh/test";
 import { SecretStore } from "nexus-native";
 import type { FetchLike } from "../emby/client";
@@ -81,12 +82,13 @@ test("AniList, Bangumi, and MAL adapters match via ProviderIds and push progress
     },
   };
 
-  const calls: Array<{ url: string; method: string; body?: string }> = [];
+  const calls: Array<{ url: string; method: string; headers?: Record<string, string>; body?: string }> = [];
   const fakeFetch: FetchLike = async (url, init) => {
     const u = String(url);
     const method = init?.method ?? "GET";
+    const headers = (init?.headers ?? undefined) as Record<string, string> | undefined;
     const body = typeof init?.body === "string" ? init.body : undefined;
-    calls.push({ url: u, method, body });
+    calls.push({ url: u, method, headers, body });
 
     if (u === "https://graphql.anilist.co") {
       if (body?.includes("SaveMediaListEntry")) {
@@ -161,6 +163,9 @@ test("AniList, Bangumi, and MAL adapters match via ProviderIds and push progress
     fakeFetch,
   );
   expect(bgmSaved.status).toBe("watching");
+  const expectedVersion = appInfo().version?.trim().replace(/[\r\n]/g, "") || "1.0.0";
+  const bgmCall = calls.find((c) => c.url.startsWith("https://api.bgm.tv/"));
+  expect(bgmCall?.headers?.["User-Agent"]).toContain(`Nexus/${expectedVersion} `);
 
   const malMatch = await malTracker.matchItem(episodeItem, "tok-mal", fakeFetch);
   expect(malMatch?.remoteId).toBe("52991");

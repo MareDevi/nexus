@@ -1,3 +1,4 @@
+import { appInfo } from "nsh";
 import { t } from "nsh/i18n";
 import { expect, test } from "nsh/test";
 import {
@@ -56,12 +57,13 @@ test("normalizeServerUrl trims whitespace, strips trailing slash, and defaults h
   expect(() => normalizeServerUrl("   ")).toThrow(t("emby.addressRequired"));
 });
 
-test("buildEmbyAuthHeader includes dynamic device name and optional token", () => {
+test("buildEmbyAuthHeader includes dynamic device name, app version, and optional token", () => {
+  const expectedVersion = appInfo().version?.trim().replace(/"/g, "") || "1.0.0";
   expect(buildEmbyAuthHeader("dev-01", "maredevi-arch")).toBe(
-    'MediaBrowser Client="Nexus", Device="maredevi-arch", DeviceId="dev-01", Version="1.0.0"',
+    `MediaBrowser Client="Nexus", Device="maredevi-arch", DeviceId="dev-01", Version="${expectedVersion}"`,
   );
   expect(buildEmbyAuthHeader("dev-01", "maredevi-arch", "secret-tok")).toBe(
-    'MediaBrowser Client="Nexus", Device="maredevi-arch", DeviceId="dev-01", Version="1.0.0", Token="secret-tok"',
+    `MediaBrowser Client="Nexus", Device="maredevi-arch", DeviceId="dev-01", Version="${expectedVersion}", Token="secret-tok"`,
   );
 });
 
