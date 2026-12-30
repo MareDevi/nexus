@@ -24,10 +24,11 @@ export interface ConnectScreenProps {
 export function ConnectScreen(props: ConnectScreenProps) {
   const scanning = signal(false);
 
-  function handleLanScan() {
+  async function handleLanScan() {
+    if (scanning()) return;
     scanning.set(true);
     try {
-      const found = scanLanEmbyServers(600);
+      const found = await scanLanEmbyServers(600);
       if (found.length === 0) {
         toast(t("source.noneFound"));
       } else {
@@ -69,7 +70,7 @@ export function ConnectScreen(props: ConnectScreenProps) {
                 variant="outline"
                 size="sm"
                 disabled={scanning()}
-                onPress={handleLanScan}
+                onPress={() => void handleLanScan()}
               />
               <Button
                 style={transition()}

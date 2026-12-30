@@ -117,8 +117,8 @@ function clearCredential(server: EmbyServerConfig): void {
   }
 }
 
-export function scanLanMediaServers(timeoutMs = 800): DiscoveredEmbyServer[] {
-  const raw = LanDiscovery.discoverMediaServers(timeoutMs);
+export async function scanLanMediaServers(timeoutMs = 800): Promise<DiscoveredEmbyServer[]> {
+  const raw = await LanDiscovery.discoverMediaServers(timeoutMs);
   const found = parseDiscoveredServers(raw);
   discoveredServers.set(found);
   return found;

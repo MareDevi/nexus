@@ -149,10 +149,11 @@ export function AddServerDialog(props: AddServerDialogProps) {
     props.onOpenChange(false);
   }
 
-  function handleLanScan() {
+  async function handleLanScan() {
+    if (scanning()) return;
     scanning.set(true);
     try {
-      const found = scanLanEmbyServers(600);
+      const found = await scanLanEmbyServers(600);
       if (found.length === 0) {
         toast(t("source.noneFound"));
       } else {
@@ -245,7 +246,7 @@ export function AddServerDialog(props: AddServerDialogProps) {
                   variant="outline"
                   size="sm"
                   disabled={scanning() || connecting()}
-                  onPress={handleLanScan}
+                  onPress={() => void handleLanScan()}
                 />
               ) : null}
               <Button

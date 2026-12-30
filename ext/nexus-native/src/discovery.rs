@@ -11,85 +11,93 @@ pub struct LanDiscovery;
 #[module]
 impl LanDiscovery {
     /// Broadcasts an Emby discovery probe and returns a JSON array of raw server JSON objects.
-    pub fn discover_emby_servers(timeout_ms: u32) -> String {
-        let clamped_ms = timeout_ms.clamp(200, 3000);
-        let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else {
-            return "[]".to_owned();
-        };
-        if socket.set_broadcast(true).is_err() {
-            return "[]".to_owned();
-        }
-        let _ = socket.set_read_timeout(Some(Duration::from_millis(120)));
-        let _ = socket.send_to(b"who is EmbyServer?", "255.255.255.255:7359");
-
-        let deadline = Instant::now() + Duration::from_millis(u64::from(clamped_ms));
-        let mut buf = [0u8; 4096];
-        let mut raw_packets = Vec::new();
-
-        while Instant::now() < deadline {
-            match socket.recv_from(&mut buf) {
-                Ok((len, _addr)) => {
-                    if let Ok(text) = std::str::from_utf8(&buf[..len]) {
-                        raw_packets.push(text.to_owned());
-                    }
-                }
-                Err(_) => continue,
-            }
-        }
-
-        dedup_discovery_packets(&raw_packets)
+    pub async fn discover_emby_servers(timeout_ms: u32) -> String {
+        crate::blocking::run_on_thread(move || discover_emby_servers_sync(timeout_ms)).await
     }
 
     /// Broadcasts both Emby (`"who is EmbyServer?"`) and Jellyfin (`"who is JellyfinServer?"`)
     /// discovery probes over separate UDP sockets on port 7359, tagging each response with
     /// `"Kind": "emby"` or `"Kind": "jellyfin"`.
-    pub fn discover_media_servers(timeout_ms: u32) -> String {
-        let clamped_ms = timeout_ms.clamp(200, 3000);
-        let probes: [(&str, &[u8]); 2] = [
-            ("emby", b"who is EmbyServer?"),
-            ("jellyfin", b"who is JellyfinServer?"),
-        ];
-        let mut sockets: Vec<(&str, UdpSocket)> = Vec::new();
-        for (kind, payload) in probes {
-            if let Ok(sock) = UdpSocket::bind("0.0.0.0:0")
-                && sock.set_broadcast(true).is_ok()
-                && sock.set_nonblocking(true).is_ok()
-                && sock.send_to(payload, "255.255.255.255:7359").is_ok()
-            {
-                sockets.push((kind, sock));
-            }
-        }
-        if sockets.is_empty() {
-            return "[]".to_owned();
-        }
+    pub async fn discover_media_servers(timeout_ms: u32) -> String {
+        crate::blocking::run_on_thread(move || discover_media_servers_sync(timeout_ms)).await
+    }
+}
 
-        const MAX_DISCOVERY_PACKETS: usize = 128;
-        let deadline = Instant::now() + Duration::from_millis(u64::from(clamped_ms));
-        let mut buf = [0u8; 4096];
-        let mut tagged_packets: Vec<(&str, String)> = Vec::new();
+fn discover_emby_servers_sync(timeout_ms: u32) -> String {
+    let clamped_ms = timeout_ms.clamp(200, 3000);
+    let Ok(socket) = UdpSocket::bind("0.0.0.0:0") else {
+        return "[]".to_owned();
+    };
+    if socket.set_broadcast(true).is_err() {
+        return "[]".to_owned();
+    }
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(120)));
+    let _ = socket.send_to(b"who is EmbyServer?", "255.255.255.255:7359");
 
-        while Instant::now() < deadline && tagged_packets.len() < MAX_DISCOVERY_PACKETS {
-            let mut got_any = false;
-            for (kind, sock) in &sockets {
-                while tagged_packets.len() < MAX_DISCOVERY_PACKETS {
-                    match sock.recv_from(&mut buf) {
-                        Ok((len, _addr)) => {
-                            got_any = true;
-                            if let Ok(text) = std::str::from_utf8(&buf[..len]) {
-                                tagged_packets.push((*kind, text.to_owned()));
-                            }
-                        }
-                        Err(_) => break,
-                    }
+    let deadline = Instant::now() + Duration::from_millis(u64::from(clamped_ms));
+    let mut buf = [0u8; 4096];
+    let mut raw_packets = Vec::new();
+
+    while Instant::now() < deadline {
+        match socket.recv_from(&mut buf) {
+            Ok((len, _addr)) => {
+                if let Ok(text) = std::str::from_utf8(&buf[..len]) {
+                    raw_packets.push(text.to_owned());
                 }
             }
-            if !got_any {
-                std::thread::sleep(Duration::from_millis(15));
+            Err(_) => continue,
+        }
+    }
+
+    dedup_discovery_packets(&raw_packets)
+}
+
+fn discover_media_servers_sync(timeout_ms: u32) -> String {
+    let clamped_ms = timeout_ms.clamp(200, 3000);
+    let probes: [(&str, &[u8]); 2] = [
+        ("emby", b"who is EmbyServer?"),
+        ("jellyfin", b"who is JellyfinServer?"),
+    ];
+    let mut sockets: Vec<(&str, UdpSocket)> = Vec::new();
+    for (kind, payload) in probes {
+        if let Ok(sock) = UdpSocket::bind("0.0.0.0:0")
+            && sock.set_broadcast(true).is_ok()
+            && sock.set_nonblocking(true).is_ok()
+            && sock.send_to(payload, "255.255.255.255:7359").is_ok()
+        {
+            sockets.push((kind, sock));
+        }
+    }
+    if sockets.is_empty() {
+        return "[]".to_owned();
+    }
+
+    const MAX_DISCOVERY_PACKETS: usize = 128;
+    let deadline = Instant::now() + Duration::from_millis(u64::from(clamped_ms));
+    let mut buf = [0u8; 4096];
+    let mut tagged_packets: Vec<(&str, String)> = Vec::new();
+
+    while Instant::now() < deadline && tagged_packets.len() < MAX_DISCOVERY_PACKETS {
+        let mut got_any = false;
+        for (kind, sock) in &sockets {
+            while tagged_packets.len() < MAX_DISCOVERY_PACKETS {
+                match sock.recv_from(&mut buf) {
+                    Ok((len, _addr)) => {
+                        got_any = true;
+                        if let Ok(text) = std::str::from_utf8(&buf[..len]) {
+                            tagged_packets.push((*kind, text.to_owned()));
+                        }
+                    }
+                    Err(_) => break,
+                }
             }
         }
-
-        dedup_tagged_discovery_packets(&tagged_packets)
+        if !got_any {
+            std::thread::sleep(Duration::from_millis(15));
+        }
     }
+
+    dedup_tagged_discovery_packets(&tagged_packets)
 }
 
 fn dedup_discovery_packets(packets: &[String]) -> String {
