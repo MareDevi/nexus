@@ -8,12 +8,14 @@ export interface DanmakuClockState {
   position: number;
   paused: boolean;
   buffering: boolean;
+  internalHold?: boolean;
   rate: number;
 }
 
 export interface DanmakuSeekClockState {
   paused: boolean;
   buffering: boolean;
+  internalHold?: boolean;
   rate: number;
 }
 
@@ -102,7 +104,7 @@ export class DanmakuPlaybackSync {
     if (!this.target) return;
     this.target.command("syncClock", {
       position: clock.position,
-      paused: clock.paused || clock.buffering,
+      paused: clock.paused || clock.buffering || Boolean(clock.internalHold),
       rate: clock.rate,
       seek: false,
     });
@@ -123,13 +125,14 @@ export class DanmakuPlaybackSync {
       position,
       paused: clock.paused,
       buffering: clock.buffering,
+      internalHold: clock.internalHold,
       rate: clock.rate,
     };
 
     if (!this.target) return;
     this.target.command("syncClock", {
       position,
-      paused: clock.paused || clock.buffering,
+      paused: clock.paused || clock.buffering || Boolean(clock.internalHold),
       rate: clock.rate,
       seek: true,
     });
@@ -160,7 +163,7 @@ export class DanmakuPlaybackSync {
     if (this.lastClock) {
       this.target.command("syncClock", {
         position: this.lastClock.position,
-        paused: this.lastClock.paused || this.lastClock.buffering,
+        paused: this.lastClock.paused || this.lastClock.buffering || Boolean(this.lastClock.internalHold),
         rate: this.lastClock.rate,
         seek: true,
       });

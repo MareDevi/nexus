@@ -42,6 +42,7 @@ import {
   playerDismissedSkipKey,
   playerError,
   playerLoadGeneration,
+  playerInternalHold,
   playerOsdVisible,
   playerPaused,
   playerPlan,
@@ -933,6 +934,20 @@ test("stale MpvErrorEvent, MpvTracksEvent, MpvStateEvent, and MpvStatsEvent from
       ],
     });
     expect(playerSelectedAudioId()).toBe(1);
+
+    const frame = {
+      diagnosticId: diagId, loadGeneration: 2, renderGeneration: 3, position: 98,
+      duration: 1400, paused: false, eof: false, buffering: false, bufferPercent: 100,
+      cacheDuration: 10, volume: 100, muted: false, speed: 1,
+    };
+    applyMpvState({ ...frame, internalHold: true });
+    expect(playerInternalHold()).toBe(true);
+    expect(playerPosition()).toBe(80);
+    applyMpvState({ ...frame, renderGeneration: 2, internalHold: false });
+    expect(playerInternalHold()).toBe(true);
+    applyMpvState({ ...frame, position: 80.1, internalHold: false });
+    expect(playerInternalHold()).toBe(false);
+    expect(playerPosition()).toBe(80.1);
 
     // Stale stats event from generation 1 must be rejected
     const sampleW = 1920;

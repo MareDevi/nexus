@@ -100,6 +100,8 @@ import {
   playerDuration,
   playerError,
   playerLoadGeneration,
+  beginVideoLoad,
+  playerInternalHold,
   playerLoading,
   playerMuted,
   playerNextCountdown,
@@ -214,7 +216,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
     sendCommand("setShaders", { shaders: preset.shaders });
     setActivePlayerPopover(null);
     focusPlayerRoot();
-    if (!playerLoading() && !playerBuffering() && !playerError()) {
+    if (!playerLoading() && !playerInternalHold() && !playerBuffering() && !playerError()) {
       pauseCue.pulse(t("shaders.switchedCue", { name: shaderPresetDisplayName(preset) }));
     }
     pokePlayerOsd();
@@ -237,6 +239,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
     const loadKey = `${playbackDiagnosticId()}:${loadGeneration}`;
     if (lastLoadedKey === loadKey) return;
     lastLoadedKey = loadKey;
+    beginVideoLoad();
 
     surfaceRef.command("load", {
       diagnosticId: playbackDiagnosticId(),
@@ -336,6 +339,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
       position: untracked(playerPosition),
       paused: untracked(playerPaused),
       buffering: untracked(playerBuffering),
+      internalHold: untracked(playerInternalHold),
       rate: untracked(playerSpeed),
     });
   });
@@ -351,6 +355,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
       position: playerPosition(),
       paused,
       buffering,
+      internalHold: playerInternalHold(),
       rate,
     });
   });
@@ -422,7 +427,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
     playerPaused.set(nextPaused);
     sendCommand("setPaused", { paused: nextPaused });
     reportDiscretePlayerEvent(nextPaused ? "Pause" : "Unpause");
-    if (!playerLoading() && !playerBuffering() && !playerError()) {
+    if (!playerLoading() && !playerInternalHold() && !playerBuffering() && !playerError()) {
       pauseCue.pulse(nextPaused ? t("player.pauseLabel") : t("player.playLabel"));
     }
   }
@@ -441,6 +446,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
       danmakuSync.seek(clamped, {
         paused: playerPaused(),
         buffering: playerBuffering(),
+        internalHold: playerInternalHold(),
         rate: playerSpeed(),
       });
     }
@@ -461,6 +467,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
       danmakuSync.seek(clamped, {
         paused: playerPaused(),
         buffering: playerBuffering(),
+        internalHold: playerInternalHold(),
         rate: playerSpeed(),
       });
     }
@@ -573,7 +580,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
         item: playerCurrentItem(),
         server: activeBaseServer(),
         paused: playerPaused(),
-        loading: playerLoading(),
+        loading: playerLoading() || playerInternalHold(),
         error: playerError(),
         durationSeconds: playerDuration(),
         positionSeconds: playerPosition(),
@@ -660,7 +667,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
   const controls = overlayMotion(playerOsdVisible);
   const pauseCue = transientFeedbackMotion();
   const displayPos = computed(() => playerScrubPreview() ?? playerPosition());
-  const activeSkipSeg = computed(() => playerScrubPreview() === null ? activeVisibleSkipSegment(playerPosition()) : null);
+  const activeSkipSeg = computed(() => !playerInternalHold() && playerScrubPreview() === null ? activeVisibleSkipSegment(playerPosition()) : null);
 
   const skipPrompt = overlayMotion(() => !!activeSkipSeg() && playerNextCountdown() === null);
   const nextPrompt = overlayMotion(() => playerNextCountdown() !== null && !!playerNextEpisode());
@@ -851,7 +858,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
         onState={(ev) => applyMpvState(ev)}
         onTracks={(ev) => applyMpvTracks(ev)}
         onStats={(ev) => {
-          if (!applyMpvStats(ev)) return;
+          if (!applyMpvStats(ev) || playerInternalHold()) return;
           const action = dropWatchdog.evaluate({
             nowMs: Date.now(),
             droppedFrames: ev.droppedFrames,
@@ -959,7 +966,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
           </View>
         ) : null}
 
-        {!playerLoading() && !playerBuffering() && !playerError() && pauseCue.mounted() ? (
+        {!playerLoading() && !playerInternalHold() && !playerBuffering() && !playerError() && pauseCue.mounted() ? (
           <View style={pauseCue.style}>
             <Text style={pauseCue.textStyle}>{pauseCue.label()}</Text>
           </View>

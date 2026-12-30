@@ -169,6 +169,15 @@ export const playerSourceUnavailable = signal<{
   mediaSourceId: string;
   availableSourceIds: string[];
 } | null>(null);
+export const playerVideoPhase = signal<NonNullable<MpvStateEvent["videoPhase"]>>("ready");
+export const playerInternalHold = () => playerVideoPhase() !== "ready";
+let renderGeneration = 0;
+
+export function beginVideoLoad(): void {
+  renderGeneration = 0;
+  playerVideoPhase.set("waitingForFrame");
+}
+
 export const playerLoading = signal<boolean>(false);
 export const playerError = signal<string | null>(null);
 export const playerSkipSegments = signal<SkipSegment[]>([]);
@@ -245,6 +254,7 @@ export const playerRecoveryState = signal<RecoveryState>(createInitialRecoverySt
 export const playerRecoveryNotice = signal<string | null>(null);
 
 let activeTask: PlaybackTask | null = null;
+let reportingStarted = false;
 let activeReporter: PlaybackReporter | null = null;
 let activeTransportStreamId: string | null = null;
 let activeSubtitleDelayKey: SubtitleDelayBindingKey | null = null;
@@ -345,7 +355,7 @@ function startNextEpisodeCountdownIfNeeded(): void {
       playerNextCountdown.set(initial);
       return;
     }
-    if (playerPaused() || playerBuffering() || playerScrubPreview() !== null) return;
+    if (playerInternalHold() || playerPaused() || playerBuffering() || playerScrubPreview() !== null) return;
     remainingMs -= elapsed;
     if (remainingMs <= 0) void playNextEpisodeNow();
     else playerNextCountdown.set(Math.ceil(remainingMs / 1000));
@@ -409,7 +419,7 @@ export function pokePlayerOsd(delayMs = 2500): void {
   clearOsdHideTimer();
   osdHideTimer = setTimeout(() => {
     osdHideTimer = null;
-    if (osdFocused || playerPointerInOsd() || playerActivePopover() !== null || playerPaused() || playerScrubPreview() !== null) {
+    if (osdFocused || playerPointerInOsd() || playerActivePopover() !== null || playerInternalHold() || playerPaused() || playerScrubPreview() !== null) {
       return;
     }
     playerOsdVisible.set(false);
@@ -546,6 +556,7 @@ export function applyMpvStats(ev: MpvStatsEvent, nowMs = Date.now()): boolean {
   const item = playerCurrentItem();
   const unreliable =
     !task ||
+    playerInternalHold() ||
     playerPaused() ||
     playerScrubPreview() !== null ||
     playerRouteSwitching() ||
@@ -624,20 +635,41 @@ export function formatMpvErrorMessage(event: MpvErrorEvent): string {
 
 export function applyMpvState(ev: MpvStateEvent): void {
   if (endingSession || !playerPlan() || playerError() || !isCurrentPlaybackEvent(ev)) return;
+  if (ev.renderGeneration !== undefined) {
+    if (ev.renderGeneration < renderGeneration) return;
+    renderGeneration = ev.renderGeneration;
+  }
+  const heldForVideo = Boolean(ev.internalHold);
   const wasEof = playerEof();
-  playerPosition.set(ev.position);
+  if (!heldForVideo) playerPosition.set(ev.position);
+  playerVideoPhase.set(heldForVideo
+    ? ev.videoPhase === "switchingShaders" ? "switchingShaders" : "waitingForFrame"
+    : "ready");
   if (ev.duration > 0) {
     playerDuration.set(ev.duration);
   }
   const prevPaused = playerPaused();
   playerPaused.set(ev.paused);
-  playerEof.set(ev.eof);
+  if (!heldForVideo) playerEof.set(ev.eof);
   playerBuffering.set(ev.buffering);
   playerBufferPercent.set(ev.bufferPercent);
   playerCacheDuration.set(ev.cacheDuration);
   playerVolume.set(ev.volume);
   playerMuted.set(ev.muted);
   playerSpeed.set(ev.speed);
+  if (heldForVideo) {
+    lastSample = null;
+    return;
+  }
+  const startReporting = !reportingStarted && !ev.buffering ? activeReporter : null;
+  if (startReporting) {
+    reportingStarted = true;
+    void startReporting.start();
+    const item = playerCurrentItem();
+    if (item && !ev.paused && ev.duration > 0) {
+      void scrobblePlaybackEvent("start", item, Math.max(0, Math.min(100, ev.position / ev.duration * 100)));
+    }
+  }
 
   const recovery = playerRecoveryState();
   if (isActiveRecoveryPhase(recovery.phase)) {
@@ -655,7 +687,7 @@ export function applyMpvState(ev: MpvStateEvent): void {
     }
   }
 
-  if (prevPaused !== ev.paused) {
+  if (reportingStarted && !startReporting && prevPaused !== ev.paused) {
     void activeReporter?.reportEvent(ev.paused ? "Pause" : "Unpause");
     const activeItem = playerCurrentItem();
     if (activeItem && ev.duration > 0) {
@@ -1209,7 +1241,7 @@ export async function handlePlaybackInterruption(ev: MpvErrorEvent): Promise<voi
 }
 
 export function reportDiscretePlayerEvent(eventName: string): void {
-  void activeReporter?.reportEvent(eventName);
+  if (reportingStarted && !playerInternalHold()) void activeReporter?.reportEvent(eventName);
 }
 
 let playbackGeneration = 0;
@@ -1399,7 +1431,7 @@ export async function startPlaybackSession(
     );
     playerPosition.set(plan.startSeconds);
     playerDuration.set(plan.durationSeconds);
-    playerPaused.set(false);
+    playerPaused.set(Boolean(plan.startPaused));
     playerEof.set(false);
     playerBuffering.set(true);
     playerSelectedAudioId.set(plan.initialAudioMpvId);
@@ -1474,11 +1506,6 @@ export async function startPlaybackSession(
     );
 
     activeReporter = reporter;
-    void reporter.start();
-    if (plan.durationSeconds > 0) {
-      const startPct = Math.max(0, Math.min(100, (plan.startSeconds / plan.durationSeconds) * 100));
-      void scrobblePlaybackEvent("start", item, startPct);
-    }
     pokePlayerOsd();
     return plan;
   } catch (err) {
@@ -1531,7 +1558,7 @@ async function clearPlaybackSession(generation: number): Promise<void> {
   const prevPos = playerPosition();
   const prevDur = playerDuration();
   const prevSid = playbackDiagnosticId();
-  if (prevItem && prevDur > 0 && !endingSession) {
+  if (reportingStarted && prevItem && prevDur > 0 && !endingSession) {
     const stopPct = Math.max(0, Math.min(100, (prevPos / prevDur) * 100));
     void scrobblePlaybackEvent("stop", prevItem, stopPct);
   }
@@ -1551,6 +1578,7 @@ async function clearPlaybackSession(generation: number): Promise<void> {
   activeTask = null;
   const reporter = activeReporter;
   activeReporter = null;
+  reportingStarted = false;
   let stopped: Promise<void> | undefined;
   if (reporter) {
     if (task && !isSourceSessionAlive(task.sourceRef, task.accountGeneration)) {
@@ -1572,6 +1600,8 @@ async function clearPlaybackSession(generation: number): Promise<void> {
   playerLoading.set(false);
   playerCurrentItem.set(null);
   playerPlan.set(null);
+  renderGeneration = 0;
+  playerVideoPhase.set("ready");
   playerActiveSource.set(null);
   playerLoadGeneration.set(0);
   playerSourceUnavailable.set(null);

@@ -7,6 +7,9 @@ export interface MpvStateEvent {
   duration: number;
   paused: boolean;
   playing?: boolean;
+  internalHold?: boolean;
+  renderGeneration?: number;
+  videoPhase?: "waitingForFrame" | "switchingShaders" | "ready";
   eof: boolean;
   buffering: boolean;
   bufferPercent: number;

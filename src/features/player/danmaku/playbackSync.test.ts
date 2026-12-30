@@ -131,3 +131,17 @@ test("deduplicates immediate echo seeks at the same position and resets on clear
   sync.seek(90.0, { paused: false, buffering: false, rate: 1.0 });
   expect(overlay.calls.length).toBe(4);
 });
+
+test("render holds freeze a late overlay, seeks and ticks until the actual frame", () => {
+  const overlay = createMockOverlay();
+  const sync = new DanmakuPlaybackSync();
+  const clock = { position: 80, paused: false, buffering: false, internalHold: true, rate: 1 };
+  sync.loadList(1, SAMPLE_COMMENTS, clock);
+  sync.attach(overlay.target);
+  sync.seek(85, clock);
+  sync.syncClock({ ...clock, position: 85 });
+  sync.syncClock({ ...clock, position: 85.1, internalHold: false });
+  const ticks = overlay.calls.filter(c => c.name === "syncClock");
+  expect(ticks.map(c => c.args.paused)).toEqual([true, true, true, false]);
+  expect(ticks[3]?.args.position).toBe(85.1);
+});
