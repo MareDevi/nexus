@@ -579,7 +579,7 @@ mod tests {
             sizes.send((640, 360)).unwrap();
             let _ = notify.try_send(());
             let tag = SessionTag::default();
-            player.gate.begin(tag, false);
+            let generation = player.gate.begin(tag, false);
             let result = (|| -> Result<()> {
                 unsafe {
                     run_command(h, &["loadfile", "av://lavfi:testsrc2=size=320x180"])?;
@@ -595,6 +595,9 @@ mod tests {
                     let deadline = Instant::now() + Duration::from_secs(120);
                     loop {
                         let ev = unsafe { &*mpv_wait_event(h, 0.05) };
+                        if ev.event_id == MPV_EVENT_FILE_LOADED {
+                            player.gate.arm(generation);
+                        }
                         let mut gate = player.gate.lock();
                         if ev.event_id == MPV_EVENT_PLAYBACK_RESTART {
                             gate.restarted = true;

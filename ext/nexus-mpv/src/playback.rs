@@ -95,12 +95,16 @@ impl HandlePtr {
     // or changing the user's OSD text. This overlay is scoped to our client.
     pub(crate) fn redraw_after_switch(&self, generation: u64) {
         if self.gate.arm(generation) {
-            let result = unsafe {
-                mpv::run_command(self.raw, &["osd-overlay", "7922", "ass-events", ""])
-            };
-            if let Err(err) = result {
-                record(Event::log("mpv", "warn", format!("Shader redraw failed: {err}")));
-            }
+            self.request_redraw();
+        }
+    }
+
+    fn request_redraw(&self) {
+        let result = unsafe {
+            mpv::run_command(self.raw, &["osd-overlay", "7922", "ass-events", ""])
+        };
+        if let Err(err) = result {
+            record(Event::log("mpv", "warn", format!("Shader redraw failed: {err}")));
         }
     }
 
@@ -767,6 +771,9 @@ fn run_mpv_event_loop_inner(
             }
             MPV_EVENT_FILE_LOADED => {
                 loaded = true;
+                if state.internal_hold {
+                    handle.gate.arm(state.render_generation);
+                }
                 record(Event::new("mpv.loaded", current_tag.diagnostic_id));
                 if let Ok(mut slot) = pending_after_load.lock()
                     && let Some(sel) = slot.take()
@@ -815,6 +822,12 @@ fn run_mpv_event_loop_inner(
                 let mut gate = handle.gate.lock();
                 if gate.tag == current_tag {
                     gate.restarted = true;
+                    // A short file may have rendered before FILE_LOADED was dequeued.
+                    if gate.started.is_some() && !gate.audio_only
+                        && !handle.gate.is_submitted(gate.generation) {
+                        drop(gate);
+                        handle.request_redraw();
+                    }
                 }
             }
             MPV_EVENT_END_FILE => {

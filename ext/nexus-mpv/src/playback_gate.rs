@@ -31,7 +31,7 @@ impl Gate {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn begin(&self, tag: SessionTag, paused: bool) {
+    pub fn begin(&self, tag: SessionTag, paused: bool) -> u64 {
         let mut s = self.lock();
         *s = State {
             generation: s.generation + 1,
@@ -40,7 +40,9 @@ impl Gate {
             started: Some(Instant::now()),
             ..Default::default()
         };
-        self.waiting.store(s.generation, Ordering::Release);
+        // An outgoing file may still repaint while loadfile is replacing it.
+        self.waiting.store(0, Ordering::Release);
+        s.generation
     }
 
     pub fn switch(&self, tag: SessionTag, paused: bool) -> Option<u64> {
@@ -80,6 +82,10 @@ impl Gate {
         self.waiting.load(Ordering::Acquire)
     }
 
+    pub fn is_submitted(&self, ticket: u64) -> bool {
+        ticket != 0 && self.submitted.load(Ordering::Acquire) == ticket
+    }
+
     pub fn submit(&self, ticket: u64) -> bool {
         ticket != 0
             && ticket == self.ticket()
@@ -94,15 +100,16 @@ impl Gate {
     }
 
     pub fn failed(&self, s: &State) -> bool {
-        s.started.is_some() && self.failed.load(Ordering::Acquire) == s.generation
-            && self.submitted.load(Ordering::Acquire) != s.generation
+        s.started.is_some()
+            && self.failed.load(Ordering::Acquire) == s.generation
+            && !self.is_submitted(s.generation)
     }
 
     pub fn release(&self, s: &mut State, tag: SessionTag) -> bool {
         if s.tag != tag
             || s.started.is_none()
             || !s.restarted
-            || (!s.audio_only && self.submitted.load(Ordering::Acquire) != s.generation)
+            || (!s.audio_only && !self.is_submitted(s.generation))
         {
             return false;
         }
@@ -121,7 +128,9 @@ mod tests {
         for frame_first in [true, false] {
             let g = Gate::default();
             let tag = SessionTag::default();
-            g.begin(tag, false);
+            let ticket = g.begin(tag, false);
+            assert!(!g.submit(ticket));
+            assert!(g.arm(ticket));
             let mut s = g.lock();
             if frame_first {
                 assert!(g.submit(g.ticket()));
@@ -142,9 +151,9 @@ mod tests {
         let old = SessionTag::default();
         let mut new = old;
         new.load_generation += 1;
-        g.begin(old, false);
+        assert!(g.arm(g.begin(old, false)));
         let stale = g.ticket();
-        g.begin(new, true);
+        assert!(g.arm(g.begin(new, true)));
         g.cancel(Some(old));
         assert!(!g.submit(stale));
         let ticket = g.ticket();
@@ -177,7 +186,7 @@ mod tests {
     fn stale_failure_cannot_abort_a_later_render() {
         let g = Gate::default();
         let tag = SessionTag::default();
-        g.begin(tag, false);
+        assert!(g.arm(g.begin(tag, false)));
         let old = g.ticket();
         g.fail(old);
         assert!(g.failed(&g.lock()));
