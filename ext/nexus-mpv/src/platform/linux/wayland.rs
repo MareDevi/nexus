@@ -40,7 +40,8 @@ use super::wl_proxy::{FrameCallbacks, SurfaceContentUpdate, SurfaceUpdate, WlPro
 pub(crate) unsafe fn configure_wayland_output(handle: *mut mpv_handle) {
     unsafe {
         let _ = mpv::set_option_str(handle, "vo", "gpu-next");
-        let _ = mpv::set_option_str(handle, "gpu-context", "wayland");
+        // Prefer Vulkan for 10-bit/16-bit HDR swapchains, falling back to EGL.
+        let _ = mpv::set_option_str(handle, "gpu-context", "waylandvk,wayland");
         // Target-based hints can convert SDR to PQ on an HDR-capable display.
         let _ = mpv::set_option_str(handle, "target-colorspace-hint-mode", "source");
         // GTK owns the viewport. Let mpv letterbox inside the full DMA-BUF
@@ -829,4 +830,90 @@ fn teardown_wayland_mpv(
                 mpv::mpv_terminate_destroy(live.handle.0);
             }
         });
+}
+
+#[cfg(test)]
+mod vulkan_probe_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    #[ignore = "requires live Wayland + Vulkan display; run with --ignored --nocapture"]
+    fn waylandvk_delivers_high_bit_depth_pq_frame_through_wl_proxy() {
+        if std::env::var("WAYLAND_DISPLAY").is_err() {
+            return;
+        }
+        gtk::init().expect("gtk init");
+        let display = gdk::Display::default().expect("gdk display");
+        let allowed = collect_allowed_dmabuf_formats(&display);
+        assert!(!allowed.is_empty(), "no dmabuf formats advertised by GTK");
+
+        let mut proxy = WlProxySession::spawn_for_session(allowed, 0).expect("spawn wl-proxy");
+        assert!(proxy.arm_wayland_display());
+        let _ = proxy.viewport_tx.send((640, 360, 1.0));
+
+        mpv::ensure_c_numeric_locale();
+        let handle = unsafe { mpv::mpv_create() };
+        assert!(!handle.is_null());
+        unsafe {
+            configure_wayland_output(handle);
+            let _ = mpv::set_option_str(handle, "ao", "null");
+            let _ = mpv::set_option_str(handle, "idle", "yes");
+            let rc = mpv::mpv_initialize(handle);
+            assert!(rc >= 0, "mpv_initialize failed: {}", mpv::error_message(rc));
+            mpv::run_command(
+                handle,
+                &[
+                    "loadfile",
+                    "av://lavfi:color=c=gray:s=320x180:d=2,format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc",
+                ],
+            )
+            .expect("load synthetic PQ HDR video");
+        }
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(6);
+        let mut pq_frames = 0u32;
+        let mut resized_frame = false;
+        let mut depth = 0;
+        let mut fourcc_str = String::new();
+        while std::time::Instant::now() < deadline {
+            let Ok(update) = proxy.frame_rx.recv_deadline(deadline) else {
+                break;
+            };
+            if let Some(cb) = update.frame_callbacks {
+                cb.done((glib::monotonic_time() / 1000) as u32);
+            }
+            if let SurfaceContentUpdate::Frame(frame) = update.content {
+                let bytes = frame.format.to_le_bytes();
+                fourcc_str = String::from_utf8_lossy(&bytes).into_owned();
+                depth = bit_depth_for_drm_fourcc(frame.format, frame.rec2100_pq);
+                if pq_frames == 0 {
+                    eprintln!(
+                        "waylandvk frame: {}x{} fourcc={} modifier={:#x} rec2100_pq={} depth={}",
+                        frame.width, frame.height, fourcc_str, frame.modifier, frame.rec2100_pq, depth
+                    );
+                }
+                if frame.rec2100_pq {
+                    pq_frames += 1;
+                    if pq_frames == 5 {
+                        let _ = proxy.viewport_tx.send((800, 450, 1.0));
+                    }
+                    if pq_frames >= 8 && frame.width == 800 && frame.height == 450 {
+                        resized_frame = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        proxy.shutdown();
+        unsafe { mpv::mpv_terminate_destroy(handle) };
+
+        assert!(pq_frames >= 8, "expected continuous rec2100_pq frames, got {pq_frames}");
+        assert!(resized_frame, "expected resized 800x450 waylandvk frame");
+        assert!(
+            depth >= 10,
+            "expected >= 10-bit PQ frame from waylandvk, got {depth}-bit ({fourcc_str})"
+        );
+    }
 }
