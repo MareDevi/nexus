@@ -1,4 +1,4 @@
-import { cardFeedback, duration, posterInnerStyle, reducedMotion, transition } from "../../theme/motion";
+import { cardFeedback, posterHoverMotion, reducedMotion, springs, transition } from "../../theme/motion";
 import { mediaLayout, posterHeight } from "../../theme/media";
 import { Image, signal, Text, View, windowSize } from "nsh";
 import type { MediaCard, SourceIdentity } from "../../sources/catalog";
@@ -13,12 +13,15 @@ export type { PosterOrigin, PosterPair, PosterRoute };
 
 export function posterTransition(key: string | undefined, direction: "enter" | "return") {
   if (!key || reducedMotion()) return {};
+  const spring = direction === "return" ? springs.spatial.returnFast : springs.spatial.standard;
   return {
     sharedElement: key,
     sharedResize: "scale",
     sharedTransition: {
-      type: "easeOut",
-      duration: direction === "return" ? duration.posterReturn : duration.posterEnter,
+      type: "spring",
+      stiffness: spring.stiffness,
+      damping: spring.damping,
+      mass: spring.mass,
     },
   } as const;
 }
@@ -62,6 +65,7 @@ export function PosterTile(props: PosterTileProps) {
   const ready = key ? signal(previous?.key === key && previous.image === imageUrl) : undefined;
   const hovered = signal(false);
   const pressed = signal(false);
+  const hoverMotion = posterHoverMotion(hovered, pressed);
 
   function open() {
     hovered.set(false);
@@ -116,7 +120,7 @@ export function PosterTile(props: PosterTileProps) {
           <Image
             src={imageUrl}
             class="object-cover"
-            style={{ width: width(), height: height(), ...posterInnerStyle(hovered(), pressed()) }}
+            style={{ width: width(), height: height(), ...hoverMotion.style }}
             onLoad={ready ? () => ready.set(true) : undefined}
             onError={ready ? () => ready.set(false) : undefined}
           />

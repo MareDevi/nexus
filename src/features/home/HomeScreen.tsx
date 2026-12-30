@@ -1,18 +1,22 @@
 import {
+  animateLocalLayout,
   cardFeedback,
   heroBackdropMask,
   heroDotFillStyle,
   heroDotStyle,
   heroDotTrackStyle,
   heroMotion,
+  reducedMotion,
+  scrollHeroMotion,
   transition,
 } from "../../theme/motion";
 import { heroBannerHeight, notifyPageScroll, uiLayout } from "../../theme/layout";
 import { t } from "nsh/i18n";
 import { mediaLayout } from "../../theme/media";
-import { Image, Scroll, Text, View, cleanup, effect, lifecycle, signal, windowSize } from "nsh";
+import { Image, Scroll, Text, View, cleanup, createAnimatedValue, effect, lifecycle, signal, windowSize, type AnimatedValue, type ViewRef } from "nsh";
 import { createHeroCarouselController } from "./heroCarousel";
 import { Button, PopoverContent, Switch } from "nsh-shadcn";
+import { AmbientGlow } from "../../components/AmbientGlow";
 import { HomeSkeleton } from "../../components/media/MediaSkeletons";
 import { MotionPopover } from "../../components/MotionPopover";
 import {
@@ -49,6 +53,7 @@ function runtimeLabel(seconds?: number): string {
 }
 
 export interface HomeScreenProps extends PosterNavigation {
+  scrollY?: AnimatedValue;
   onSelectLibrary: (libraryId?: string) => void;
   onSelectSmartCategory?: (category: SmartCategory) => void;
   onPlayItem: (id: string, targetSource?: SourceIdentity) => void;
@@ -70,8 +75,10 @@ export function HomeScreen(props: HomeScreenProps) {
   const heroIndex = signal(browsePosition.hero);
   const heroDirection = signal<-1 | 0 | 1>(0);
   const manageShelvesOpen = signal(false);
+  let shelvesContainerRef: ViewRef | null = null;
 
   function handleToggleHomeShelf(libraryId: string, visible: boolean) {
+    animateLocalLayout(shelvesContainerRef);
     setHomeLibraryVisible(libraryId, visible);
     if (visible && !homeShelves().some((s) => s.view.Id === libraryId)) {
       void loadHomeFeed(true);
@@ -163,6 +170,9 @@ export function HomeScreen(props: HomeScreenProps) {
     return list[heroIndex() % list.length] ?? list[0];
   };
 
+  const scrollY = props.scrollY ?? createAnimatedValue(browsePosition.home);
+  const heroScroll = scrollHeroMotion(scrollY, heroHeight);
+
   const heroAnim = heroMotion(
     () => activeHero()?.id,
     () => activeHero()?.image("hero") ?? null,
@@ -174,6 +184,7 @@ export function HomeScreen(props: HomeScreenProps) {
       style={{ flex: 1 }}
       contentStyle={{ width: "100%" }}
       smoothWheel
+      scrollValue={scrollY}
       contentOffset={{ y: browsePosition.home }}
       onScroll={e => {
         browsePosition.home = e.offset.y;
@@ -186,7 +197,12 @@ export function HomeScreen(props: HomeScreenProps) {
         {showHomeSkeleton() ? (
           <HomeSkeleton />
         ) : (
-          <View class="w-full gap-8">
+          <View
+            ref={(r) => {
+              shelvesContainerRef = r;
+            }}
+            class="w-full gap-8"
+          >
             {activeHero() ? (
               (() => {
                 const item = activeHero()!;
@@ -215,37 +231,56 @@ export function HomeScreen(props: HomeScreenProps) {
                       overflow: "hidden",
                     }}
                   >
-                    {heroAnim.outgoingBackdrop() ? (
-                      <Image
-                        src={heroAnim.outgoingBackdrop()!}
-                        class="object-cover"
-                        style={{
-                          position: "absolute",
-                          top: 0,
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          ...heroAnim.outgoingBackgroundStyle(),
-                          maskImage: heroBackdropMask,
-                        }}
-                      />
-                    ) : null}
+                    <View
+                      class="inset-0"
+                      style={{
+                        position: "absolute",
+                        pointerEvents: "none",
+                        ...(reducedMotion()
+                          ? {}
+                          : {
+                              opacity: heroScroll.backdropOpacity,
+                              transform: [
+                                { translateY: heroScroll.backdropTranslateY },
+                                { scale: heroScroll.backdropScale },
+                              ],
+                            }),
+                      }}
+                    >
+                      {heroAnim.outgoingBackdrop() ? (
+                        <Image
+                          src={heroAnim.outgoingBackdrop()!}
+                          class="object-cover"
+                          style={{
+                            position: "absolute",
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            ...heroAnim.outgoingBackgroundStyle(),
+                            maskImage: heroBackdropMask,
+                          }}
+                        />
+                      ) : null}
 
-                    {backdropUrl ? (
-                      <Image
-                        src={backdropUrl}
-                        class="object-cover"
-                        style={{
-                          position: "absolute",
-                          top: 0,
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          ...heroAnim.backgroundStyle(),
-                          maskImage: heroBackdropMask,
-                        }}
-                      />
-                    ) : null}
+                      {backdropUrl ? (
+                        <Image
+                          src={backdropUrl}
+                          class="object-cover"
+                          style={{
+                            position: "absolute",
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            ...heroAnim.backgroundStyle(),
+                            maskImage: heroBackdropMask,
+                          }}
+                        />
+                      ) : null}
+                    </View>
+
+                    <AmbientGlow />
 
                     <View
                       style={{
@@ -482,6 +517,7 @@ export function HomeScreen(props: HomeScreenProps) {
                               variant="ghost"
                               size="sm"
                               onPress={() => {
+                                animateLocalLayout(shelvesContainerRef);
                                 showAllHomeLibraries();
                                 void loadHomeFeed(true);
                               }}

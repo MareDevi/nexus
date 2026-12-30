@@ -1,4 +1,4 @@
-import { overlayMotion, reducedMotion, scrubTrackStyle, transientFeedbackMotion, transition } from "../../theme/motion";
+import { overlayMotion, reducedMotion, scrubTrackMotion, transientFeedbackMotion, transition } from "../../theme/motion";
 import { uiLayout } from "../../theme/layout";
 import { computeBufferSegment } from "./bufferBar";
 import { MotionPopover } from "../../components/MotionPopover";
@@ -705,6 +705,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
 
   const controls = overlayMotion(playerOsdVisible);
   const pauseCue = transientFeedbackMotion();
+  const scrubMotion = scrubTrackMotion(() => playerScrubPreview() !== null);
   const displayPos = computed(() => playerScrubPreview() ?? playerPosition());
   const activeSkipSeg = computed(() => !playerInternalHold() && playerScrubPreview() === null ? activeVisibleSkipSegment(playerPosition()) : null);
 
@@ -1347,7 +1348,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
                     height: uiLayout.playerBuffer.trackHeight,
                     borderRadius: uiLayout.playerBuffer.trackRadius,
                     pointerEvents: "none",
-                    ...scrubTrackStyle(playerScrubPreview() !== null),
+                    ...scrubMotion.style,
                   }}
                 />
               ) : null}

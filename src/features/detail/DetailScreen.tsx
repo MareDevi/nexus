@@ -1,4 +1,4 @@
-import { contentMotion, favoriteAccentMotion, staggeredReveal, transition } from "../../theme/motion";
+import { contentMotion, detailHeroBackdropStyle, dialogPanelMotion, favoriteAccentMotion, reducedMotion, scrollHeroMotion, staggeredReveal, transition } from "../../theme/motion";
 import { heroBannerHeight, notifyPageScroll, uiLayout } from "../../theme/layout";
 import { MotionDialog } from "../../components/MotionDialog";
 import { MotionPopover } from "../../components/MotionPopover";
@@ -7,7 +7,7 @@ import { sources as sourceAdapters } from "../../sources";
 import type { SourceIdentity } from "../../sources/catalog";
 import { similarCards } from "../media/catalog";
 import { mediaLayout } from "../../theme/media";
-import { Image, Scroll, Text, View, signal, windowSize } from "nsh";
+import { Image, Scroll, Text, View, createAnimatedValue, signal, windowSize, type AnimatedValue } from "nsh";
 import {
   Button,
   Input,
@@ -94,6 +94,7 @@ import { resolveInitialEpisodeSelection } from "./episodeDetailTarget";
 export interface DetailScreenProps {
   animateEntry: boolean;
   poster?: PosterPair;
+  scrollY?: AnimatedValue;
   onOpenDetail: (
     itemId: string,
     section?: string,
@@ -169,6 +170,9 @@ export function DetailScreen(props: DetailScreenProps) {
   const entrance = contentMotion(() => detailItem()?.Id, props.animateEntry && !pair);
   const reveal = staggeredReveal(3, props.animateEntry && !!pair);
   const favAccent = favoriteAccentMotion(() => detailItem()?.Id);
+  const scrollY = props.scrollY ?? createAnimatedValue(0);
+  const heroScroll = scrollHeroMotion(scrollY, () => heroBannerHeight(windowSize().height));
+  const compareDialogMotion = dialogPanelMotion(() => Boolean(compareExpanded()));
 
   async function handleToggleFavorite() {
     const targetId = detailItem()?.Id;
@@ -189,6 +193,7 @@ export function DetailScreen(props: DetailScreenProps) {
       style={{ flex: 1, ...entrance }}
       contentStyle={{ width: "100%" }}
       smoothWheel
+      scrollValue={scrollY}
       onScroll={(e) => {
         notifyPageScroll();
         props.onScrolledChange?.(e.offset.y > uiLayout.scrollThreshold);
@@ -417,20 +422,28 @@ export function DetailScreen(props: DetailScreenProps) {
                   }}
                 >
                   {backdropUrl ? (
-                    <Image
-                      src={backdropUrl}
-                      class="object-cover"
+                    <View
+                      class="inset-0"
                       style={{
                         position: "absolute",
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        opacity: 0.56,
-                        maskImage:
-                          "linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.88) 45%, rgba(0,0,0,0.35) 78%, rgba(0,0,0,0) 100%)",
+                        pointerEvents: "none",
+                        ...(reducedMotion()
+                          ? {}
+                          : {
+                              opacity: heroScroll.backdropOpacity,
+                              transform: [
+                                { translateY: heroScroll.backdropTranslateY },
+                                { scale: heroScroll.backdropScale },
+                              ],
+                            }),
                       }}
-                    />
+                    >
+                      <Image
+                        src={backdropUrl}
+                        class="object-cover"
+                        style={detailHeroBackdropStyle}
+                      />
+                    </View>
                   ) : null}
 
                   <View
@@ -692,7 +705,10 @@ export function DetailScreen(props: DetailScreenProps) {
                             })}
                             onOpenChange={(open) => compareExpanded.set(open)}
                           >
-                            <View class="w-full max-w-2xl rounded-xl border border-border bg-card p-6 gap-4 shadow-lg">
+                            <View
+                              class="w-full max-w-2xl rounded-xl border border-border bg-card p-6 gap-4 shadow-lg"
+                              style={{ ...compareDialogMotion.style(), pointerEvents: "auto" }}
+                            >
                               <View class="flex-row items-center justify-between gap-3">
                                 <View class="flex-1 min-w-0 gap-0.5">
                                   <Text class="text-foreground font-semibold text-base line-clamp-1">

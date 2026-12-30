@@ -1,6 +1,6 @@
-import { reducedMotion, transition } from "../theme/motion";
+import { navMotionStyle, reducedMotion, scrollNavMotion, transition } from "../theme/motion";
 import { t } from "nsh/i18n";
-import { Text, View } from "nsh";
+import { computed, Text, View, type AnimatedValue } from "nsh";
 import { Tab, Tabs } from "nsh/base";
 import { Button } from "nsh-shadcn";
 import { NexusBrand } from "./NexusBrand";
@@ -13,6 +13,8 @@ export interface FloatingNavProps {
   route: TopRoute;
   overlay?: boolean;
   scrolled?: boolean;
+  scrollY?: AnimatedValue;
+  solidBackdrop?: boolean;
   showBack?: boolean;
   settingsOpen?: boolean;
   onBack?: () => void;
@@ -24,11 +26,22 @@ export interface FloatingNavProps {
 }
 
 export function FloatingNav(props: FloatingNavProps) {
-  const showBackdrop = () => !props.overlay || Boolean(props.scrolled);
+  const scrollDriven = computed(() => (props.scrollY ? scrollNavMotion(props.scrollY) : null));
+  const useAnimatedBackdrop = () =>
+    Boolean(props.overlay && !props.solidBackdrop && scrollDriven() && !reducedMotion());
+  const showStaticBackdrop = () =>
+    !useAnimatedBackdrop() && (!props.overlay || Boolean(props.solidBackdrop) || Boolean(props.scrolled));
+  const navTransform = () => {
+    const driven = scrollDriven();
+    return props.overlay && driven
+      ? navMotionStyle(driven.navTranslateY, driven.navBgOpacity).transform
+      : [];
+  };
+
   return (
     <View
       class={
-        showBackdrop()
+        showStaticBackdrop()
           ? "w-full px-8 py-4 bg-background/90 border-b border-border"
           : "w-full px-8 py-4"
       }
@@ -42,6 +55,7 @@ export function FloatingNav(props: FloatingNavProps) {
               zIndex: 20,
               flexDirection: "row",
               alignItems: "center",
+              transform: navTransform(),
               ...transition("background-color, border-color, opacity"),
             }
           : {
@@ -51,6 +65,17 @@ export function FloatingNav(props: FloatingNavProps) {
             }
       }
     >
+      {useAnimatedBackdrop() && scrollDriven() ? (
+        <View
+          class="inset-0 bg-background border-b border-border"
+          style={{
+            position: "absolute",
+            pointerEvents: "none",
+            opacity: scrollDriven()!.navBgOpacity,
+          }}
+        />
+      ) : null}
+
       {/* Left slot: flex: 1 keeps center nav pill pixel-exact centered */}
       <View class="flex-1 flex-row items-center justify-start gap-2">
         {props.showBack || props.route === "settings" ? (

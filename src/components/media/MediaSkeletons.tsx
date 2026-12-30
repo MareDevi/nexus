@@ -1,5 +1,6 @@
 import { View, windowSize } from "nsh";
 import { Skeleton } from "nsh-shadcn";
+import { ShimmerOverlay } from "../AmbientGlow";
 import { heroBannerHeight, uiLayout } from "../../theme/layout";
 import { mediaLayout, posterHeight, visibleCards } from "../../theme/media";
 
@@ -76,9 +77,10 @@ export function HomeSkeleton() {
   return (
     <View class="w-full gap-9">
       <View
-        class="w-full bg-muted/20 justify-end px-8 pb-12"
-        style={{ height: heroH() }}
+        class="w-full bg-muted/20 justify-end px-8 pb-12 overflow-hidden"
+        style={{ height: heroH(), position: "relative" }}
       >
+        <ShimmerOverlay />
         <View class="w-full gap-3.5">
           <Skeleton
             class="rounded-sm"
@@ -168,9 +170,10 @@ export function DetailSkeleton() {
   return (
     <View class="w-full gap-9">
       <View
-        class="w-full bg-muted/20 justify-end px-8 pt-24 pb-10 gap-6"
-        style={{ minHeight: heroH() }}
+        class="w-full bg-muted/20 justify-end px-8 pt-24 pb-10 gap-6 overflow-hidden"
+        style={{ minHeight: heroH(), position: "relative" }}
       >
+        <ShimmerOverlay />
         <View class="flex-row items-end gap-7">
           <Skeleton
             class="rounded-md shrink-0"

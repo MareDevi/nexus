@@ -1,5 +1,5 @@
 import { MotionDialog } from "../../components/MotionDialog";
-import { dialogPanelMotion, transition } from "../../theme/motion";
+import { dialogPanelMotion, shakeMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { Scroll, Text, View, signal } from "nsh";
 import {
@@ -53,6 +53,7 @@ export interface AddServerDialogProps {
 
 export function AddServerDialog(props: AddServerDialogProps) {
   const panelMotion = dialogPanelMotion(() => props.open);
+  const errorShake = shakeMotion();
   const initialTarget = props.editingServer ?? null;
   const initialParsed = parseServerAddressInput(initialTarget?.url ?? props.prefill?.url ?? "");
   const serverKind = signal<MediaServerKind>(
@@ -107,6 +108,7 @@ export function AddServerDialog(props: AddServerDialogProps) {
       dirty.set(true);
     } catch (err) {
       errorText.set(err instanceof Error ? err.message : t("emby.invalidAddress"));
+      errorShake.trigger();
     }
   }
 
@@ -211,6 +213,7 @@ export function AddServerDialog(props: AddServerDialogProps) {
       }
     } catch (err) {
       errorText.set(err instanceof Error ? err.message : t("source.failed"));
+      errorShake.trigger();
     } finally {
       connecting.set(false);
     }
@@ -228,10 +231,11 @@ export function AddServerDialog(props: AddServerDialogProps) {
         else props.onOpenChange(true);
       }}
     >
-      <View
-        class="w-full sm:max-w-lg max-h-full gap-4 rounded-xl border border-border bg-background p-6 shadow-lg text-foreground"
-        style={{ ...panelMotion.style(), pointerEvents: "auto" }}
-      >
+      <View style={{ ...errorShake.style, pointerEvents: "box-none" }} class="w-full items-center">
+        <View
+          class="w-full sm:max-w-lg max-h-full gap-4 rounded-xl border border-border bg-background p-6 shadow-lg text-foreground"
+          style={{ ...panelMotion.style(), pointerEvents: "auto" }}
+        >
         <View class="gap-1.5">
           <View class="flex-row items-center justify-between gap-2">
             <Text class="text-lg font-semibold text-foreground">
@@ -588,6 +592,7 @@ export function AddServerDialog(props: AddServerDialogProps) {
             onPress={() => void handleConnect()}
           />
         </View>
+      </View>
       </View>
     </MotionDialog>
   );

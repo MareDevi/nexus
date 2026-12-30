@@ -1,4 +1,17 @@
-import { Animated, computed, createAnimatedValue, Easing, effect, reduceMotion, signal, untracked } from "nsh";
+import {
+  Animated,
+  computed,
+  createAnimatedValue,
+  createMotion,
+  Easing,
+  effect,
+  reduceMotion,
+  signal,
+  untracked,
+  type AnimatedNode,
+  type AnimatedValue,
+  type LayoutAnimationAnimation,
+} from "nsh";
 import { reduceAppMotion } from "./store";
 
 export const duration = {
@@ -11,16 +24,41 @@ export const duration = {
   accent: 300,
   reveal: 35,
   pauseFeedback: 420,
+  shake: 280,
+  heartbeat: 360,
+} as const;
+
+export const springs = {
+  spatial: {
+    snappy: { stiffness: 420, damping: 32, mass: 1 },
+    standard: { stiffness: 280, damping: 28, mass: 1 },
+    returnFast: { stiffness: 340, damping: 30, mass: 1 },
+    gentle: { stiffness: 180, damping: 24, mass: 1 },
+    expressive: { stiffness: 360, damping: 22, mass: 1 },
+  },
+  effects: {
+    fast: { stiffness: 480, damping: 44, mass: 1 },
+    standard: { stiffness: 300, damping: 35, mass: 1 },
+  },
+} as const;
+
+export const frameRates = {
+  ambient: 30,
 } as const;
 
 export const motionOffset = {
-  edge: 8,
-  reveal: 6,
+  edge: 10,
+  reveal: 8,
+  dialogY: -8,
+  dialogScale: 0.96,
   heroForeground: 12,
   heroBackground: 6,
+  navHeight: 80,
+  navFadeDistance: 120,
   posterHoverY: -3,
   posterHoverScale: 1.025,
   posterPressScale: 0.98,
+  scrubHoverScaleY: 1.5,
 } as const;
 
 export function reducedMotion() {
@@ -33,6 +71,80 @@ export function transition(property = "colors, opacity") {
     transitionDuration: reducedMotion() ? 0 : duration.fast,
     transitionTimingFunction: "ease-out",
   } as const;
+}
+
+export function animateLocalLayout(
+  node: { animateLayout?: (transition?: LayoutAnimationAnimation) => void } | null | undefined,
+  spring: { stiffness: number; damping: number; mass: number } = springs.spatial.gentle,
+) {
+  if (reducedMotion() || !node?.animateLayout) return;
+  node.animateLayout({
+    type: "spring",
+    stiffness: spring.stiffness,
+    damping: spring.damping,
+    mass: spring.mass,
+  });
+}
+
+export function scrollNavMotion(scrollY: AnimatedValue, navHeight: number = motionOffset.navHeight) {
+  const navBgOpacity = scrollY.interpolate({
+    inputRange: [0, motionOffset.navFadeDistance],
+    outputRange: [0, 0.92],
+    extrapolate: "clamp",
+  });
+  const navHidden = scrollY.diffClamp(0, navHeight, { snap: true });
+  const navTranslateY = navHidden.mul(-1);
+  return {
+    navBgOpacity,
+    navTranslateY,
+  };
+}
+
+export function scrollHeroMotion(
+  scrollY: AnimatedValue,
+  heroHeight: () => number,
+  navHeight: number = motionOffset.navHeight,
+) {
+  const { navBgOpacity, navTranslateY } = scrollNavMotion(scrollY, navHeight);
+  const h = Math.max(240, untracked(heroHeight));
+  const backdropTranslateY = scrollY.interpolate({
+    inputRange: [0, h],
+    outputRange: [0, h * 0.35],
+    extrapolate: "clamp",
+  });
+  const backdropScale = scrollY.interpolate({
+    inputRange: [-120, 0, h],
+    outputRange: [1.08, 1, 1.04],
+    extrapolate: "clamp",
+  });
+  const backdropOpacity = scrollY.interpolate({
+    inputRange: [0, h * 0.85],
+    outputRange: [1, 0.15],
+    extrapolate: "clamp",
+  });
+  return {
+    navBgOpacity,
+    navTranslateY,
+    backdropTranslateY,
+    backdropScale,
+    backdropOpacity,
+  };
+}
+
+export function navMotionStyle(
+  navTranslateY?: AnimatedNode,
+  navBgOpacity?: AnimatedNode,
+) {
+  if (reducedMotion()) {
+    return {
+      transform: [] as { translateY: AnimatedNode }[],
+      bgOpacity: undefined as AnimatedNode | undefined,
+    };
+  }
+  return {
+    transform: navTranslateY ? [{ translateY: navTranslateY }] : [],
+    bgOpacity: navBgOpacity,
+  };
 }
 
 export function contentMotion(key?: () => unknown, animateEntry = true) {
@@ -53,10 +165,9 @@ export function contentMotion(key?: () => unknown, animateEntry = true) {
     }
     if (!entering && settled) opacity.set(0.72);
     settled = false;
-    const animation = Animated.timing(opacity, {
+    const animation = Animated.spring(opacity, {
       toValue: 1,
-      duration: entering ? duration.enter : duration.change,
-      easing: entering ? Easing.out(Easing.cubic) : Easing.inOut(Easing.quad),
+      ...(entering ? springs.effects.standard : springs.effects.fast),
     });
     let current = true;
     void animation.start(({ finished }) => {
@@ -74,23 +185,29 @@ export function staggeredReveal(count: number, animate = true) {
   const groups = Math.min(3, Math.max(1, count));
   const shouldAnimate = animate && !untracked(reducedMotion);
   const opacities = Array.from({ length: groups }, () => createAnimatedValue(shouldAnimate ? 0 : 1));
-  const offsets = opacities.map((value) =>
-    value.interpolate({ inputRange: [0, 1], outputRange: [motionOffset.reveal, 0] }),
+  const offsets = Array.from({ length: groups }, () =>
+    createAnimatedValue(shouldAnimate ? motionOffset.reveal : 0),
   );
   let ran = !shouldAnimate;
   effect(() => {
     if (reducedMotion() || ran) {
       ran = true;
       for (const value of opacities) value.set(1);
+      for (const value of offsets) value.set(0);
       return;
     }
     ran = true;
-    const animations = opacities.map((value) =>
-      Animated.timing(value, {
-        toValue: 1,
-        duration: duration.enter,
-        easing: Easing.out(Easing.cubic),
-      }),
+    const animations = opacities.map((opacityValue, index) =>
+      Animated.parallel([
+        Animated.spring(opacityValue, {
+          toValue: 1,
+          ...springs.effects.standard,
+        }),
+        Animated.spring(offsets[index]!, {
+          toValue: 0,
+          ...springs.spatial.gentle,
+        }),
+      ]),
     );
     const composite = Animated.stagger(duration.reveal, animations);
     void composite.start();
@@ -103,15 +220,15 @@ export function staggeredReveal(count: number, animate = true) {
       const i = Math.min(groups - 1, Math.max(0, index));
       return {
         opacity: opacities[i],
-        transform: [{ translateY: offsets[i] }],
+        transform: [{ translateY: offsets[i]! }],
       };
     },
   };
 }
 
 export const cardFeedback = {
-  hover: { opacity: 0.88 },
-  pressed: { opacity: 0.7, transitionDuration: 0 },
+  hover: { opacity: 0.92 },
+  pressed: { opacity: 0.76, transitionDuration: 0 },
   focus: { outlineWidth: 2, outlineOffset: 2, outlineColor: "var(--ring)" },
 } as const;
 
@@ -127,22 +244,28 @@ export function overlayMotion(visible: () => boolean) {
   const shown = computed(visible);
   const mounted = signal(false);
   const opacity = createAnimatedValue(0);
-  const offset = opacity.interpolate({ inputRange: [0, 1], outputRange: [motionOffset.edge, 0] });
+  const offset = createAnimatedValue(motionOffset.edge);
   const upward = offset.mul(-1);
   effect(() => {
     const open = shown();
     if (reducedMotion()) {
       opacity.set(open ? 1 : 0);
+      offset.set(open ? 0 : motionOffset.edge);
       mounted.set(open);
       return;
     }
     if (!open && !untracked(mounted)) return;
     if (open) mounted.set(true);
-    const animation = Animated.timing(opacity, {
-      toValue: open ? 1 : 0,
-      duration: open ? duration.enter : duration.exit,
-      easing: open ? Easing.out(Easing.cubic) : Easing.in(Easing.quad),
-    });
+    const animation = Animated.parallel([
+      Animated.spring(opacity, {
+        toValue: open ? 1 : 0,
+        ...springs.effects.fast,
+      }),
+      Animated.spring(offset, {
+        toValue: open ? 0 : motionOffset.edge,
+        ...springs.spatial.standard,
+      }),
+    ]);
     let current = true;
     let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
     const finishClose = () => {
@@ -151,12 +274,14 @@ export function overlayMotion(visible: () => boolean) {
         fallbackTimer = null;
       }
       if (current && !open && !shown()) {
+        animation.stop();
         opacity.set(0);
+        offset.set(motionOffset.edge);
         mounted.set(false);
       }
     };
     if (!open) {
-      fallbackTimer = setTimeout(finishClose, duration.exit + 80);
+      fallbackTimer = setTimeout(finishClose, 600);
     }
     void animation.start(() => {
       finishClose();
@@ -216,10 +341,9 @@ export function heroMotion(
     travel.set(dir);
     outgoingBackdrop.set(prevBackdrop && prevBackdrop !== nextBackdrop ? prevBackdrop : null);
     progress.set(0);
-    const animation = Animated.timing(progress, {
+    const animation = Animated.spring(progress, {
       toValue: 1,
-      duration: duration.change,
-      easing: Easing.out(Easing.cubic),
+      ...springs.spatial.gentle,
     });
     void animation.start(({ finished }) => {
       if (id === revision && finished) {
@@ -232,9 +356,21 @@ export function heroMotion(
     };
   });
 
-  const fgOpacity = progress.interpolate({ inputRange: [0, 1], outputRange: [0.25, 1] });
-  const bgOpacity = progress.interpolate({ inputRange: [0, 1], outputRange: [0, 0.78] });
-  const outOpacity = progress.interpolate({ inputRange: [0, 1], outputRange: [0.78, 0] });
+  const fgOpacity = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.25, 1],
+    extrapolate: "clamp",
+  });
+  const bgOpacity = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, 0.78],
+    extrapolate: "clamp",
+  });
+  const outOpacity = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.78, 0],
+    extrapolate: "clamp",
+  });
   const fgShiftRight = progress.interpolate({ inputRange: [0, 1], outputRange: [motionOffset.heroForeground, 0] });
   const fgShiftLeft = progress.interpolate({ inputRange: [0, 1], outputRange: [-motionOffset.heroForeground, 0] });
   const bgShiftRight = progress.interpolate({ inputRange: [0, 1], outputRange: [motionOffset.heroBackground, 0] });
@@ -265,6 +401,17 @@ export function heroMotion(
 
 export const heroBackdropMask =
   "linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.92) 48%, rgba(0,0,0,0.42) 78%, rgba(0,0,0,0) 100%)";
+
+export const detailHeroBackdropStyle = {
+  position: "absolute" as const,
+  top: 0,
+  left: 0,
+  right: 0,
+  bottom: 0,
+  opacity: 0.56,
+  maskImage:
+    "linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,0.88) 45%, rgba(0,0,0,0.35) 78%, rgba(0,0,0,0) 100%)",
+} as const;
 
 export function heroDotStyle(active: boolean) {
   return {
@@ -334,23 +481,61 @@ export function posterInnerStyle(hovered: boolean, pressed: boolean) {
   };
 }
 
-export function favoriteAccentMotion(itemId: () => string | undefined) {
+export function posterHoverMotion(hovered: () => boolean, pressed: () => boolean) {
   const scale = createAnimatedValue(1);
+  const translateY = createAnimatedValue(0);
+
+  effect(() => {
+    const isPressed = pressed();
+    const isHovered = hovered();
+    const targetScale = isPressed
+      ? motionOffset.posterPressScale
+      : isHovered
+        ? motionOffset.posterHoverScale
+        : 1;
+    const targetY = !isPressed && isHovered ? motionOffset.posterHoverY : 0;
+
+    if (reducedMotion()) {
+      scale.set(1);
+      translateY.set(0);
+      return;
+    }
+
+    const anim = Animated.parallel([
+      Animated.spring(scale, {
+        toValue: targetScale,
+        ...springs.spatial.snappy,
+      }),
+      Animated.spring(translateY, {
+        toValue: targetY,
+        ...springs.spatial.snappy,
+      }),
+    ]);
+    void anim.start();
+    return () => {
+      anim.stop();
+    };
+  });
+
+  return {
+    style: {
+      transform: [{ translateY }, { scale }],
+    },
+  };
+}
+
+export function favoriteAccentMotion(itemId: () => string | undefined) {
+  const buttonMotion = createMotion();
   const ringOpacity = createAnimatedValue(0);
   const ringScale = createAnimatedValue(0.9);
-  let bounceRevision = 0;
   let sparkleRevision = 0;
-  let activeBounce: ReturnType<typeof Animated.sequence> | undefined;
   let activeSparkle: ReturnType<typeof Animated.parallel> | undefined;
 
   function reset() {
-    bounceRevision++;
     sparkleRevision++;
-    activeBounce?.stop();
+    buttonMotion.reset();
     activeSparkle?.stop();
-    activeBounce = undefined;
     activeSparkle = undefined;
-    scale.set(1);
     ringOpacity.set(0);
     ringScale.set(0.9);
   }
@@ -363,32 +548,14 @@ export function favoriteAccentMotion(itemId: () => string | undefined) {
 
   function bounce() {
     if (reducedMotion()) {
-      scale.set(1);
+      buttonMotion.reset();
       return;
     }
-    const id = ++bounceRevision;
-    activeBounce?.stop();
-    const anim = Animated.sequence([
-      Animated.timing(scale, {
-        toValue: 0.92,
-        duration: 70,
-        easing: Easing.out(Easing.quad),
-      }),
-      Animated.timing(scale, {
-        toValue: 1.08,
-        duration: 110,
-        easing: Easing.out(Easing.cubic),
-      }),
-      Animated.timing(scale, {
-        toValue: 1,
-        duration: 120,
-        easing: Easing.inOut(Easing.quad),
-      }),
-    ]);
-    activeBounce = anim;
-    void anim.start(() => {
-      if (id === bounceRevision) activeBounce = undefined;
-    });
+    buttonMotion.scale.set(0.9);
+    void buttonMotion.play(
+      { keyframes: { scale: [0.9, 1] } },
+      { spring: springs.spatial.expressive },
+    );
   }
 
   function sparkle() {
@@ -400,6 +567,7 @@ export function favoriteAccentMotion(itemId: () => string | undefined) {
     activeSparkle?.stop();
     ringOpacity.set(0);
     ringScale.set(0.9);
+    void buttonMotion.play("heartbeat", { duration: duration.heartbeat });
     const anim = Animated.parallel([
       Animated.sequence([
         Animated.timing(ringOpacity, {
@@ -413,10 +581,9 @@ export function favoriteAccentMotion(itemId: () => string | undefined) {
           easing: Easing.in(Easing.quad),
         }),
       ]),
-      Animated.timing(ringScale, {
-        toValue: 1.22,
-        duration: duration.accent,
-        easing: Easing.out(Easing.cubic),
+      Animated.spring(ringScale, {
+        toValue: 1.24,
+        ...springs.spatial.standard,
       }),
     ]);
     activeSparkle = anim;
@@ -431,7 +598,7 @@ export function favoriteAccentMotion(itemId: () => string | undefined) {
   return {
     bounce,
     sparkle,
-    buttonStyle: { transform: [{ scale }] },
+    buttonStyle: buttonMotion.style,
     sparkleStyle: {
       position: "absolute" as const,
       top: -2,
@@ -448,29 +615,58 @@ export function favoriteAccentMotion(itemId: () => string | undefined) {
   };
 }
 
+export function shakeMotion() {
+  const motion = createMotion();
+
+  function trigger() {
+    if (reducedMotion()) {
+      motion.reset();
+      return;
+    }
+    void motion.play("shake", { duration: duration.shake });
+  }
+
+  return {
+    trigger,
+    reset: () => motion.reset(),
+    style: motion.style,
+  };
+}
+
 export function dialogPanelMotion(open: () => boolean) {
-  const progress = createAnimatedValue(untracked(open) ? 1 : 0);
+  const motion = createMotion({
+    initial: untracked(open)
+      ? { scale: 1, translateY: 0 }
+      : { scale: motionOffset.dialogScale, translateY: motionOffset.dialogY },
+  });
+
   effect(() => {
     const isOpen = open();
     if (reducedMotion()) {
-      progress.set(isOpen ? 1 : 0);
+      motion.stop();
+      motion.scale.set(1);
+      motion.translateY.set(0);
       return;
     }
-    const animation = Animated.timing(progress, {
-      toValue: isOpen ? 1 : 0,
-      duration: isOpen ? duration.enter : duration.exit,
-      easing: isOpen ? Easing.out(Easing.cubic) : Easing.in(Easing.quad),
-    });
-    void animation.start();
+    const anim = Animated.parallel([
+      Animated.spring(motion.scale, {
+        toValue: isOpen ? 1 : motionOffset.dialogScale,
+        ...springs.spatial.standard,
+      }),
+      Animated.spring(motion.translateY, {
+        toValue: isOpen ? 0 : motionOffset.dialogY,
+        ...springs.spatial.standard,
+      }),
+    ]);
+    void anim.start();
     return () => {
-      animation.stop();
+      anim.stop();
     };
   });
-  const scale = progress.interpolate({ inputRange: [0, 1], outputRange: [0.98, 1] });
-  const translateY = progress.interpolate({ inputRange: [0, 1], outputRange: [-6, 0] });
+
   return {
     style: () => ({
-      transform: [{ translateY }, { scale }],
+      transform: motion.transform,
       pointerEvents: open() ? ("auto" as const) : ("none" as const),
     }),
   };
@@ -508,10 +704,9 @@ export function transientFeedbackMotion() {
     scale.set(0.92);
     const anim = Animated.parallel([
       Animated.sequence([
-        Animated.timing(opacity, {
-          toValue: 0.92,
-          duration: duration.fast,
-          easing: Easing.out(Easing.cubic),
+        Animated.spring(opacity, {
+          toValue: 0.94,
+          ...springs.effects.fast,
         }),
         Animated.timing(opacity, {
           toValue: 0,
@@ -519,10 +714,9 @@ export function transientFeedbackMotion() {
           easing: Easing.in(Easing.quad),
         }),
       ]),
-      Animated.timing(scale, {
+      Animated.spring(scale, {
         toValue: 1.04,
-        duration: duration.pauseFeedback,
-        easing: Easing.out(Easing.cubic),
+        ...springs.spatial.snappy,
       }),
     ]);
     running = anim;
@@ -563,9 +757,35 @@ export function transientFeedbackMotion() {
 export function scrubTrackStyle(scrubbing: boolean) {
   if (reducedMotion()) return {};
   return {
-    transform: [{ scaleY: scrubbing ? 1.4 : 1 }],
+    transform: [{ scaleY: scrubbing ? motionOffset.scrubHoverScaleY : 1 }],
     transitionProperty: "transform" as const,
     transitionDuration: duration.fast,
     transitionTimingFunction: "ease-out" as const,
+  };
+}
+
+export function scrubTrackMotion(scrubbing: () => boolean) {
+  const scaleY = createAnimatedValue(1);
+
+  effect(() => {
+    const active = scrubbing();
+    if (reducedMotion()) {
+      scaleY.set(1);
+      return;
+    }
+    const anim = Animated.spring(scaleY, {
+      toValue: active ? motionOffset.scrubHoverScaleY : 1,
+      ...springs.spatial.snappy,
+    });
+    void anim.start();
+    return () => {
+      anim.stop();
+    };
+  });
+
+  return {
+    style: {
+      transform: [{ scaleY }],
+    },
   };
 }

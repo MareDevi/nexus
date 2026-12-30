@@ -5,7 +5,7 @@ import { Diagnostics } from "nexus-native";
 import { record } from "./src/lib/diagnostics";
 import { installGlobalErrorCapture } from "./src/lib/logger";
 import { installGlobalFetchLogging } from "./src/lib/http";
-import { batch, effect, keymap, mount, signal, View } from "nsh";
+import { batch, createAnimatedValue, effect, keymap, mount, signal, View } from "nsh";
 import { Application, isAvailable as desktopAvailable, Window, type WindowRef } from "nsh/desktop";
 import { Toaster } from "nsh-shadcn";
 import type { PosterOrigin, PosterPair, PosterRoute } from "./src/components/media/PosterTile";
@@ -89,6 +89,9 @@ function App() {
   const serverPrefill = signal<{ url?: string; name?: string; kind?: MediaServerKind } | null>(null);
   const homeScrolled = signal<boolean>(false);
   const detailScrolled = signal<boolean>(false);
+  const homeScrollY = createAnimatedValue(0);
+  const detailScrollY = createAnimatedValue(0);
+  const libraryScrollY = createAnimatedValue(0);
 
   function openAddServerDialog(prefill?: { url?: string; name?: string; kind?: MediaServerKind }) {
     editingServer.set(null);
@@ -106,6 +109,9 @@ function App() {
     returning = undefined;
     homeScrolled.set(false);
     detailScrolled.set(false);
+    homeScrollY.set(0);
+    detailScrollY.set(0);
+    libraryScrollY.set(0);
     route.set("home");
     screen.set("shell");
     void loadHomeFeed(true);
@@ -144,6 +150,7 @@ function App() {
         returning = origin;
         origin = undefined;
         detailScrolled.set(false);
+        detailScrollY.set(0);
         screen.set(detailBackScreen());
       }
     }, { when: "always" });
@@ -205,6 +212,7 @@ function App() {
     returning = undefined;
     batch(() => {
       detailScrolled.set(false);
+      detailScrollY.set(0);
       detailPoster.set(detailEntry === "open" ? poster : undefined);
       void loadMediaDetail(itemId, false, targetSource);
       screen.set("detail");
@@ -235,6 +243,7 @@ function App() {
     }
     route.set(next);
     screen.set("shell");
+    if (next === "library" || next === "favorites") libraryScrollY.set(0);
     if (next === "home") void loadHomeFeed();
     if (next === "library") void loadLibraryFeed();
     if (next === "favorites") void loadFavoritesFeed();
@@ -371,12 +380,14 @@ function App() {
             route={route()}
             overlay
             scrolled={detailScrolled()}
+            scrollY={detailScrollY}
             settingsOpen={false}
             showBack
             onBack={() => {
               returning = origin;
               origin = undefined;
               detailScrolled.set(false);
+              detailScrollY.set(0);
               screen.set(detailBackScreen());
             }}
             serverName={activeServer()?.name ?? null}
@@ -388,6 +399,7 @@ function App() {
           <DetailScreen
             poster={detailPoster()}
             animateEntry={detailEntry === "open"}
+            scrollY={detailScrollY}
             onScrolledChange={(scrolled) => detailScrolled.set(scrolled)}
             onOpenDetail={openMediaDetail}
             onPlayItem={(item, selection) => handlePlayRequest(item, selection)}
@@ -401,8 +413,10 @@ function App() {
         <View class="flex-1 bg-background" style={{ flex: 1, position: "relative" }}>
           <FloatingNav
             route={route()}
-            overlay={route() === "home"}
-            scrolled={route() === "home" ? homeScrolled() : false}
+            overlay
+            solidBackdrop={route() !== "home"}
+            scrolled={route() === "home" ? homeScrolled() : true}
+            scrollY={route() === "home" ? homeScrollY : libraryScrollY}
             settingsOpen={false}
             serverName={activeServer()?.name ?? null}
             onNavigate={handleNavigate}
@@ -414,16 +428,19 @@ function App() {
           {route() === "home" ? (
             <HomeScreen
               restorePoster={restorePoster}
+              scrollY={homeScrollY}
               onScrolledChange={(scrolled) => homeScrolled.set(scrolled)}
               onOpenDetail={openMediaDetail}
               onSelectLibrary={(libraryId) => {
                 selectedSmartCategory.set("all");
+                libraryScrollY.set(0);
                 route.set("library");
                 screen.set("shell");
                 void loadLibraryFeed(libraryId);
               }}
               onSelectSmartCategory={(category) => {
                 selectedSmartCategory.set(category);
+                libraryScrollY.set(0);
                 route.set("library");
                 screen.set("shell");
                 void loadLibraryFeed();
@@ -435,6 +452,7 @@ function App() {
           {route() === "library" || route() === "favorites" ? (
             <LibraryScreen
               restorePoster={restorePoster}
+              scrollY={libraryScrollY}
               mode={route() as "library" | "favorites"}
               onOpenDetail={openMediaDetail}
               onPlayItem={handlePlayById}

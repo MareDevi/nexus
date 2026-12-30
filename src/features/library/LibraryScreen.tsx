@@ -1,7 +1,7 @@
-import { cardFeedback, contentMotion, reducedMotion, transition } from "../../theme/motion";
+import { animateLocalLayout, cardFeedback, contentMotion, reducedMotion, transition } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { mediaLayout, gridCardWidth, posterHeight } from "../../theme/media";
-import { Image, Scroll, signal, Text, View, windowSize, type ScrollRef } from "nsh";
+import { Image, Scroll, signal, Text, View, windowSize, type AnimatedValue, type ScrollRef, type ViewRef } from "nsh";
 import { Button, Select, Separator, Switch } from "nsh-shadcn";
 import { PosterGridSkeleton } from "../../components/media/MediaSkeletons";
 import { PosterContextMenu } from "../../components/media/PosterContextMenu";
@@ -37,6 +37,7 @@ import {
 
 export interface LibraryScreenProps extends PosterNavigation {
   mode: "library" | "favorites";
+  scrollY?: AnimatedValue;
   onPlayItem?: (itemId: string) => void;
 }
 
@@ -96,6 +97,7 @@ export function LibraryScreen(props: LibraryScreenProps) {
   const tileWidth = () => gridCardWidth(windowSize().width);
   let mainScrollRef: ScrollRef | null = null;
   let collectionScrollRef: ScrollRef | null = null;
+  let libraryHeaderRef: ViewRef | null = null;
   let collectionScrollX = 0;
   let chipContentWidth = 0;
   let chipViewWidth = 0;
@@ -168,6 +170,7 @@ export function LibraryScreen(props: LibraryScreenProps) {
       style={{ flex: 1 }}
       contentStyle={{ width: "100%" }}
       smoothWheel
+      scrollValue={props.scrollY}
       contentOffset={{ y: browsePosition[props.mode] }}
       onScroll={(e) => {
         browsePosition[props.mode] = e.offset.y;
@@ -177,11 +180,16 @@ export function LibraryScreen(props: LibraryScreenProps) {
       }}
     >
       <View
-        class="py-6 bg-background"
+        class="pt-24 pb-6 bg-background"
         style={{ width: "100%", paddingHorizontal: mediaLayout.gutter, gap: mediaLayout.gap }}
       >
         {props.mode === "library" ? (
-          <View class="w-full gap-4">
+          <View
+            ref={(r) => {
+              libraryHeaderRef = r;
+            }}
+            class="w-full gap-4"
+          >
             {collections().length > 0 ? (
               <View class="w-full flex-row items-center gap-2">
                 <Scroll
@@ -214,6 +222,7 @@ export function LibraryScreen(props: LibraryScreenProps) {
                           focusable
                           accessibilityLabel={view.title}
                           onPress={() => {
+                            animateLocalLayout(libraryHeaderRef);
                             resetLibraryScroll();
                             scrollChipIntoView(idx);
                             void loadLibraryFeed(view.id);
