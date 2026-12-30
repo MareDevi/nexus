@@ -584,6 +584,17 @@ mod tests {
 
     #[test]
     fn wl_proxy_accepts_mpv_gpu_next_without_opening_external_window() {
+        probe_shader_switches("opengl", false);
+    }
+
+    #[test]
+    #[ignore = "requires a live Vulkan Wayland session, run with --test-threads=1"]
+    fn paused_waylandvk_submits_artcnn_frames_without_clock_drift() {
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_some());
+        probe_shader_switches("vulkan", true);
+    }
+
+    fn probe_shader_switches(api: &str, paused: bool) {
         if std::env::var("WAYLAND_DISPLAY").is_err() {
             return;
         }
@@ -599,7 +610,10 @@ mod tests {
         assert!(!handle.is_null());
         unsafe {
             super::super::wayland::configure_wayland_output(handle);
-            let _ = mpv::set_option_str(handle, "gpu-api", "opengl");
+            mpv::set_option_str(handle, "gpu-api", api).unwrap();
+            if paused {
+                mpv::set_option_str(handle, "pause", "yes").unwrap();
+            }
             let _ = mpv::set_option_str(handle, "ao", "null");
             let _ = mpv::set_option_str(handle, "idle", "yes");
             let rc = mpv::mpv_initialize(handle);
@@ -611,8 +625,11 @@ mod tests {
             mpv::run_command(handle, &["loadfile", "av://lavfi:testsrc2=size=640x400"])
                 .expect("load synthetic SDR video");
         }
-        let player = std::sync::Arc::new(crate::playback::HandlePtr::new(handle));
-        let sizes = [(960, 540), (1280, 720), (700, 800), (960, 540)];
+        let mut client = crate::playback::HandlePtr::new(handle);
+        client.gate = proxy.gate.clone();
+        let player = Arc::new(client);
+        let tag = crate::playback::SessionTag::default();
+        let sizes = [(960, 540), (1280, 720), (1024, 800), (960, 540)];
         for (index, (width, height)) in sizes.into_iter().enumerate() {
             // Keep servicing frame callbacks while the event worker switches presets.
             let preset = match index {
@@ -622,12 +639,16 @@ mod tests {
             };
             player.queue_shaders(preset.clone());
             let worker = player.clone();
-            let switch =
-                std::thread::spawn(move || worker.apply_pending_shaders().unwrap().unwrap());
+            let ticket = player.gate.begin(tag, true);
+            let switch = std::thread::spawn(move || {
+                let applied = worker.apply_pending_shaders().unwrap().unwrap();
+                worker.redraw_after_switch(ticket);
+                applied
+            });
             if index != 0 {
                 proxy.viewport_tx.send((width, height, 1.0)).unwrap();
             }
-            let deadline = std::time::Instant::now() + Duration::from_secs(4);
+            let deadline = std::time::Instant::now() + Duration::from_secs(if paused { 300 } else { 30 });
             loop {
                 let update = proxy
                     .frame_rx
@@ -638,7 +659,7 @@ mod tests {
                 }
                 if let SurfaceContentUpdate::Frame(frame) = update.content {
                     assert!(!frame.rec2100_pq, "SDR was promoted to PQ");
-                    if switch.is_finished()
+                    if update.ticket == ticket
                         && (frame.width as i32, frame.height as i32) == (width, height)
                     {
                         break;
@@ -646,6 +667,10 @@ mod tests {
                 }
             }
             let applied = switch.join().unwrap();
+            if paused {
+                let pos = unsafe { mpv::get_property_str(handle, "time-pos") }.unwrap();
+                assert!(pos.parse::<f64>().unwrap() < 0.1, "clock advanced to {pos}");
+            }
             assert_eq!(applied.is_empty(), preset.is_empty());
             assert!(preset.iter().all(|name| applied.contains(name)));
             let osd = unsafe { mpv::get_property_str(handle, "osd-dimensions") }.unwrap();
