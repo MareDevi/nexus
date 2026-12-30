@@ -54,29 +54,39 @@ pub(crate) struct ExternalSubtitle {
     pub select: bool,
 }
 
-pub(crate) struct HandlePtr(pub *mut mpv_handle, Mutex<Option<Vec<String>>>);
+pub(crate) struct HandlePtr {
+    pub raw: *mut mpv_handle,
+    shaders: Mutex<Option<Vec<String>>>,
+    pub gate: Arc<crate::playback_gate::Gate>,
+}
 unsafe impl Send for HandlePtr {}
 unsafe impl Sync for HandlePtr {}
 
 impl HandlePtr {
     pub(crate) fn new(handle: *mut mpv_handle) -> Self {
-        Self(handle, Mutex::new(None))
+        Self { raw: handle, shaders: Mutex::default(), gate: Arc::default() }
+    }
+
+    pub(crate) fn submitted(&self, ticket: u64) {
+        if self.gate.submit(ticket) {
+            unsafe { mpv_wakeup(self.raw) };
+        }
     }
 
     // GTK must keep dispatching frame callbacks while mpv changes VO options.
     // Likewise the Windows control thread must be able to forward resizes.
     pub(crate) fn queue_shaders(&self, shaders: Vec<String>) {
-        *self.1.lock().unwrap() = Some(shaders);
-        unsafe { mpv_wakeup(self.0) };
+        *self.shaders.lock().unwrap() = Some(shaders);
+        unsafe { mpv_wakeup(self.raw) };
     }
 
     pub(crate) fn apply_pending_shaders(&self) -> Option<Result<String, String>> {
         // Take only the latest preset and release the lock before I/O or mpv.
-        let shaders = self.1.lock().unwrap().take()?;
+        let shaders = self.shaders.lock().unwrap().take()?;
         Some(
             resolve_builtin_shaders_dir()
                 .ok_or_else(|| "builtin shaders directory unavailable".to_string())
-                .and_then(|dir| unsafe { apply_builtin_shaders(self.0, &dir, &shaders) }),
+                .and_then(|dir| unsafe { apply_builtin_shaders(self.raw, &dir, &shaders) }),
         )
     }
 }
@@ -293,7 +303,20 @@ pub(crate) fn observe_playback(handle: *mut mpv_handle) {
     }
 }
 
-pub(crate) fn playback_command(h: *mut mpv_handle, name: &str, args: &JsonValue) {
+pub(crate) fn playback_command(client: &HandlePtr, name: &str, args: &JsonValue) {
+    let h = client.raw;
+    if matches!(name, "setPaused" | "togglePause") {
+        let mut gate = client.gate.lock();
+        if gate.started.is_some() {
+            gate.user_paused = if name == "togglePause" {
+                !gate.user_paused
+            } else {
+                args.get("paused").and_then(JsonValue::as_bool).unwrap_or(false)
+            };
+            unsafe { mpv_wakeup(h) };
+            return;
+        }
+    }
     match name {
         "setPaused" => {
             let paused = args
@@ -387,6 +410,7 @@ pub(crate) fn playback_command(h: *mut mpv_handle, name: &str, args: &JsonValue)
             }
         }
         "stop" => {
+            client.gate.cancel(None);
             let _ = unsafe { mpv::run_command(h, &["stop"]) };
         }
         _ => {}
@@ -409,12 +433,13 @@ fn clear_trailing_playlist(h: *mut mpv_handle) {
     }
 }
 pub(crate) fn apply_load_request_raw(
-    handle: *mut mpv_handle,
+    client: &HandlePtr,
     pending_after_load: &Arc<Mutex<Option<PostLoadSelection>>>,
     sessions: &Arc<Mutex<HashMap<i64, SessionTag>>>,
     req: &LoadRequest,
     ctx: &ComponentContext,
 ) {
+    let handle = client.raw;
     let _ = unsafe { mpv::set_http_header_fields(handle, &req.headers) };
 
     if let Some(start) = req.start_seconds
@@ -426,9 +451,13 @@ pub(crate) fn apply_load_request_raw(
         let _ = unsafe { mpv::set_property_str(handle, "start", "none") };
     }
 
-    let _ = unsafe {
-        mpv::set_property_str(handle, "pause", if req.paused { "yes" } else { "no" })
-    };
+    let tag = req.session_tag();
+    client.gate.cancel(None);
+    if let Err(err) = unsafe { mpv::set_property_str(handle, "pause", "yes") } {
+        client.gate.cancel(Some(tag));
+        ctx.emit("error", error_payload("loadFailed", &err, tag));
+        return;
+    }
 
     if let Ok(mut slot) = pending_after_load.lock() {
         *slot = Some(PostLoadSelection {
@@ -438,10 +467,10 @@ pub(crate) fn apply_load_request_raw(
         });
     }
 
-    let tag = req.session_tag();
     // START_FILE can arrive before the command returns. Associate the playlist
     // entry while the consumer waits, so a late END_FILE keeps the old tag.
     let mut sessions_guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
+    client.gate.begin(tag, req.paused);
     record(Event::new("mpv.load", tag.diagnostic_id).with_message("mpv 开始加载媒体"));
     if let Err(err) = unsafe { mpv::run_command(handle, &["loadfile", &req.url, "replace"]) } {
         record(
@@ -452,6 +481,7 @@ pub(crate) fn apply_load_request_raw(
                 .with_context(json!({ "url": &req.url })),
         );
         drop(sessions_guard);
+        client.gate.cancel(Some(tag));
         ctx.emit("error", error_payload("loadFailed", &err, tag));
     } else if let Some(id) = unsafe { mpv::get_property_str(handle, "playlist/0/id") }
         .and_then(|id| id.parse::<i64>().ok())
@@ -462,6 +492,8 @@ pub(crate) fn apply_load_request_raw(
 
 #[derive(Default)]
 struct PlaybackSnapshot {
+    internal_hold: bool,
+    render_generation: u64,
     position: f64,
     duration: f64,
     paused: bool,
@@ -547,7 +579,7 @@ fn run_mpv_event_loop_inner(
                 },
             );
         }
-        let ev_ptr = unsafe { mpv::mpv_wait_event(handle.0, 0.2) };
+        let ev_ptr = unsafe { mpv::mpv_wait_event(handle.raw, 0.2) };
         if ev_ptr.is_null() {
             continue;
         }
@@ -601,6 +633,7 @@ fn run_mpv_event_loop_inner(
                 let id = unsafe { *ev.data.cast::<i64>() };
                 current = Some(id);
                 state.duration = 0.0;
+                state.buffering = false;
                 state.playing = false;
                 state.eof = false;
                 state.cache_duration = 0.0;
@@ -613,6 +646,15 @@ fn run_mpv_event_loop_inner(
                     .unwrap_or_default();
                 // Duration and pause events can publish a snapshot before the first time-pos.
                 state.position = current_tag.start.as_secs_f64();
+                let gate = handle.gate.lock();
+                state.internal_hold = gate.tag == current_tag && gate.started.is_some();
+                state.render_generation = gate.generation;
+                if state.internal_hold {
+                    state.paused = gate.user_paused;
+                    drop(gate);
+                    emit_state(&state, current_tag, &ctx);
+                    last_state_emit = Instant::now();
+                }
                 loaded = false;
                 initial_position = None;
                 buffering_since = None;
@@ -627,10 +669,10 @@ fn run_mpv_event_loop_inner(
                 {
                     if let Some(aid) = sel.audio_track {
                         let s = aid.to_string();
-                        let _ = unsafe { mpv::set_property_str(handle.0, "aid", &s) };
+                        let _ = unsafe { mpv::set_property_str(handle.raw, "aid", &s) };
                     }
                     if let Some(sid) = sel.subtitle_track {
-                        let _ = unsafe { mpv::set_property_str(handle.0, "sid", &sid) };
+                        let _ = unsafe { mpv::set_property_str(handle.raw, "sid", &sid) };
                     }
                     for sub in sel.external_subtitles {
                         let flag = if sub.select { "select" } else { "auto" };
@@ -638,20 +680,38 @@ fn run_mpv_event_loop_inner(
                         let lang = sub.lang.as_deref().unwrap_or("");
                         let _ = unsafe {
                             mpv::run_command(
-                                handle.0,
+                                handle.raw,
                                 &["sub-add", &sub.url, flag, title, lang],
                             )
                         };
                     }
                 }
-                emit_tracks(handle.0, current_tag, &ctx);
-                emit_stats(handle.0, current_tag, &ctx);
+                let audio_only = emit_tracks(handle.raw, current_tag, &ctx);
+                {
+                    let mut gate = handle.gate.lock();
+                    if gate.tag == current_tag {
+                        gate.audio_only = audio_only;
+                    }
+                }
+                emit_stats(handle.raw, current_tag, &ctx);
                 #[cfg(target_os = "linux")]
                 {
-                    output.refresh(handle.0, current_tag, loaded, &ctx);
+                    output.refresh(handle.raw, current_tag, loaded, &ctx);
                     last_output_emit = Instant::now();
                 }
                 state_dirty = true;
+            }
+            MPV_EVENT_SEEK if loaded && state.internal_hold => {
+                let mut gate = handle.gate.lock();
+                if gate.tag == current_tag {
+                    gate.restarted = false;
+                }
+            }
+            MPV_EVENT_PLAYBACK_RESTART if loaded => {
+                let mut gate = handle.gate.lock();
+                if gate.tag == current_tag {
+                    gate.restarted = true;
+                }
             }
             MPV_EVENT_END_FILE => {
                 if !ev.data.is_null() {
@@ -678,6 +738,9 @@ fn run_mpv_event_loop_inner(
                         record(Event::new("mpv.end", ended.diagnostic_id));
                     }
                     if current == Some(end.playlist_entry_id) {
+                        handle.gate.cancel(Some(ended));
+                        state.internal_hold = false;
+                        state_dirty = false;
                         loaded = false;
                         state.playing = false;
                         current_tag = SessionTag::default();
@@ -700,7 +763,7 @@ fn run_mpv_event_loop_inner(
                 match name.as_ref() {
                     "time-pos" if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() => {
                         state.position = unsafe { *(prop.data as *const f64) }.max(0.0);
-                        if loaded && !state.playing && !state.paused && !state.buffering {
+                        if loaded && !state.internal_hold && !state.playing && !state.paused && !state.buffering {
                             let first = initial_position.get_or_insert(state.position);
                             if state.position > *first {
                                 state.playing = true;
@@ -716,7 +779,14 @@ fn run_mpv_event_loop_inner(
                         immediate = true;
                     }
                     "pause" if prop.format == MPV_FORMAT_FLAG && !prop.data.is_null() => {
-                        state.paused = unsafe { *(prop.data as *const c_int) } != 0;
+                        let paused = unsafe { *(prop.data as *const c_int) } != 0;
+                        if state.internal_hold {
+                            if !paused && handle.gate.ticket() != 0 {
+                                let _ = unsafe { set_property_str(handle.raw, "pause", "yes") };
+                            }
+                        } else {
+                            state.paused = paused;
+                        }
                         state_dirty = true;
                         immediate = true;
                     }
@@ -770,12 +840,12 @@ fn run_mpv_event_loop_inner(
                         immediate = true;
                     }
                     "track-list" => {
-                        emit_tracks(handle.0, current_tag, &ctx);
+                        emit_tracks(handle.raw, current_tag, &ctx);
                     }
                     "hwdec-current" | "frame-drop-count"
                         if last_stats_emit.elapsed() >= Duration::from_millis(800) =>
                     {
-                        emit_stats(handle.0, current_tag, &ctx);
+                        emit_stats(handle.raw, current_tag, &ctx);
                         last_stats_emit = Instant::now();
                     }
                     _ => {}
@@ -792,18 +862,47 @@ fn run_mpv_event_loop_inner(
             _ => {}
         }
 
+        if state.internal_hold && alive.load(Ordering::Acquire) {
+            let mut gate = handle.gate.lock();
+            if gate.tag == current_tag && let Some(start) = gate.started {
+                if state.paused != gate.user_paused {
+                    state.paused = gate.user_paused;
+                    state_dirty = true;
+                }
+                if !gate.warned && start.elapsed() >= Duration::from_secs(30) {
+                    gate.warned = true;
+                    record(Event::new("mpv.render_slow", current_tag.diagnostic_id)
+                        .with_level("warn").with_message("Waiting for video presentation"));
+                }
+                if loaded && handle.gate.release(&mut gate, current_tag) {
+                    state.internal_hold = false;
+                    let elapsed = start.elapsed().as_millis();
+                    record(Event::new("mpv.gate_released", current_tag.diagnostic_id)
+                        .with_context(json!({"elapsedMs": elapsed, "audioOnly": gate.audio_only,
+                            "renderGeneration": gate.generation})));
+                    if !state.paused && let Err(err) = unsafe { set_property_str(handle.raw, "pause", "no") } {
+                        state.paused = true;
+                        ctx.emit("error", error_payload("playbackInterrupted", &err, current_tag));
+                    }
+                    drop(gate);
+                    emit_state(&state, current_tag, &ctx);
+                    last_state_emit = Instant::now();
+                    state_dirty = false;
+                }
+            }
+        }
         if state_dirty && last_state_emit.elapsed() >= Duration::from_millis(250) {
             emit_state(&state, current_tag, &ctx);
             last_state_emit = Instant::now();
             state_dirty = false;
         }
         if last_stats_emit.elapsed() >= Duration::from_secs(1) && state.duration > 0.0 {
-            emit_stats(handle.0, current_tag, &ctx);
+            emit_stats(handle.raw, current_tag, &ctx);
             last_stats_emit = Instant::now();
         }
         #[cfg(target_os = "linux")]
         if loaded && last_output_emit.elapsed() >= Duration::from_millis(500) {
-            output.refresh(handle.0, current_tag, loaded, &ctx);
+            output.refresh(handle.raw, current_tag, loaded, &ctx);
             last_output_emit = Instant::now();
         }
     }
@@ -816,6 +915,8 @@ fn state_payload(state: &PlaybackSnapshot, tag: SessionTag) -> JsonValue {
         "position": state.position,
         "duration": state.duration,
         "paused": state.paused,
+        "internalHold": state.internal_hold,
+        "renderGeneration": state.render_generation,
         "playing": state.playing,
         "eof": state.eof,
         "buffering": state.buffering,
@@ -863,7 +964,9 @@ fn emit_state(state: &PlaybackSnapshot, tag: SessionTag, ctx: &ComponentContext)
     ctx.emit("state", state_payload(state, tag));
 }
 
-fn emit_tracks(handle: *mut mpv_handle, tag: SessionTag, ctx: &ComponentContext) {
+fn emit_tracks(handle: *mut mpv_handle, tag: SessionTag, ctx: &ComponentContext) -> bool {
+    let mut video = false;
+    let mut audio = false;
     let count: usize = unsafe { mpv::get_property_str(handle, "track-list/count") }
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
@@ -872,6 +975,8 @@ fn emit_tracks(handle: *mut mpv_handle, tag: SessionTag, ctx: &ComponentContext)
     for i in 0..count {
         let kind = unsafe { mpv::get_property_str(handle, &format!("track-list/{i}/type")) }
             .unwrap_or_default();
+        video |= kind == "video";
+        audio |= kind == "audio";
         if kind != "audio" && kind != "sub" {
             continue;
         }
@@ -902,6 +1007,7 @@ fn emit_tracks(handle: *mut mpv_handle, tag: SessionTag, ctx: &ComponentContext)
     }
 
     ctx.emit("tracks", tracks_payload(tracks, tag));
+    audio && !video
 }
 
 fn emit_stats(handle: *mut mpv_handle, tag: SessionTag, ctx: &ComponentContext) {

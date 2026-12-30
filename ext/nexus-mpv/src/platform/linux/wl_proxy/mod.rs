@@ -100,6 +100,7 @@ pub enum SurfaceContentUpdate {
 }
 
 pub struct SurfaceUpdate {
+    pub ticket: u64,
     pub content: SurfaceContentUpdate,
     pub frame_callbacks: Option<FrameCallbacks>,
 }
@@ -130,6 +131,7 @@ fn real_wayland_display() -> Option<String> {
 
 /// Handle to a live per-player `wl-proxy` Unix socket server.
 pub struct WlProxySession {
+    pub gate: Arc<crate::playback_gate::Gate>,
     pub frame_rx: flume::Receiver<SurfaceUpdate>,
     pub viewport_tx: flume::Sender<(i32, i32, f64)>,
     event_tx: flume::Sender<ProxyEvent>,
@@ -160,6 +162,8 @@ impl WlProxySession {
         let std_listener = std::os::unix::net::UnixListener::bind(&socket_path).ok()?;
         let _ = std_listener.set_nonblocking(true);
 
+        let gate = Arc::new(crate::playback_gate::Gate::default());
+        let worker_gate = gate.clone();
         let (frame_tx, frame_rx) = flume::unbounded::<SurfaceUpdate>();
         let (viewport_tx, viewport_rx) = flume::unbounded::<(i32, i32, f64)>();
         let (event_tx, event_rx) = flume::unbounded::<ProxyEvent>();
@@ -174,6 +178,7 @@ impl WlProxySession {
                     std_listener,
                     upstream,
                     allowed,
+                    worker_gate,
                     frame_tx,
                     viewport_rx,
                     worker_event_tx,
@@ -184,6 +189,7 @@ impl WlProxySession {
             .ok()?;
 
         Some(Self {
+            gate,
             frame_rx,
             viewport_tx,
             event_tx,
@@ -243,6 +249,7 @@ impl Drop for WlProxySession {
 }
 
 pub(crate) struct SharedState {
+    pub gate: Arc<crate::playback_gate::Gate>,
     pub buffer_info: HashMap<u64, BufferInfo>,
     pub allowed_formats: Arc<HashSet<(u32, u64)>>,
     pub frame_tx: flume::Sender<SurfaceUpdate>,
@@ -516,6 +523,7 @@ fn serve_listener(
     std_listener: std::os::unix::net::UnixListener,
     upstream: String,
     allowed_formats: Arc<HashSet<(u32, u64)>>,
+    gate: Arc<crate::playback_gate::Gate>,
     frame_tx: flume::Sender<SurfaceUpdate>,
     viewport_rx: flume::Receiver<(i32, i32, f64)>,
     event_tx: flume::Sender<ProxyEvent>,
@@ -538,6 +546,7 @@ fn serve_listener(
     let shared = Rc::new(RefCell::new(SharedState {
         buffer_info: HashMap::new(),
         allowed_formats,
+        gate,
         frame_tx,
         event_tx,
         frame_callbacks: HashMap::new(),

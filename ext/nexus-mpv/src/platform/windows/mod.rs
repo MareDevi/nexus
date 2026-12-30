@@ -360,7 +360,7 @@ fn session(
                 Message::Load(req) => {
                     output.begin_load(handle, req.session_tag());
                     target.lock().unwrap_or_else(|e| e.into_inner()).presented = false;
-                    apply_load_request_raw(handle, &pending, &sessions, &req, ctx);
+                    apply_load_request_raw(&client, &pending, &sessions, &req, ctx);
                     refresh = Instant::now() + Duration::from_millis(80);
                 }
                 Message::Property(name, value) => {
@@ -369,7 +369,7 @@ fn session(
                 Message::Command(name, args) if name == "setShaders" && !external => {
                     client.queue_shaders(parse_shader_list(args.get("shaders")));
                 }
-                Message::Command(name, args) => playback_command(handle, &name, &args),
+                Message::Command(name, args) => playback_command(&client, &name, &args),
             }
         }
         alive.store(false, Ordering::Release);
@@ -446,7 +446,7 @@ fn render_loop(
         let mut raw = ptr::null_mut();
         check(mpv_render_context_create(
             &mut raw,
-            client.0,
+            client.raw,
             params.as_mut_ptr(),
         ))?;
         // Keep notifications separate from the thread-wide park token, which
@@ -464,6 +464,7 @@ fn render_loop(
         ready.send(notify)?;
         let mut size = (0, 0);
         let mut applied = None;
+        let mut pending_present = 0;
         loop {
             loop {
                 match changes.try_recv() {
@@ -495,7 +496,11 @@ fn render_loop(
                 }
                 visible = next.failure.is_none();
             }
+            let ticket = client.gate.ticket();
             let fresh = mpv_render_context_update(raw) & MPV_RENDER_UPDATE_FRAME != 0;
+            if fresh && ticket != 0 && has_next_frame(raw) {
+                pending_present = ticket;
+            }
             if fresh && !visible {
                 let mut skip = 1i32;
                 let mut args = [
@@ -519,6 +524,9 @@ fn render_loop(
                     // DXGI_STATUS_OCCLUDED is successful but presented no frame.
                     if status.0 == 0 {
                         next.presented = true;
+                        if pending_present != 0 {
+                            client.submitted(std::mem::take(&mut pending_present));
+                        }
                     }
                 }
             }

@@ -24,7 +24,7 @@ use crate::mpv::{
     self, GlProcResolver,
     MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_PARAM_FLIP_Y, MPV_RENDER_PARAM_INVALID,
     MPV_RENDER_PARAM_OPENGL_FBO, MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, MPV_RENDER_UPDATE_FRAME,
-    mpv_handle, mpv_opengl_fbo,
+    mpv_opengl_fbo,
     mpv_opengl_init_params, mpv_render_context, mpv_render_param,
 };
 use super::output::OutputTracker;
@@ -156,7 +156,7 @@ impl NativeComponent for MpvGlSurface {
                     let mut guard = self.inner.borrow_mut();
                     guard.hwdec = hwdec.to_owned();
                     if let Some(live) = guard.live.as_ref() {
-                        let _ = unsafe { mpv::set_property_str(live.handle.0, "hwdec", hwdec) };
+                        let _ = unsafe { mpv::set_property_str(live.handle.raw, "hwdec", hwdec) };
                     }
                 }
             }
@@ -166,7 +166,7 @@ impl NativeComponent for MpvGlSurface {
                 guard.sub_fonts_dir = dir.clone();
                 if let Some(live) = guard.live.as_ref() {
                     let _ = unsafe {
-                        mpv::set_property_str(live.handle.0, "sub-fonts-dir", &dir)
+                        mpv::set_property_str(live.handle.raw, "sub-fonts-dir", &dir)
                     };
                 }
             }
@@ -205,10 +205,10 @@ impl NativeComponent for MpvGlSurface {
     }
 }
 
-fn with_live_handle<F: FnOnce(*mut mpv_handle)>(inner: &Rc<RefCell<SurfaceInner>>, f: F) {
+fn with_live_handle<F: FnOnce(&HandlePtr)>(inner: &Rc<RefCell<SurfaceInner>>, f: F) {
     let guard = inner.borrow();
     if let Some(live) = guard.live.as_ref() {
-        f(live.handle.0);
+        f(&live.handle);
     }
 }
 
@@ -383,7 +383,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
 
 fn apply_load_request(live: &MpvLiveState, req: &LoadRequest, ctx: &ComponentContext) {
     apply_load_request_raw(
-        live.handle.0,
+        &live.handle,
         &live.pending_after_load,
         &live.sessions,
         req,
@@ -425,9 +425,19 @@ fn render_mpv_frame(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     ];
 
     unsafe {
+        let ticket = live.handle.gate.ticket();
         let flags = mpv::mpv_render_context_update(live.render_ctx.0);
         if (flags & MPV_RENDER_UPDATE_FRAME) != 0 || width > 0 {
-            let _ = mpv::mpv_render_context_render(live.render_ctx.0, params.as_mut_ptr());
+            let present = ticket != 0 && area.is_mapped() && area.width() > 0 && area.height() > 0
+                && flags & MPV_RENDER_UPDATE_FRAME != 0 && mpv::has_next_frame(live.render_ctx.0);
+            let rc = mpv::mpv_render_context_render(live.render_ctx.0, params.as_mut_ptr());
+            if rc >= 0 && present {
+                live.handle.submitted(ticket);
+            } else if rc < 0 {
+                nexus_diagnostics::record(nexus_diagnostics::Event::log(
+                    "mpv", "error", mpv::error_message(rc),
+                ));
+            }
         }
     }
 }
@@ -447,7 +457,7 @@ fn teardown_mpv_on_unrealize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner
     unsafe {
         mpv::mpv_render_context_set_update_callback(live.render_ctx.0, None, ptr::null_mut());
         mpv::mpv_render_context_free(live.render_ctx.0);
-        mpv::mpv_wakeup(live.handle.0);
+        mpv::mpv_wakeup(live.handle.raw);
     }
 
     if let Some(join) = live.event_thread.take() {
@@ -455,7 +465,7 @@ fn teardown_mpv_on_unrealize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner
     }
 
     unsafe {
-        mpv::mpv_terminate_destroy(live.handle.0);
+        mpv::mpv_terminate_destroy(live.handle.raw);
         if !live.update_cb_ctx.is_null() {
             drop(Box::from_raw(live.update_cb_ctx));
         }

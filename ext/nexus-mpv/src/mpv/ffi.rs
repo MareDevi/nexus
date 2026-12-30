@@ -181,6 +181,7 @@ unsafe extern "C" {
         callback: Option<MpvRenderUpdateFn>,
         callback_ctx: *mut c_void,
     );
+    fn mpv_render_context_get_info(ctx: *mut mpv_render_context, param: mpv_render_param) -> c_int;
     pub fn mpv_render_context_update(ctx: *mut mpv_render_context) -> u64;
     pub fn mpv_render_context_render(
         ctx: *mut mpv_render_context,
@@ -347,6 +348,17 @@ pub unsafe fn set_property_str(handle: *mut mpv_handle, name: &str, value: &str)
     } else {
         Ok(())
     }
+}
+
+/// render.h NEXT_FRAME_INFO distinguishes a real present from a size-only repaint.
+#[cfg(any(target_os = "linux", windows))]
+pub unsafe fn has_next_frame(ctx: *mut mpv_render_context) -> bool {
+    #[repr(C)]
+    #[derive(Default)]
+    struct FrameInfo { flags: u64, target_time: i64 }
+    let mut info = FrameInfo::default();
+    let param = mpv_render_param { type_: 11, data: std::ptr::from_mut(&mut info).cast() };
+    unsafe { mpv_render_context_get_info(ctx, param) >= 0 && info.flags & 1 != 0 }
 }
 
 /// Safe helper for `mpv_get_property_string`.

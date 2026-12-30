@@ -164,8 +164,10 @@ impl DmabufPaintable {
         glib::Object::builder().build()
     }
 
-    pub fn apply_update(&self, widget: &NexusVideoContainer, update: SurfaceUpdate) {
+    pub fn apply_update(&self, widget: &NexusVideoContainer, update: SurfaceUpdate) -> bool {
+        let mut presented = false;
         let SurfaceUpdate {
+            ticket: _,
             content,
             frame_callbacks,
         } = update;
@@ -197,7 +199,6 @@ impl DmabufPaintable {
                     self.imp().hdr_unavailable.set(plane.is_none());
                     self.imp().hdr.replace(plane);
                 }
-                let mut presented = false;
                 let mut compositor_feedback = CompositorColorFeedback::default();
                 if let Some(plane) = self.imp().hdr.borrow_mut().as_mut() {
                     self.imp().texture.take();
@@ -251,6 +252,7 @@ impl DmabufPaintable {
             self.imp().frame_callbacks.borrow_mut().push(cb);
         }
         self.invalidate_contents();
+        presented
     }
 
     pub fn clear(&self) {
@@ -456,7 +458,7 @@ impl MpvWaylandSurface {
         let mut guard = self.inner.borrow_mut();
         if let Some(live) = guard.live.as_ref() {
             apply_load_request_raw(
-                live.handle.0,
+                &live.handle,
                 &live.pending_after_load,
                 &live.sessions,
                 &req,
@@ -486,7 +488,7 @@ impl NativeComponent for MpvWaylandSurface {
                     let mut guard = self.inner.borrow_mut();
                     guard.hwdec = hwdec.to_owned();
                     if let Some(live) = guard.live.as_ref() {
-                        let _ = unsafe { mpv::set_property_str(live.handle.0, "hwdec", hwdec) };
+                        let _ = unsafe { mpv::set_property_str(live.handle.raw, "hwdec", hwdec) };
                     }
                 }
             }
@@ -496,7 +498,7 @@ impl NativeComponent for MpvWaylandSurface {
                 guard.sub_fonts_dir = dir.clone();
                 if let Some(live) = guard.live.as_ref() {
                     let _ = unsafe {
-                        mpv::set_property_str(live.handle.0, "sub-fonts-dir", &dir)
+                        mpv::set_property_str(live.handle.raw, "sub-fonts-dir", &dir)
                     };
                 }
             }
@@ -532,7 +534,7 @@ impl NativeComponent for MpvWaylandSurface {
             }
             "stop" => {
                 with_live_handle(&self.inner, |h| {
-                    let _ = unsafe { mpv::run_command(h, &["stop"]) };
+                    crate::playback::playback_command(h, name, args);
                 });
                 self.inner.borrow().paintable.clear();
             }
@@ -541,10 +543,10 @@ impl NativeComponent for MpvWaylandSurface {
     }
 }
 
-fn with_live_handle<F: FnOnce(*mut mpv_handle)>(inner: &Rc<RefCell<WaylandSurfaceInner>>, f: F) {
+fn with_live_handle<F: FnOnce(&HandlePtr)>(inner: &Rc<RefCell<WaylandSurfaceInner>>, f: F) {
     let guard = inner.borrow();
     if let Some(live) = guard.live.as_ref() {
-        f(live.handle.0);
+        f(&live.handle);
     }
 }
 
@@ -719,11 +721,14 @@ fn init_wayland_mpv_on_realize(
         }
         glib::ControlFlow::Continue
     });
+    let mut client = HandlePtr::new(handle);
+    client.gate = proxy.gate.clone();
+    let handle_arc = Arc::new(client);
+    let frame_client = handle_arc.clone();
     let frame_rx = proxy.frame_rx.clone();
     let frame_alive = Arc::clone(&alive);
     let widget_weak = container.downgrade();
     glib::spawn_future_local(async move {
-        let mut first_frame = true;
         while let Ok(update) = frame_rx.recv_async().await {
             // A queued frame must not recreate a subsurface after unrealize.
             if !frame_alive.load(Ordering::Relaxed) {
@@ -731,15 +736,13 @@ fn init_wayland_mpv_on_realize(
             }
             let Some(widget) = widget_weak.upgrade() else { break };
             let Some(paintable) = widget.imp().paintable.upgrade() else { break };
-            if first_frame && matches!(&update.content, SurfaceContentUpdate::Frame(_)) {
-                record(Event::new("mpv.proxy_frame", proxy_sid));
-                first_frame = false;
+            let ticket = update.ticket;
+            if paintable.apply_update(&widget, update) && ticket != 0 {
+                frame_client.submitted(ticket);
             }
-            paintable.apply_update(&widget, update);
         }
     });
 
-    let handle_arc = Arc::new(HandlePtr::new(handle));
     let pending_after_load = Arc::new(Mutex::new(None));
     let sessions = Arc::new(Mutex::new(HashMap::new()));
 
@@ -776,7 +779,7 @@ fn init_wayland_mpv_on_realize(
 
     if let Some(req) = pending_load {
         apply_load_request_raw(
-            live.handle.0,
+            &live.handle,
             &live.pending_after_load,
             &live.sessions,
             &req,
@@ -819,7 +822,7 @@ fn teardown_wayland_mpv(
         .name("nexus-mpv-teardown".to_owned())
         .spawn(move || {
             unsafe {
-                mpv::mpv_wakeup(live.handle.0);
+                mpv::mpv_wakeup(live.handle.raw);
             }
             if let Some(join) = live.event_thread.take() {
                 let _ = join.join();
@@ -828,7 +831,7 @@ fn teardown_wayland_mpv(
             // Wayland roundtrip in vo=gpu-next unblocks immediately.
             live.proxy.shutdown();
             unsafe {
-                mpv::mpv_terminate_destroy(live.handle.0);
+                mpv::mpv_terminate_destroy(live.handle.raw);
             }
         });
 }

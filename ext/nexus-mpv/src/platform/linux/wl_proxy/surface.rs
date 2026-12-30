@@ -214,11 +214,13 @@ impl WlSurfaceHandler for SurfaceHandler {
                 }
             }
         };
+        let ticket = state.gate.ticket();
         let frame_tx = state.frame_tx.clone();
         drop(state);
 
         if !matches!(content, SurfaceContentUpdate::Unchanged) || frame_callbacks.is_some() {
             let _ = frame_tx.send(SurfaceUpdate {
+                ticket,
                 content,
                 frame_callbacks,
             });
