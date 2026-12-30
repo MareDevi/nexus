@@ -4,6 +4,7 @@
 mod danmaku_overlay;
 mod gl;
 mod hdr_plane;
+pub(crate) mod output;
 mod wayland;
 mod wl_proxy;
 

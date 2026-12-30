@@ -28,6 +28,9 @@ use crate::playback::{
     parse_load_request, run_mpv_event_loop,
 };
 use super::hdr_plane::HdrPlane;
+use super::output::{
+    CompositorColorFeedback, FrameOutputState, OutputTracker, bit_depth_for_drm_fourcc,
+};
 use crate::mpv::{
     self, MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64, MPV_FORMAT_NONE, MPV_FORMAT_STRING,
     mpv_handle,
@@ -86,6 +89,7 @@ mod paintable_imp {
         pub clear_texture: RefCell<Option<gdk::Texture>>,
         pub(super) hdr: RefCell<Option<HdrPlane>>,
         pub hdr_unavailable: Cell<bool>,
+        pub(super) output_state: Arc<Mutex<FrameOutputState>>,
         pub video_size: Cell<(i32, i32)>,
         pub frame_callbacks: RefCell<Vec<FrameCallbacks>>,
     }
@@ -167,6 +171,8 @@ impl DmabufPaintable {
 
         match content {
             SurfaceContentUpdate::Frame(frame) => {
+                let rec2100_pq = frame.rec2100_pq;
+                let bit_depth = bit_depth_for_drm_fourcc(frame.format, rec2100_pq);
                 let size = (frame.width as i32, frame.height as i32);
                 if self.imp().video_size.replace(size) != size {
                     self.invalidate_size();
@@ -190,10 +196,14 @@ impl DmabufPaintable {
                     self.imp().hdr_unavailable.set(plane.is_none());
                     self.imp().hdr.replace(plane);
                 }
+                let mut presented = false;
+                let mut compositor_feedback = CompositorColorFeedback::default();
                 if let Some(plane) = self.imp().hdr.borrow_mut().as_mut() {
                     self.imp().texture.take();
                     plane.resize(widget.upcast_ref());
                     plane.present(frame);
+                    compositor_feedback = plane.poll_feedback();
+                    presented = true;
                 } else if let Some(display) = gdk::Display::default() {
                     let mut builder = gdk::DmabufTextureBuilder::new()
                         .set_display(&display)
@@ -217,7 +227,19 @@ impl DmabufPaintable {
                         unsafe { builder.build_with_release_func(move || drop(frame)) }
                     {
                         self.imp().texture.replace(Some(texture));
+                        presented = true;
                     }
+                }
+                if presented {
+                    let mut guard = self
+                        .imp()
+                        .output_state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    guard.presented = true;
+                    guard.rec2100_pq = rec2100_pq;
+                    guard.bit_depth = bit_depth;
+                    guard.compositor_feedback = compositor_feedback;
                 }
             }
             SurfaceContentUpdate::Clear => self.clear(),
@@ -233,6 +255,14 @@ impl DmabufPaintable {
     pub fn clear(&self) {
         self.imp().hdr.take();
         self.imp().hdr_unavailable.set(false);
+        {
+            let mut guard = self
+                .imp()
+                .output_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *guard = FrameOutputState::default();
+        }
         self.imp().video_size.set((0, 0));
         self.imp().texture.take();
         let time_ms = (glib::monotonic_time() / 1_000) as u32;
@@ -289,6 +319,13 @@ mod container_imp {
                 && let Some(plane) = paintable.imp().hdr.borrow_mut().as_mut()
             {
                 plane.resize(obj.upcast_ref());
+                let feedback = plane.poll_feedback();
+                paintable
+                    .imp()
+                    .output_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .compositor_feedback = feedback;
             }
             self.parent_snapshot(snapshot);
         }
@@ -658,6 +695,28 @@ fn init_wayland_mpv_on_realize(
     }
 
     let alive = Arc::new(AtomicBool::new(true));
+    let feedback_alive = Arc::clone(&alive);
+    let feedback_widget = container.downgrade();
+    glib::timeout_add_local(std::time::Duration::from_millis(250), move || {
+        if !feedback_alive.load(Ordering::Relaxed) {
+            return glib::ControlFlow::Break;
+        }
+        let Some(widget) = feedback_widget.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if let Some(paintable) = widget.imp().paintable.upgrade()
+            && let Some(plane) = paintable.imp().hdr.borrow_mut().as_mut()
+        {
+            let feedback = plane.poll_feedback();
+            paintable
+                .imp()
+                .output_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .compositor_feedback = feedback;
+        }
+        glib::ControlFlow::Continue
+    });
     let frame_rx = proxy.frame_rx.clone();
     let frame_alive = Arc::clone(&alive);
     let widget_weak = container.downgrade();
@@ -687,6 +746,9 @@ fn init_wayland_mpv_on_realize(
     let event_ctx = ctx.clone();
     let event_post_load = Arc::clone(&pending_after_load);
     let event_sessions = Arc::clone(&sessions);
+    let event_output = OutputTracker::wayland(Arc::clone(
+        &inner.borrow().paintable.imp().output_state,
+    ));
     let event_thread = thread::Builder::new()
         .name("nexus-mpv-wl-events".to_owned())
         .spawn(move || {
@@ -696,6 +758,7 @@ fn init_wayland_mpv_on_realize(
                 event_ctx,
                 event_post_load,
                 event_sessions,
+                event_output,
             );
         })
         .ok();

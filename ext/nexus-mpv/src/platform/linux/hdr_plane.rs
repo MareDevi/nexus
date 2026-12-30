@@ -22,9 +22,11 @@ use wayland_client::{
 };
 use wayland_protocols::wp::{
     color_management::v1::client::{
+        wp_color_management_surface_feedback_v1::{self as feedback, WpColorManagementSurfaceFeedbackV1},
         wp_color_management_surface_v1::WpColorManagementSurfaceV1,
         wp_color_manager_v1::{self as color, WpColorManagerV1},
         wp_image_description_creator_params_v1::WpImageDescriptionCreatorParamsV1,
+        wp_image_description_info_v1::{self as info, WpImageDescriptionInfoV1},
         wp_image_description_v1::{self as description, WpImageDescriptionV1},
     },
     linux_dmabuf::zv1::client::{
@@ -34,12 +36,26 @@ use wayland_protocols::wp::{
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 
+use super::output::{CompositorColorFeedback, evaluate_compositor_feedback};
 use super::wl_proxy::DmabufFrame;
 
 // These GDK Wayland accessors are part of libgtk-4, outside gdk4's cross-platform API.
 unsafe extern "C" {
     fn gdk_wayland_display_get_wl_display(display: *mut gdk::ffi::GdkDisplay) -> *mut libc::c_void;
     fn gdk_wayland_surface_get_wl_surface(surface: *mut gdk::ffi::GdkSurface) -> *mut libc::c_void;
+}
+
+#[derive(Clone, Copy)]
+enum ImageDescRole {
+    Surface,
+    Preferred,
+}
+
+#[derive(Default)]
+struct PendingImageInfo {
+    is_hdr_tf: bool,
+    reference_lum: Option<u32>,
+    target_max_lum: Option<u32>,
 }
 
 #[derive(Default)]
@@ -49,6 +65,9 @@ struct State {
     bt2020: bool,
     pq: bool,
     ready: bool,
+    needs_flush: bool,
+    pending_info: PendingImageInfo,
+    feedback: CompositorColorFeedback,
     formats: HashSet<(u32, u64)>,
     // Keep mpv's planes alive until the compositor has finished sampling them.
     buffers: HashMap<ObjectId, (WlBuffer, DmabufFrame)>,
@@ -129,16 +148,90 @@ impl Dispatch<WpColorManagerV1, ()> for State {
     }
 }
 
-impl Dispatch<WpImageDescriptionV1, ()> for State {
+impl Dispatch<WpImageDescriptionV1, ImageDescRole> for State {
     fn event(
         state: &mut Self,
-        _: &WpImageDescriptionV1,
+        proxy: &WpImageDescriptionV1,
         event: description::Event,
+        role: &ImageDescRole,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match role {
+            ImageDescRole::Surface => {
+                state.ready = matches!(
+                    event,
+                    description::Event::Ready { .. } | description::Event::Ready2 { .. }
+                );
+            }
+            ImageDescRole::Preferred => match event {
+                description::Event::Ready { .. } | description::Event::Ready2 { .. } => {
+                    state.pending_info = PendingImageInfo::default();
+                    let _ = proxy.get_information(qh, ());
+                    proxy.destroy();
+                    state.needs_flush = true;
+                }
+                description::Event::Failed { .. } => {
+                    proxy.destroy();
+                }
+                _ => {}
+            },
+        }
+    }
+}
+
+impl Dispatch<WpColorManagementSurfaceFeedbackV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        proxy: &WpColorManagementSurfaceFeedbackV1,
+        event: feedback::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if matches!(
+            event,
+            feedback::Event::PreferredChanged { .. } | feedback::Event::PreferredChanged2 { .. }
+        ) {
+            let _ = proxy.get_preferred(qh, ImageDescRole::Preferred);
+            state.needs_flush = true;
+        }
+    }
+}
+
+impl Dispatch<WpImageDescriptionInfoV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WpImageDescriptionInfoV1,
+        event: info::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        state.ready = matches!(event, description::Event::Ready { .. });
+        match event {
+            info::Event::TfNamed {
+                tf: WEnum::Value(tf),
+            } => {
+                state.pending_info.is_hdr_tf = matches!(
+                    tf,
+                    color::TransferFunction::St2084Pq | color::TransferFunction::ExtLinear
+                );
+            }
+            info::Event::Luminances { reference_lum, .. } => {
+                state.pending_info.reference_lum = Some(reference_lum);
+            }
+            info::Event::TargetLuminance { max_lum, .. } => {
+                state.pending_info.target_max_lum = Some(max_lum);
+            }
+            info::Event::Done => {
+                state.feedback = evaluate_compositor_feedback(
+                    state.pending_info.is_hdr_tf,
+                    state.pending_info.reference_lum,
+                    state.pending_info.target_max_lum,
+                );
+            }
+            _ => {}
+        }
     }
 }
 
@@ -163,10 +256,12 @@ pub(super) struct HdrPlane {
     display: gdk::Display,
     css: gtk::CssProvider,
     bounds: Option<(i32, i32, i32, i32)>,
+    conn: Connection,
     surface: WlSurface,
     child: WlSubsurface,
     viewport: WpViewport,
     color_surface: WpColorManagementSurfaceV1,
+    surface_feedback: WpColorManagementSurfaceFeedbackV1,
     dmabuf: ZwpLinuxDmabufV1,
     queue: EventQueue<State>,
     state: State,
@@ -198,7 +293,7 @@ impl HdrPlane {
         };
         let (globals, mut queue) = registry_queue_init::<State>(&conn).ok()?;
         let qh = queue.handle();
-        let manager: WpColorManagerV1 = globals.bind(&qh, 1..=1, ()).ok()?;
+        let manager: WpColorManagerV1 = globals.bind(&qh, 1..=2, ()).ok()?;
         let compositor: WlCompositor = globals.bind(&qh, 4..=4, ()).ok()?;
         let sub: WlSubcompositor = globals.bind(&qh, 1..=1, ()).ok()?;
         let viewporter: WpViewporter = globals.bind(&qh, 1..=1, ()).ok()?;
@@ -216,7 +311,7 @@ impl HdrPlane {
         let creator = manager.create_parametric_creator(&qh, ());
         creator.set_primaries_named(color::Primaries::Bt2020);
         creator.set_tf_named(color::TransferFunction::St2084Pq);
-        let image = creator.create(&qh, ());
+        let image = creator.create(&qh, ImageDescRole::Surface);
         queue.roundtrip(&mut state).ok()?;
         if !state.ready {
             image.destroy();
@@ -233,10 +328,16 @@ impl HdrPlane {
         let viewport = viewporter.get_viewport(&surface, &qh, ());
         let color_surface = manager.get_surface(&surface, &qh, ());
         color_surface.set_image_description(&image, color::RenderIntent::Perceptual);
+        let surface_feedback = manager.get_surface_feedback(&surface, &qh, ());
+        let _ = surface_feedback.get_preferred(&qh, ImageDescRole::Preferred);
         image.destroy();
         manager.destroy();
         viewporter.destroy();
         sub.destroy();
+        // Two roundtrips resolve get_preferred -> Ready -> get_information -> Done.
+        let _ = queue.roundtrip(&mut state);
+        let _ = queue.roundtrip(&mut state);
+        state.needs_flush = false;
         // NSH's transparent class alone loses to user themes that paint
         // .background. Scope the override to this window for the plane's lifetime.
         let css = gtk::CssProvider::new();
@@ -256,10 +357,12 @@ impl HdrPlane {
             display,
             css,
             bounds: None,
+            conn,
             surface,
             child,
             viewport,
             color_surface,
+            surface_feedback,
             dmabuf,
             queue,
             state,
@@ -286,6 +389,15 @@ impl HdrPlane {
             self.viewport.set_destination(width, height);
             self.surface.commit();
         }
+    }
+
+    pub fn poll_feedback(&mut self) -> CompositorColorFeedback {
+        let _ = self.queue.dispatch_pending(&mut self.state);
+        if self.state.needs_flush {
+            self.state.needs_flush = false;
+            let _ = self.conn.flush();
+        }
+        self.state.feedback
     }
 
     pub fn supports(&self, frame: &DmabufFrame) -> bool {
@@ -319,6 +431,10 @@ impl HdrPlane {
         self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         self.surface.commit();
         self.state.buffers.insert(buffer.id(), (buffer, frame));
+        if self.state.needs_flush {
+            self.state.needs_flush = false;
+            let _ = self.conn.flush();
+        }
     }
 }
 
@@ -328,6 +444,7 @@ impl Drop for HdrPlane {
             window.remove_css_class("nexus-hdr");
         }
         gtk::style_context_remove_provider_for_display(&self.display, &self.css);
+        self.surface_feedback.destroy();
         self.color_surface.destroy();
         self.viewport.destroy();
         self.child.destroy();

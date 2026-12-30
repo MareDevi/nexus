@@ -27,6 +27,7 @@ use crate::mpv::{
     mpv_handle, mpv_opengl_fbo,
     mpv_opengl_init_params, mpv_render_context, mpv_render_param,
 };
+use super::output::OutputTracker;
 
 struct RenderCtxPtr(*mut mpv_render_context);
 unsafe impl Send for RenderCtxPtr {}
@@ -344,7 +345,14 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     let event_thread = thread::Builder::new()
         .name("nexus-mpv-events".to_owned())
         .spawn(move || {
-            run_mpv_event_loop(event_handle, event_alive, event_ctx, event_post_load, event_sessions);
+            run_mpv_event_loop(
+                event_handle,
+                event_alive,
+                event_ctx,
+                event_post_load,
+                event_sessions,
+                OutputTracker::opengl(),
+            );
         })
         .ok();
 

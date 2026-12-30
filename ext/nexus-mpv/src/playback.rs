@@ -486,12 +486,39 @@ struct PlaybackStats {
     cache_bytes: i64,
 }
 
+#[cfg(target_os = "linux")]
+use crate::platform::linux::output::OutputTracker;
+
+#[cfg(not(target_os = "linux"))]
 pub(crate) fn run_mpv_event_loop(
     handle: Arc<HandlePtr>,
     alive: Arc<AtomicBool>,
     ctx: ComponentContext,
     pending_after_load: Arc<Mutex<Option<PostLoadSelection>>>,
     sessions: Arc<Mutex<HashMap<i64, SessionTag>>>,
+) {
+    run_mpv_event_loop_inner(handle, alive, ctx, pending_after_load, sessions);
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn run_mpv_event_loop(
+    handle: Arc<HandlePtr>,
+    alive: Arc<AtomicBool>,
+    ctx: ComponentContext,
+    pending_after_load: Arc<Mutex<Option<PostLoadSelection>>>,
+    sessions: Arc<Mutex<HashMap<i64, SessionTag>>>,
+    output: OutputTracker,
+) {
+    run_mpv_event_loop_inner(handle, alive, ctx, pending_after_load, sessions, output);
+}
+
+fn run_mpv_event_loop_inner(
+    handle: Arc<HandlePtr>,
+    alive: Arc<AtomicBool>,
+    ctx: ComponentContext,
+    pending_after_load: Arc<Mutex<Option<PostLoadSelection>>>,
+    sessions: Arc<Mutex<HashMap<i64, SessionTag>>>,
+    #[cfg(target_os = "linux")] mut output: OutputTracker,
 ) {
     let mut state = PlaybackSnapshot {
         volume: 100.0,
@@ -500,6 +527,8 @@ pub(crate) fn run_mpv_event_loop(
     };
     let mut last_state_emit = Instant::now() - Duration::from_secs(1);
     let mut last_stats_emit = Instant::now() - Duration::from_secs(2);
+    #[cfg(target_os = "linux")]
+    let mut last_output_emit = Instant::now() - Duration::from_secs(1);
     let mut state_dirty = false;
 
     let mut current = None;
@@ -586,6 +615,8 @@ pub(crate) fn run_mpv_event_loop(
                 loaded = false;
                 initial_position = None;
                 buffering_since = None;
+                #[cfg(target_os = "linux")]
+                output.reset();
             }
             MPV_EVENT_FILE_LOADED => {
                 loaded = true;
@@ -614,6 +645,11 @@ pub(crate) fn run_mpv_event_loop(
                 }
                 emit_tracks(handle.0, current_tag, &ctx);
                 emit_stats(handle.0, current_tag, &ctx);
+                #[cfg(target_os = "linux")]
+                {
+                    output.refresh(handle.0, current_tag, loaded, &ctx);
+                    last_output_emit = Instant::now();
+                }
                 state_dirty = true;
             }
             MPV_EVENT_END_FILE => {
@@ -644,6 +680,8 @@ pub(crate) fn run_mpv_event_loop(
                         loaded = false;
                         state.playing = false;
                         current_tag = SessionTag::default();
+                        #[cfg(target_os = "linux")]
+                        output.reset();
                     }
                 }
             }
@@ -761,6 +799,11 @@ pub(crate) fn run_mpv_event_loop(
         if last_stats_emit.elapsed() >= Duration::from_secs(1) && state.duration > 0.0 {
             emit_stats(handle.0, current_tag, &ctx);
             last_stats_emit = Instant::now();
+        }
+        #[cfg(target_os = "linux")]
+        if loaded && last_output_emit.elapsed() >= Duration::from_millis(500) {
+            output.refresh(handle.0, current_tag, loaded, &ctx);
+            last_output_emit = Instant::now();
         }
     }
 }
