@@ -27,6 +27,7 @@ import { MpvSurface, type MpvOutputEvent } from "./MpvSurface";
 import { isActiveRecoveryPhase } from "./recovery";
 import { DanmakuOverlay, isDanmakuSupported } from "./DanmakuOverlay";
 import { DanmakuPopover } from "./DanmakuPopover";
+import { EpisodeSidebar } from "./EpisodeSidebar";
 import { DanmakuPlaybackSync } from "./danmaku/playbackSync";
 import {
   applyTaskRifeDowngrade,
@@ -107,6 +108,8 @@ import {
   playerMuted,
   playerNextCountdown,
   playerNextEpisode,
+  playerSeriesEpisodes,
+  playerSeriesEpisodesLoading,
   playerOsdVisible,
   playerPaused,
   playbackDiagnosticId,
@@ -124,6 +127,7 @@ import {
   playerStatsVisible,
   playerTracks,
   playerVolume,
+  playEpisodeFromList,
   playNextEpisodeNow,
   pokePlayerOsd,
   reportDiscretePlayerEvent,
@@ -135,6 +139,7 @@ import {
   skipSegmentKey,
   SPEED_PRESETS,
   switchPlaybackRoute,
+  type PlayerPopoverId,
 } from "./store";
 
 export interface PlayerScreenProps {
@@ -142,7 +147,6 @@ export interface PlayerScreenProps {
 }
 
 export function PlayerScreen(props: PlayerScreenProps) {
-  type PlayerPopoverId = "tracks" | "speed" | "shaders" | "routes" | "danmaku";
   let rootRef: { focus: () => void } | null = null;
   const popoverTriggerRefs: Partial<Record<PlayerPopoverId, { focus: () => void } | null>> = {};
   let surfaceRef: NativeComponentRef | null = null;
@@ -1448,8 +1452,24 @@ export function PlayerScreen(props: PlayerScreenProps) {
               </View>
             </View>
 
-            {/* Right group: danmaku, routes, speed, tracks, stats HUD, fullscreen */}
+            {/* Right group: episodes, danmaku, routes, speed, tracks, shaders, stats HUD, fullscreen */}
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              {playerCurrentItem()?.Type === "Episode" && Boolean(playerCurrentItem()?.SeriesId) ? (
+                <Button
+                  ref={(node) => {
+                    popoverTriggerRefs.episodes = node as { focus: () => void } | null;
+                  }}
+                  label={t("player.episodes")}
+                  icon="gallery-vertical-end"
+                  variant={playerActivePopover() === "episodes" ? "secondary" : "ghost"}
+                  size="sm"
+                  onPress={() =>
+                    setActivePlayerPopover(
+                      playerActivePopover() === "episodes" ? null : "episodes",
+                    )
+                  }
+                />
+              ) : null}
               {danmakuSupported ? (
                 <MotionPopover
                   open={playerActivePopover() === "danmaku"}
@@ -1745,6 +1765,24 @@ export function PlayerScreen(props: PlayerScreenProps) {
           </View>
         </View>
       ) : null}
+
+      {/* Right-docked Episode Selector Sidebar */}
+      <EpisodeSidebar
+        open={() => playerActivePopover() === "episodes"}
+        currentItem={playerCurrentItem}
+        episodes={playerSeriesEpisodes}
+        loading={playerSeriesEpisodesLoading}
+        serverUrl={() => activeBaseServer()?.url ?? null}
+        serverKind={() => activeBaseServer()?.kind}
+        onSelectEpisode={(ep) => {
+          void playEpisodeFromList(ep);
+          focusPlayerRoot();
+        }}
+        onClose={() => {
+          setActivePlayerPopover(null);
+          restorePopoverFocus("episodes");
+        }}
+      />
     </View>
   );
 }

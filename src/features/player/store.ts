@@ -185,6 +185,8 @@ export const playerDismissedSkipKey = signal<string | null>(null);
 export const playerNextEpisode = signal<EmbyMediaItem | null>(null);
 export const playerNextCountdown = signal<number | null>(null);
 export const playerNextDismissed = signal<boolean>(false);
+export const playerSeriesEpisodes = signal<EmbyMediaItem[]>([]);
+export const playerSeriesEpisodesLoading = signal<boolean>(false);
 
 export const playerScrubPreview = signal<number | null>(null);
 export const playerPosition = signal<number>(0);
@@ -246,9 +248,11 @@ export function clearSeriesTrackMemory(seriesKey?: string): void {
   seriesTrackMemory.set(nextMap);
 }
 
+export type PlayerPopoverId = "tracks" | "speed" | "shaders" | "routes" | "danmaku" | "episodes";
+
 export const playerOsdVisible = signal<boolean>(true);
 export const playerPointerInOsd = signal<boolean>(false);
-export const playerActivePopover = signal<"tracks" | "speed" | "shaders" | "routes" | "danmaku" | null>(null);
+export const playerActivePopover = signal<PlayerPopoverId | null>(null);
 export const playerRouteSwitching = signal<boolean>(false);
 export const playerRecoveryState = signal<RecoveryState>(createInitialRecoveryState());
 export const playerRecoveryNotice = signal<string | null>(null);
@@ -260,6 +264,7 @@ let activeTransportStreamId: string | null = null;
 let activeSubtitleDelayKey: SubtitleDelayBindingKey | null = null;
 let osdHideTimer: ReturnType<typeof setTimeout> | null = null;
 let nextEpisodeTimer: ReturnType<typeof setInterval> | null = null;
+let loadedEpisodesKey: string | null = null;
 let trackerSyncedForSession = false;
 let endingSession = false;
 let lastSample: { position: number; time: number } | null = null;
@@ -310,6 +315,19 @@ export function dismissNextEpisodeCountdown(): void {
   playerNextDismissed.set(true);
 }
 
+export function sortSeriesEpisodes(episodes: EmbyMediaItem[]): EmbyMediaItem[] {
+  return [...episodes].sort((a, b) => {
+    const sa = a.ParentIndexNumber ?? 1;
+    const sb = b.ParentIndexNumber ?? 1;
+    if (sa !== sb) {
+      if (sa === 0) return 1;
+      if (sb === 0) return -1;
+      return sa - sb;
+    }
+    return (a.IndexNumber ?? 0) - (b.IndexNumber ?? 0);
+  });
+}
+
 export async function playNextEpisodeNow(): Promise<void> {
   const next = playerNextEpisode();
   const task = activeTask;
@@ -325,6 +343,29 @@ export async function playNextEpisodeNow(): Promise<void> {
       }
     : undefined;
   await startPlaybackSession(next, { fromStart: true, targetSource });
+}
+
+export async function playEpisodeFromList(episode: EmbyMediaItem): Promise<void> {
+  if (endingSession) return;
+  if (episode.Id === playerCurrentItem()?.Id) {
+    setActivePlayerPopover(null);
+    return;
+  }
+  const task = activeTask;
+  clearNextEpisodeTimer();
+  playerNextCountdown.set(null);
+  setActivePlayerPopover(null);
+  const targetSource: SourceIdentity | undefined = task
+    ? {
+        sourceId: task.sourceRef.sourceId,
+        sourceName: task.sourceRef.sourceName,
+        serverKind: task.sourceRef.serverKind,
+        userId: task.sourceRef.userId,
+      }
+    : undefined;
+  const hasSavedProgress =
+    (episode.UserData?.PlaybackPositionTicks ?? 0) > 0 && !episode.UserData?.Played;
+  await startPlaybackSession(episode, { fromStart: !hasSavedProgress, targetSource });
 }
 
 function startNextEpisodeCountdownIfNeeded(): void {
@@ -471,7 +512,7 @@ export function setPointerInOsd(inside: boolean, region = "default"): void {
   }
 }
 
-export function setActivePlayerPopover(popover: "tracks" | "speed" | "shaders" | "routes" | "danmaku" | null): void {
+export function setActivePlayerPopover(popover: PlayerPopoverId | null): void {
   playerActivePopover.set(popover);
   if (popover !== null) {
     playerOsdVisible.set(true);
@@ -1271,10 +1312,14 @@ export async function startPlaybackSession(
   const diagSourceId = resolved?.identity.sourceId ?? selection?.targetSource?.sourceId ?? activeForDiag?.id;
   const diagServerKind = resolved?.identity.serverKind ?? selection?.targetSource?.serverKind ?? activeForDiag?.kind;
 
+  const nextSeriesKey =
+    resolved && item.Type === "Episode" && item.SeriesId
+      ? `${resolved.identity.sourceId}:${resolved.identity.userId}:${item.SeriesId}`
+      : null;
   const sid = nextSession();
   const begin = Date.now();
   const generation = ++playbackGeneration;
-  await clearPlaybackSession(generation);
+  await clearPlaybackSession(generation, nextSeriesKey);
   if (generation !== playbackGeneration) return null;
   resetTaskRifeState();
   playbackDiagnosticId.set(sid);
@@ -1322,6 +1367,11 @@ export async function startPlaybackSession(
   playerNextEpisode.set(null);
   playerNextCountdown.set(null);
   playerNextDismissed.set(false);
+  if (nextSeriesKey !== loadedEpisodesKey) {
+    loadedEpisodesKey = null;
+    playerSeriesEpisodes.set([]);
+    playerSeriesEpisodesLoading.set(false);
+  }
   trackerSyncedForSession = false;
 
   try {
@@ -1453,20 +1503,33 @@ export async function startPlaybackSession(
         });
       }
 
-      // Resolve next episode for auto-play countdown
+      // Resolve series episodes for episode sidebar and auto-play countdown
       if (item.SeriesId) {
+        const seriesKey = `${task.sourceRef.sourceId}:${task.sourceRef.userId}:${item.SeriesId}`;
+        const existingEps = playerSeriesEpisodes();
         const cachedEps = detailEpisodes();
         const cachedSrc = detailSource();
         const sameDetailSource =
           cachedSrc?.sourceId === task.sourceRef.sourceId &&
           cachedSrc?.userId === task.sourceRef.userId;
-        const immediateNext =
-          sameDetailSource && cachedEps.length > 0 && cachedEps[0]?.SeriesId === item.SeriesId
-            ? findNextEpisode(cachedEps, item)
-            : null;
-        if (immediateNext) {
-          playerNextEpisode.set(immediateNext);
+
+        if (loadedEpisodesKey === seriesKey && existingEps.length > 0) {
+          playerSeriesEpisodesLoading.set(false);
+          playerNextEpisode.set(findNextEpisode(existingEps, item));
+        } else if (
+          sameDetailSource &&
+          cachedEps.length > 0 &&
+          cachedEps[0]?.SeriesId === item.SeriesId
+        ) {
+          const sorted = sortSeriesEpisodes(cachedEps);
+          loadedEpisodesKey = seriesKey;
+          playerSeriesEpisodes.set(sorted);
+          playerSeriesEpisodesLoading.set(false);
+          playerNextEpisode.set(findNextEpisode(sorted, item));
         } else {
+          loadedEpisodesKey = null;
+          playerSeriesEpisodes.set([]);
+          playerSeriesEpisodesLoading.set(true);
           void playbackStoreDeps
             .fetchSeriesEpisodes(task.session, item.SeriesId)
             .then((eps) => {
@@ -1477,11 +1540,27 @@ export async function startPlaybackSession(
               ) {
                 return;
               }
-              playerNextEpisode.set(findNextEpisode(eps, item));
+              const sorted = sortSeriesEpisodes(eps);
+              loadedEpisodesKey = seriesKey;
+              playerSeriesEpisodes.set(sorted);
+              playerSeriesEpisodesLoading.set(false);
+              playerNextEpisode.set(findNextEpisode(sorted, item));
             })
-            .catch(() => undefined);
+            .catch(() => {
+              if (generation === playbackGeneration && activeTask === task) {
+                playerSeriesEpisodesLoading.set(false);
+              }
+            });
         }
+      } else {
+        loadedEpisodesKey = null;
+        playerSeriesEpisodes.set([]);
+        playerSeriesEpisodesLoading.set(false);
       }
+    } else {
+      loadedEpisodesKey = null;
+      playerSeriesEpisodes.set([]);
+      playerSeriesEpisodesLoading.set(false);
     }
 
     const reporter = playbackStoreDeps.createPlaybackReporter(
@@ -1553,7 +1632,10 @@ export function stopPlaybackSession(): Promise<void> {
   return clearPlaybackSession(++playbackGeneration);
 }
 
-async function clearPlaybackSession(generation: number): Promise<void> {
+async function clearPlaybackSession(
+  generation: number,
+  preserveSeriesKey: string | null = null,
+): Promise<void> {
   const prevItem = playerCurrentItem();
   const prevPos = playerPosition();
   const prevDur = playerDuration();
@@ -1618,6 +1700,11 @@ async function clearPlaybackSession(generation: number): Promise<void> {
   playerNextEpisode.set(null);
   playerNextCountdown.set(null);
   playerNextDismissed.set(false);
+  if (!preserveSeriesKey || preserveSeriesKey !== loadedEpisodesKey) {
+    loadedEpisodesKey = null;
+    playerSeriesEpisodes.set([]);
+    playerSeriesEpisodesLoading.set(false);
+  }
   trackerSyncedForSession = false;
   return stopped;
 }

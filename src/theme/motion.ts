@@ -173,9 +173,12 @@ export function overlayMotion(visible: () => boolean) {
   return {
     mounted,
     shown,
-    style: (edge: "top" | "bottom") => ({
+    style: (edge: "top" | "bottom" | "right") => ({
       opacity,
-      transform: [{ translateY: edge === "top" ? upward : offset }],
+      transform:
+        edge === "right"
+          ? [{ translateX: offset }]
+          : [{ translateY: edge === "top" ? upward : offset }],
       pointerEvents: shown() ? "auto" as const : "none" as const,
     }),
   };
