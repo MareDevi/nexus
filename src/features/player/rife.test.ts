@@ -2,6 +2,7 @@ import { expect, test } from "nsh/test";
 import {
   applyTaskRifeDowngrade,
   backendRequiresCache,
+  classifyRifeOutput,
   confirmTaskRifeApplied,
   DEFAULT_RIFE_PREFS,
   FrameDropWatchdog,
@@ -57,6 +58,17 @@ test("parseRifeCapabilities validates GPU, vs-mlrt backend, pack, and cache stat
   expect(invalid.mpvVapourSynthSupported).toBe(false);
   expect(invalid.packReady).toBe(false);
   expect(invalid.activeBackend).toBe("vsncnn");
+});
+
+test("RIFE output confirmation rejects jitter and distinguishes bypass from startup", () => {
+  const sample = { height: 1080, sourceFps: 24 };
+  expect(classifyRifeOutput(DEFAULT_RIFE_PREFS, sample)).toBe("pending");
+  expect(classifyRifeOutput(DEFAULT_RIFE_PREFS, { ...sample, outputFps: 24.1 })).toBe("unfiltered");
+  expect(classifyRifeOutput(DEFAULT_RIFE_PREFS, { ...sample, outputFps: 47.99 })).toBe("active");
+  expect(classifyRifeOutput(DEFAULT_RIFE_PREFS, { ...sample, height: 2160 })).toBe("bypass");
+  const target = { ...DEFAULT_RIFE_PREFS, mode: "60fps" as const };
+  expect(classifyRifeOutput(target, { ...sample, sourceFps: 50, outputFps: 60 })).toBe("active");
+  expect(classifyRifeOutput(target, { ...sample, sourceFps: 60 })).toBe("bypass");
 });
 
 test("backendRequiresCache flags only managed TensorRT cache", () => {

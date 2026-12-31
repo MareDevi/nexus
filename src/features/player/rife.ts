@@ -233,6 +233,20 @@ export function resetTaskRifeState(): void {
   rifeEffectiveTier.set("off");
 }
 
+export function classifyRifeOutput(
+  prefs: Pick<RifePreferences, "mode" | "bypassAbove1080p">,
+  sample: { height: number; sourceFps?: number; outputFps?: number | null },
+): "bypass" | "pending" | "active" | "unfiltered" {
+  const { height, sourceFps, outputFps } = sample;
+  if (prefs.bypassAbove1080p && height > 1088) return "bypass";
+  if (!sourceFps || sourceFps <= 0) return "pending";
+  if (prefs.mode === "60fps" && sourceFps >= 60) return "bypass";
+  if (!outputFps || outputFps <= 0) return "pending";
+  // A small fluctuation in estimated-vf-fps alone is not evidence of interpolation.
+  const target = prefs.mode === "60fps" ? 60 : sourceFps * 2;
+  return outputFps >= (sourceFps + target) / 2 ? "active" : "unfiltered";
+}
+
 export function backendRequiresCache(backend: ResolvedBackend): boolean {
   return backend === "vstrt";
 }

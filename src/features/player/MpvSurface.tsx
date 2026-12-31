@@ -36,6 +36,10 @@ export interface MpvTracksEvent {
 }
 
 export interface MpvStatsEvent {
+  rifeRequestId?: number;
+  rifeApplied?: boolean;
+  sourceFps?: number;
+  outputFps?: number | null;
   diagnosticId?: number;
   loadGeneration?: number;
   videoCodec: string;

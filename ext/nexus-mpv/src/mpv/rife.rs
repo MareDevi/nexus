@@ -1828,6 +1828,10 @@ pub fn translate_rife_error(raw: &str) -> (&'static str, &'static str) {
     }
 }
 
+// The generated script identifies the runtime, backend and model slots. Never
+// load an unverified NCNN plugin into libmpv: unsupported graphs can abort it.
+static VERIFIED_NCNN: Mutex<Option<String>> = Mutex::new(None);
+
 pub fn build_self_test_vsmlrt_script(
     cfg: &RifeScriptConfig,
     packs_dir: &Path,
@@ -1835,16 +1839,16 @@ pub fn build_self_test_vsmlrt_script(
 ) -> String {
     let runtime_dir = active_runtime_dir(packs_dir);
     let backend_dir = active_backend_dir(packs_dir, backend);
-    let model_dir = active_model_dir(packs_dir, cfg.quality);
-    let gpu_fp = probe_gpu_fingerprint(probe_gpu_vendor());
-    let backend_ver = active_backend_version(packs_dir, backend);
-    let cache_dir = backend_cache_dir_for(packs_dir, &gpu_fp, backend, &backend_ver, cfg.quality);
     #[cfg(target_os = "linux")]
     if backend == ResolvedBackend::Vsncnn
         && let Some(root) = native_ncnn_root(&backend_dir, cfg.quality)
     {
         return native_ncnn_script(cfg, &root, &runtime_dir);
     }
+    let model_dir = active_model_dir(packs_dir, cfg.quality);
+    let gpu_fp = probe_gpu_fingerprint(probe_gpu_vendor());
+    let backend_ver = active_backend_version(packs_dir, backend);
+    let cache_dir = backend_cache_dir_for(packs_dir, &gpu_fp, backend, &backend_ver, cfg.quality);
     let backend_expr = vsmlrt_backend_expr(backend, &cache_dir);
     let input_fmt = vsmlrt_input_format(backend);
 
@@ -1979,6 +1983,9 @@ pub fn run_ai_self_test_async(args_json: String) -> impl Future<Output = String>
             let python_bin = resolve_managed_python(&packs_dir);
             let backend_dir = active_backend_dir(&packs_dir, backend);
             let script = build_self_test_vsmlrt_script(&cfg, &packs_dir, backend);
+            if backend == ResolvedBackend::Vsncnn {
+                *VERIFIED_NCNN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
 
             let mut cmd = Command::new(&python_bin);
             cmd.args(["-I", "-u", "-c", &script])
@@ -2066,6 +2073,10 @@ pub fn run_ai_self_test_async(args_json: String) -> impl Future<Output = String>
                     } else {
                         match exit_status {
                             Ok(st) if st.success() && saw_ok => {
+                                if backend == ResolvedBackend::Vsncnn {
+                                    *VERIFIED_NCNN.lock().unwrap_or_else(|e| e.into_inner()) =
+                                        Some(script);
+                                }
                                 record(
                                     Event::log(
                                         "rife",
@@ -2210,6 +2221,17 @@ pub unsafe fn apply_rife_command(handle: *mut mpv_handle, args: &JsonValue) -> R
                 || !is_model_installed(&packs_dir, backend, cfg.quality)
             {
                 return Err("AI 扩展包不完整，请在补帧设置中重新下载".to_owned());
+            }
+            if backend == ResolvedBackend::Vsncnn {
+                let expected = build_self_test_vsmlrt_script(&cfg, &packs_dir, backend);
+                if VERIFIED_NCNN
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    != Some(&expected)
+                {
+                    return Err("NCNN 模型尚未通过隔离推理自检".to_owned());
+                }
             }
             #[cfg(windows)]
             load_managed_vsscript(&packs_dir)?;
@@ -2380,28 +2402,6 @@ mod tests {
         assert!(!ResolvedBackend::VsortDml.requires_cache());
     }
 
-    #[test]
-    fn generates_vsmlrt_scripts_for_all_four_backends_without_legacy_vsrife() {
-        let packs_dir = Path::new("/tmp/nexus-ai-packs");
-        let cfg = RifeScriptConfig {
-            tier: InterpolationTier::Ai,
-            mode: "2x".into(),
-            quality: QualityTier::Balanced,
-            backend: InferenceBackend::Auto,
-            scene_threshold: "0.15".into(),
-            bypass_above_1080p: true,
-        };
-
-        let cases = [
-            (ResolvedBackend::Vstrt, "Backend.TRT(fp16=True, output_format=1"),
-            (ResolvedBackend::Vsncnn, "Backend.NCNN_VK(fp16=True"),
-            (ResolvedBackend::Vsov, "Backend.OV_GPU(fp16=True"),
-            (ResolvedBackend::VsortDml, "Backend.ORT_DML(fp16=True"),
-        ];
-
-        for (backend, expected_expr) in cases {
-            let script = generate_vsmlrt_script(&cfg, packs_dir, backend);
-            assert!(script.contains("from vsmlrt import Backend, RIFE, RIFEModel"));
     #[cfg(target_os = "linux")]
     #[test]
     fn native_ncnn_self_test_and_playback_use_the_same_graph() {
@@ -2439,6 +2439,28 @@ mod tests {
         fs::remove_dir_all(packs).unwrap();
     }
 
+    #[test]
+    fn generates_vsmlrt_scripts_for_all_four_backends_without_legacy_vsrife() {
+        let packs_dir = Path::new("/tmp/nexus-ai-packs");
+        let cfg = RifeScriptConfig {
+            tier: InterpolationTier::Ai,
+            mode: "2x".into(),
+            quality: QualityTier::Balanced,
+            backend: InferenceBackend::Auto,
+            scene_threshold: "0.15".into(),
+            bypass_above_1080p: true,
+        };
+
+        let cases = [
+            (ResolvedBackend::Vstrt, "Backend.TRT(fp16=True, output_format=1"),
+            (ResolvedBackend::Vsncnn, "Backend.NCNN_VK(fp16=True"),
+            (ResolvedBackend::Vsov, "Backend.OV_GPU(fp16=True"),
+            (ResolvedBackend::VsortDml, "Backend.ORT_DML(fp16=True"),
+        ];
+
+        for (backend, expected_expr) in cases {
+            let script = generate_vsmlrt_script(&cfg, packs_dir, backend);
+            assert!(script.contains("from vsmlrt import Backend, RIFE, RIFEModel"));
             assert!(script.contains("vsmlrt.models_path = _MODEL_DIR"));
             assert!(script.contains("vsmlrt.trtexec_path = _trt_cand"));
             assert!(script.contains("RIFEModel.v4_22_lite"));
@@ -2449,11 +2471,14 @@ mod tests {
         }
 
         let high_cfg = RifeScriptConfig {
+            mode: "60fps".to_owned(),
             quality: QualityTier::High,
             ..cfg
         };
         let high_script = generate_vsmlrt_script(&high_cfg, packs_dir, ResolvedBackend::Vstrt);
         assert!(high_script.contains("RIFEModel.v4_26"));
+        assert!(high_script.contains("Fraction(60, 1) / _source"));
+        assert!(high_script.contains("video_player=True"));
 
         let prewarm = build_prewarm_vsmlrt_script(&high_cfg, packs_dir, ResolvedBackend::Vsov);
         assert!(prewarm.contains("Backend.OV_GPU"));
@@ -2493,14 +2518,11 @@ mod tests {
             "bypassAbove1080p": false,
         }));
         assert_eq!(cfg.tier, InterpolationTier::NativeSmooth);
-            mode: "60fps".to_owned(),
         assert_eq!(cfg.mode, "60fps");
         assert_eq!(cfg.quality, QualityTier::High);
         assert_eq!(cfg.backend, InferenceBackend::VsortDml);
         assert!(!cfg.bypass_above_1080p);
     }
-        assert!(high_script.contains("Fraction(60, 1) / _source"));
-        assert!(high_script.contains("video_player=True"));
 
     #[test]
     fn copy_back_hwdec_detection_recognizes_safe_modes() {
@@ -2559,6 +2581,15 @@ mod tests {
             tmp.join("cache/nvidia-0x28e0-570.124/vstrt-2026.12.29/rife-v4.26")
         );
 
+        let rolled_back = backend_cache_dir_for(
+            &tmp,
+            "gpu",
+            ResolvedBackend::Vstrt,
+            "2026.12.30",
+            QualityTier::Balanced,
+        );
+        assert!(rolled_back.ends_with("rife-v4.22-lite/2026.12.29"));
+
         let _ = fs::remove_dir_all(&tmp);
     }
 
@@ -2581,15 +2612,6 @@ mod tests {
             "out_of_memory"
         );
         assert_eq!(
-        let rolled_back = backend_cache_dir_for(
-            &tmp,
-            "gpu",
-            ResolvedBackend::Vstrt,
-            "2026.12.30",
-            QualityTier::Balanced,
-        );
-        assert!(rolled_back.ends_with("rife-v4.22-lite/2026.12.29"));
-
             translate_rife_error("subprocess crashed by signal (SIGSEGV)").0,
             "subprocess_crashed"
         );

@@ -57,6 +57,7 @@ pub(crate) struct ExternalSubtitle {
 pub(crate) struct HandlePtr {
     pub raw: *mut mpv_handle,
     shaders: Mutex<Option<Vec<String>>>,
+    rife_result: Mutex<(u64, bool)>,
     pub initial_shaders: Vec<String>,
     pub gate: Arc<crate::playback_gate::Gate>,
 }
@@ -68,6 +69,7 @@ impl HandlePtr {
         Self {
             raw: handle,
             shaders: Mutex::default(),
+            rife_result: Mutex::default(),
             gate: Arc::default(),
             initial_shaders: Vec::new(),
         }
@@ -478,12 +480,17 @@ pub(crate) fn playback_command(client: &HandlePtr, name: &str, args: &JsonValue)
             clear_trailing_playlist(h);
         }
         "setRife" => {
-            if let Err(err) = unsafe { mpv::apply_rife_command(h, args) } {
+            let result = unsafe { mpv::apply_rife_command(h, args) };
+            let request = args["requestId"].as_u64().unwrap_or_default();
+            if let Err(err) = &result {
+                // Removing a previous filter and restoring hwdec cannot wait for a stats tick.
+                let _ = unsafe { mpv::apply_rife_command(h, &json!({ "tier": "native-smooth" })) };
                 record(
                     Event::log("rife", "error", format!("应用补帧失败: {err}"))
                         .with_code("rife.apply_failed"),
                 );
             }
+            *client.rife_result.lock().unwrap() = (request, result.is_ok());
         }
         "stop" => {
             client.gate.cancel(None);
@@ -846,7 +853,7 @@ fn run_mpv_event_loop_inner(
                         gate.audio_only = audio_only;
                     }
                 }
-                emit_stats(handle.raw, current_tag, &ctx);
+                emit_stats(&handle, current_tag, &ctx);
                 #[cfg(target_os = "linux")]
                 {
                     output.refresh(handle.raw, current_tag, loaded, &ctx);
@@ -1004,7 +1011,7 @@ fn run_mpv_event_loop_inner(
                     "hwdec-current" | "frame-drop-count"
                         if last_stats_emit.elapsed() >= Duration::from_millis(800) =>
                     {
-                        emit_stats(handle.raw, current_tag, &ctx);
+                        emit_stats(&handle, current_tag, &ctx);
                         last_stats_emit = Instant::now();
                     }
                     _ => {}
@@ -1073,7 +1080,7 @@ fn run_mpv_event_loop_inner(
             state_dirty = false;
         }
         if last_stats_emit.elapsed() >= Duration::from_secs(1) && state.duration > 0.0 {
-            emit_stats(handle.raw, current_tag, &ctx);
+            emit_stats(&handle, current_tag, &ctx);
             last_stats_emit = Instant::now();
         }
         #[cfg(target_os = "linux")]
@@ -1188,7 +1195,14 @@ fn emit_tracks(handle: *mut mpv_handle, tag: SessionTag, ctx: &ComponentContext)
     audio && !video
 }
 
-fn emit_stats(handle: *mut mpv_handle, tag: SessionTag, ctx: &ComponentContext) {
+fn emit_stats(client: &HandlePtr, tag: SessionTag, ctx: &ComponentContext) {
+    let handle = client.raw;
+    let (request, applied) = *client.rife_result.lock().unwrap();
+    let source_fps = unsafe { mpv::get_property_str(handle, "container-fps") }
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or_default();
+    let output_fps = unsafe { mpv::get_property_str(handle, "estimated-vf-fps") }
+        .and_then(|s| s.parse::<f64>().ok());
     let stats = PlaybackStats {
         video_codec: unsafe { mpv::get_property_str(handle, "video-format") }
             .or_else(|| unsafe { mpv::get_property_str(handle, "video-codec") })
@@ -1199,10 +1213,7 @@ fn emit_stats(handle: *mut mpv_handle, tag: SessionTag, ctx: &ComponentContext) 
         height: unsafe { mpv::get_property_str(handle, "video-params/h") }
             .and_then(|s| s.parse().ok())
             .unwrap_or(0),
-        fps: unsafe { mpv::get_property_str(handle, "estimated-vf-fps") }
-            .or_else(|| unsafe { mpv::get_property_str(handle, "container-fps") })
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0.0),
+        fps: output_fps.unwrap_or(source_fps),
         hwdec: unsafe { mpv::get_property_str(handle, "hwdec-current") }
             .filter(|s| !s.is_empty() && s != "no")
             .unwrap_or_else(|| "software".to_owned()),
@@ -1217,7 +1228,12 @@ fn emit_stats(handle: *mut mpv_handle, tag: SessionTag, ctx: &ComponentContext) 
             .unwrap_or(0),
     };
 
-    ctx.emit("stats", stats_payload(&stats, tag));
+    let mut payload = stats_payload(&stats, tag);
+    payload["rifeRequestId"] = json!(request);
+    payload["rifeApplied"] = json!(applied);
+    payload["sourceFps"] = json!(source_fps);
+    payload["outputFps"] = json!(output_fps);
+    ctx.emit("stats", payload);
 }
 
 #[cfg(test)]

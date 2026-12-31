@@ -4,6 +4,7 @@ import { computeBufferSegment } from "./bufferBar";
 import { MotionPopover } from "../../components/MotionPopover";
 import { t } from "nsh/i18n";
 import {
+  cleanup,
   computed,
   effect,
   Scroll,
@@ -31,8 +32,11 @@ import { EpisodeSidebar } from "./EpisodeSidebar";
 import { DanmakuPlaybackSync } from "./danmaku/playbackSync";
 import {
   applyTaskRifeDowngrade,
+  classifyRifeOutput,
   confirmTaskRifeApplied,
   FrameDropWatchdog,
+  refreshRifeCapabilities,
+  runAiSelfTest,
   resolveDesiredTaskRifeTier,
   rifeAutoInterveneDismissed,
   rifeBackendUnavailable,
@@ -418,23 +422,33 @@ export function PlayerScreen(props: PlayerScreenProps) {
   let surfaceReady = false;
   let lastSentRifeSig: string | null = null;
 
-  function applyRifeToSurface(tier: InterpolationTier, deferConfirm = false) {
+  let rifeRequestId = 0;
+  let unfilteredSamples = 0;
+  cleanup(() => { rifeRequestId++; });
+
+  function applyRifeToSurface(tier: InterpolationTier) {
     const payload = { ...rifePrefs(), tier };
     const sig = JSON.stringify(payload);
-    if (!surfaceRef || !surfaceReady) return;
-    const confirm = () => confirmTaskRifeApplied(tier);
-    if (sig === lastSentRifeSig) {
-      if (rifeEffectiveTier() !== tier) {
-        if (deferConfirm) queueMicrotask(confirm);
-        else confirm();
-      }
-      return;
-    }
+    if (!surfaceRef || !surfaceReady || sig === lastSentRifeSig) return;
     lastSentRifeSig = sig;
     dropWatchdog.reset();
-    surfaceRef.command("setRife", payload as unknown as Record<string, unknown>);
-    if (deferConfirm) queueMicrotask(confirm);
-    else confirm();
+    unfilteredSamples = 0;
+    const requestId = ++rifeRequestId;
+    const surface = surfaceRef;
+    const send = () => surface.command("setRife", { ...payload, requestId });
+    if (tier === "ai") {
+      const backend = untracked(refreshRifeCapabilities).activeBackend;
+      if (backend === "vsncnn" || backend === "vsov") {
+        // A failing plugin must stay in the disposable Python process.
+        void runAiSelfTest().then((result) => {
+          if (requestId !== rifeRequestId || surface !== surfaceRef) return;
+          if (result.ok && result.backend === backend) send();
+          else rifeBackendUnavailable.set(result.errorCode || "backend-unavailable");
+        });
+        return;
+      }
+    }
+    send();
   }
 
   function handleUndoRifeDowngrade() {
@@ -454,7 +468,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
 
   effect(() => {
     const targetTier = resolveDesiredTaskRifeTier();
-    applyRifeToSurface(targetTier, true);
+    applyRifeToSurface(targetTier);
   });
 
   function sendCommand(name: string, args: Record<string, unknown> = {}) {
@@ -902,12 +916,31 @@ export function PlayerScreen(props: PlayerScreenProps) {
         onTracks={(ev) => applyMpvTracks(ev)}
         onStats={(ev) => {
           if (!applyMpvStats(ev) || playerInternalHold()) return;
+          if (ev.rifeRequestId !== rifeRequestId) return;
+          const tier = resolveDesiredTaskRifeTier();
+          if (!ev.rifeApplied) {
+            if (tier === "ai") rifeBackendUnavailable.set("apply-failed");
+            return;
+          }
+          if (tier === "ai") {
+            const output = classifyRifeOutput(rifePrefs(), ev);
+            if (output === "unfiltered" && !playerPaused() && !playerBuffering()
+              && !playerLoading() && !playerRouteSwitching() && playerScrubPreview() === null) {
+              if (++unfilteredSamples >= 3) rifeBackendUnavailable.set("no-interpolated-output");
+              return;
+            }
+            unfilteredSamples = 0;
+            if (output === "bypass") confirmTaskRifeApplied("off");
+            if (output === "active") confirmTaskRifeApplied("ai");
+          } else {
+            confirmTaskRifeApplied(tier);
+          }
           const action = dropWatchdog.evaluate({
             nowMs: Date.now(),
             droppedFrames: ev.droppedFrames,
             fps: ev.fps,
             paused: playerPaused(),
-            aiActive: resolveDesiredTaskRifeTier() === "ai",
+            aiActive: rifeEffectiveTier() === "ai",
             buffering: playerBuffering(),
             cacheDurationSeconds: playerCacheDuration(),
             seekingOrSwitching: playerRouteSwitching() || playerScrubPreview() !== null,
