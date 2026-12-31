@@ -2036,10 +2036,10 @@ mod tests {
                     };
                     *cap.lock().unwrap() = headers;
                     let body = vec![0xCCu8; 1024];
-                    let hdr = format!(
-                        "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-1023/1024\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n"
-                    );
-                    let _ = conn.write_all(hdr.as_bytes());
+                    let hdr = b"HTTP/1.1 206 Partial Content\r\n\
+                                Content-Range: bytes 0-1023/1024\r\n\
+                                Content-Length: 1024\r\nConnection: close\r\n\r\n";
+                    let _ = conn.write_all(hdr);
                     let _ = conn.write_all(&body);
                 });
             }
