@@ -78,9 +78,25 @@ export interface CommonPlaybackPreferences {
   autoPlayNoticeSeconds?: number;
 }
 
+export const DEFAULT_PLAYBACK_CACHE_MAX_MB = 150;
+export const MIN_PLAYBACK_CACHE_MAX_MB = 32;
+export const MAX_PLAYBACK_CACHE_MAX_MB = 2048;
+export const PLAYBACK_CACHE_PRESETS_MB = [64, 150, 300, 512, 1024, 2048] as const;
+
+export function sanitizeCacheMaxMb(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_PLAYBACK_CACHE_MAX_MB;
+  }
+  return Math.max(
+    MIN_PLAYBACK_CACHE_MAX_MB,
+    Math.min(MAX_PLAYBACK_CACHE_MAX_MB, Math.round(value)),
+  );
+}
+
 export interface LocalPlaybackPreferences {
   separateWindow: boolean;
   hwdec: HwdecMode;
+  cacheMaxMb?: number;
   subFontsDir: string;
   mpvConfigDir: string;
 }
@@ -89,6 +105,7 @@ export interface PlaybackPreferences extends CommonPlaybackPreferences, LocalPla
 
 export const playbackSeparateWindow = signal(false);
 export const playbackHwdec = signal<HwdecMode>("auto-safe");
+export const playbackCacheMaxMb = signal<number>(DEFAULT_PLAYBACK_CACHE_MAX_MB);
 export const playbackSubFontsDir = signal<string>("");
 export const playbackMpvConfigDir = signal<string>("");
 export const playbackShaders = signal<ShaderPreferences>(defaultShaderPreferences());
@@ -131,6 +148,9 @@ export function snapshotLocalPlaybackPreferences(): LocalPlaybackPreferences {
   return {
     separateWindow: playbackSeparateWindow(),
     hwdec: playbackHwdec(),
+    ...(playbackCacheMaxMb() === DEFAULT_PLAYBACK_CACHE_MAX_MB
+      ? {}
+      : { cacheMaxMb: playbackCacheMaxMb() }),
     subFontsDir: playbackSubFontsDir(),
     mpvConfigDir: playbackMpvConfigDir(),
   };
@@ -181,10 +201,12 @@ export function hydratePlaybackPreferences(
   playbackSeparateWindow.set(resolvedLocal?.separateWindow === true);
   if (!resolvedLocal) {
     playbackHwdec.set("auto-safe");
+    playbackCacheMaxMb.set(DEFAULT_PLAYBACK_CACHE_MAX_MB);
     playbackSubFontsDir.set("");
     playbackMpvConfigDir.set("");
   } else {
     playbackHwdec.set(sanitizeHwdecForPlatform(resolvedLocal.hwdec));
+    playbackCacheMaxMb.set(sanitizeCacheMaxMb(resolvedLocal.cacheMaxMb));
     playbackSubFontsDir.set(
       typeof resolvedLocal.subFontsDir === "string" ? resolvedLocal.subFontsDir : "",
     );

@@ -88,6 +88,7 @@ export interface MpvErrorEvent {
 
 export interface MpvSurfaceProps {
   hwdec?: string;
+  cacheMaxMb?: number;
   subFontsDir?: string;
   mpvConfigDir?: string;
   initialShaders?: string[];
@@ -110,7 +111,7 @@ export interface MpvSurfaceEvents {
 export const MpvSurface = nativeComponent<MpvSurfaceProps, MpvSurfaceEvents>(
   "nexus/mpv-surface",
   {
-    props: ["hwdec", "subFontsDir", "mpvConfigDir", "initialShaders"],
+    props: ["hwdec", "cacheMaxMb", "subFontsDir", "mpvConfigDir", "initialShaders"],
     events: ["ready", "state", "tracks", "stats", "output", "error", "debug"],
   },
 );

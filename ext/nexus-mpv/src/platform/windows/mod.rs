@@ -42,12 +42,25 @@ pub fn register_components(components: &nsh_platform_windows::Components) {
     );
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Options {
     hwdec: String,
+    cache_max_mb: u64,
     fonts: String,
     config: String,
     shaders: Vec<String>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            hwdec: String::new(),
+            cache_max_mb: DEFAULT_CACHE_MAX_MB,
+            fonts: String::new(),
+            config: String::new(),
+            shaders: Vec::new(),
+        }
+    }
 }
 
 enum Message {
@@ -195,6 +208,13 @@ impl NativeComponent for WindowsSurface {
                 self.options.hwdec = if text.is_empty() { "auto-safe" } else { text }.into();
                 self.send(Message::Property("hwdec", self.options.hwdec.clone()));
             }
+            "cacheMaxMb" => {
+                self.options.cache_max_mb = sanitize_cache_max_mb(value);
+                let (max_bytes, max_back_bytes) =
+                    demuxer_cache_limits(self.options.cache_max_mb);
+                self.send(Message::Property("demuxer-max-bytes", max_bytes));
+                self.send(Message::Property("demuxer-max-back-bytes", max_back_bytes));
+            }
             "subFontsDir" => {
                 self.options.fonts = text.into();
                 self.send(Message::Property("sub-fonts-dir", text.into()));
@@ -294,6 +314,7 @@ fn session(
     let external = initialize_player(
         handle,
         hwdec,
+        options.cache_max_mb,
         &options.fonts,
         &options.config,
         &options.shaders,

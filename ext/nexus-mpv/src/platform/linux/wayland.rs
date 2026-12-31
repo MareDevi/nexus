@@ -408,6 +408,7 @@ struct WaylandSurfaceInner {
     live: Option<WaylandLiveState>,
     pending_load: Option<LoadRequest>,
     hwdec: String,
+    cache_max_mb: u64,
     sub_fonts_dir: String,
     mpv_config_dir: String,
     initial_shaders: Vec<String>,
@@ -440,6 +441,7 @@ impl MpvWaylandSurface {
             live: None,
             pending_load: None,
             hwdec: "auto-safe".to_owned(),
+            cache_max_mb: crate::playback::DEFAULT_CACHE_MAX_MB,
             sub_fonts_dir: String::new(),
             mpv_config_dir: String::new(),
             initial_shaders: Vec::new(),
@@ -499,6 +501,25 @@ impl NativeComponent for MpvWaylandSurface {
                     if let Some(live) = guard.live.as_ref() {
                         let _ = unsafe { mpv::set_property_str(live.handle.raw, "hwdec", hwdec) };
                     }
+                }
+            }
+            "cacheMaxMb" => {
+                let max_mb = crate::playback::sanitize_cache_max_mb(value);
+                let mut guard = self.inner.borrow_mut();
+                guard.cache_max_mb = max_mb;
+                if let Some(live) = guard.live.as_ref() {
+                    let (max_bytes, max_back_bytes) =
+                        crate::playback::demuxer_cache_limits(max_mb);
+                    let _ = unsafe {
+                        mpv::set_property_str(live.handle.raw, "demuxer-max-bytes", &max_bytes)
+                    };
+                    let _ = unsafe {
+                        mpv::set_property_str(
+                            live.handle.raw,
+                            "demuxer-max-back-bytes",
+                            &max_back_bytes,
+                        )
+                    };
                 }
             }
             "subFontsDir" => {
@@ -563,13 +584,14 @@ fn init_wayland_mpv_on_realize(
     container: &NexusVideoContainer,
     inner: &Rc<RefCell<WaylandSurfaceInner>>,
 ) {
-    let (hwdec, sub_fonts_dir, mpv_config_dir, initial_shaders, ctx, pending_load) = {
+    let (hwdec, cache_max_mb, sub_fonts_dir, mpv_config_dir, initial_shaders, ctx, pending_load) = {
         let mut guard = inner.borrow_mut();
         if guard.live.is_some() {
             return;
         }
         (
             guard.hwdec.clone(),
+            guard.cache_max_mb,
             guard.sub_fonts_dir.clone(),
             guard.mpv_config_dir.clone(),
             guard.initial_shaders.clone(),
@@ -609,6 +631,8 @@ fn init_wayland_mpv_on_realize(
     inner.borrow_mut().external_config_active = is_external;
     let mut has_input_conf = false;
 
+    let (max_bytes, max_back_bytes) = crate::playback::demuxer_cache_limits(cache_max_mb);
+
     unsafe {
         configure_wayland_output(handle);
         let _ = mpv::set_option_str(handle, "hwdec", &hwdec);
@@ -619,8 +643,8 @@ fn init_wayland_mpv_on_realize(
         }
         let _ = mpv::set_option_str(handle, "keep-open", "yes");
         let _ = mpv::set_option_str(handle, "audio-client-name", "Nexus");
-        let _ = mpv::set_option_str(handle, "demuxer-max-bytes", "150MiB");
-        let _ = mpv::set_option_str(handle, "demuxer-max-back-bytes", "50MiB");
+        let _ = mpv::set_option_str(handle, "demuxer-max-bytes", &max_bytes);
+        let _ = mpv::set_option_str(handle, "demuxer-max-back-bytes", &max_back_bytes);
 
         if let Some(paths) = &custom_conf {
             let dir_str = paths.dir.to_string_lossy();

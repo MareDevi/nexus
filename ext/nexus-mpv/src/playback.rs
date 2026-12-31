@@ -233,6 +233,31 @@ mod shader_list_tests {
     }
 }
 
+pub(crate) const DEFAULT_CACHE_MAX_MB: u64 = 150;
+pub(crate) const MIN_CACHE_MAX_MB: u64 = 32;
+pub(crate) const MAX_CACHE_MAX_MB: u64 = 2048;
+
+pub(crate) fn sanitize_cache_max_mb(value: Option<&JsonValue>) -> u64 {
+    value
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_i64().and_then(|i| u64::try_from(i).ok()))
+                .or_else(|| {
+                    v.as_f64()
+                        .filter(|f| f.is_finite() && *f > 0.0)
+                        .map(|f| f.round() as u64)
+                })
+        })
+        .map(|mb| mb.clamp(MIN_CACHE_MAX_MB, MAX_CACHE_MAX_MB))
+        .unwrap_or(DEFAULT_CACHE_MAX_MB)
+}
+
+pub(crate) fn demuxer_cache_limits(max_mb: u64) -> (String, String) {
+    let clamped = max_mb.clamp(MIN_CACHE_MAX_MB, MAX_CACHE_MAX_MB);
+    let back_mb = (clamped / 3).clamp(16, 512);
+    (format!("{clamped}MiB"), format!("{back_mb}MiB"))
+}
+
 pub(crate) fn parse_demuxer_cache_fw_bytes(raw: &str) -> Option<i64> {
     let parsed: JsonValue = serde_json::from_str(raw).ok()?;
     let extract = |key: &str| {
@@ -249,6 +274,7 @@ pub(crate) fn parse_demuxer_cache_fw_bytes(raw: &str) -> Option<i64> {
 pub(crate) fn initialize_player(
     handle: *mut mpv_handle,
     hwdec: &str,
+    cache_max_mb: u64,
     sub_fonts_dir: &str,
     mpv_config_dir: &str,
     initial_shaders: &[String],
@@ -258,6 +284,7 @@ pub(crate) fn initialize_player(
     let custom_conf = custom_conf.filter(|paths| paths.dir.is_dir());
     let is_external = custom_conf.is_some();
     let mut has_input_conf = false;
+    let (max_bytes, max_back_bytes) = demuxer_cache_limits(cache_max_mb);
 
     unsafe {
         let _ = mpv::set_option_str(handle, "hwdec", hwdec);
@@ -269,8 +296,8 @@ pub(crate) fn initialize_player(
         let _ = mpv::set_option_str(handle, "keep-open", "yes");
         let _ = mpv::set_option_str(handle, "prefetch-playlist", "yes");
         let _ = mpv::set_option_str(handle, "audio-client-name", "Nexus");
-        let _ = mpv::set_option_str(handle, "demuxer-max-bytes", "150MiB");
-        let _ = mpv::set_option_str(handle, "demuxer-max-back-bytes", "50MiB");
+        let _ = mpv::set_option_str(handle, "demuxer-max-bytes", &max_bytes);
+        let _ = mpv::set_option_str(handle, "demuxer-max-back-bytes", &max_back_bytes);
 
         // When user selected a custom MPV config directory (e.g. ~/.config/mpv),
         // enable `config=yes` and set `config-dir` so libmpv loads `mpv.conf`,
@@ -1307,5 +1334,28 @@ mod load_tests {
 
         assert_eq!(parse_demuxer_cache_fw_bytes("not json"), None);
         assert_eq!(parse_demuxer_cache_fw_bytes("{}"), None);
+    }
+
+    #[test]
+    fn sanitizes_and_formats_demuxer_cache_limits() {
+        assert_eq!(sanitize_cache_max_mb(None), DEFAULT_CACHE_MAX_MB);
+        assert_eq!(sanitize_cache_max_mb(Some(&json!(0))), MIN_CACHE_MAX_MB);
+        assert_eq!(sanitize_cache_max_mb(Some(&json!(16))), MIN_CACHE_MAX_MB);
+        assert_eq!(sanitize_cache_max_mb(Some(&json!(512))), 512);
+        assert_eq!(sanitize_cache_max_mb(Some(&json!(9999))), MAX_CACHE_MAX_MB);
+        assert_eq!(sanitize_cache_max_mb(Some(&json!("bad"))), DEFAULT_CACHE_MAX_MB);
+
+        assert_eq!(
+            demuxer_cache_limits(150),
+            ("150MiB".to_owned(), "50MiB".to_owned())
+        );
+        assert_eq!(
+            demuxer_cache_limits(32),
+            ("32MiB".to_owned(), "16MiB".to_owned())
+        );
+        assert_eq!(
+            demuxer_cache_limits(2048),
+            ("2048MiB".to_owned(), "512MiB".to_owned())
+        );
     }
 }

@@ -53,6 +53,7 @@ import {
 import {
   isExternalMpvConfigActive,
   playbackAutoSkipIntro,
+  playbackCacheMaxMb,
   playbackHwdec,
   playbackMpvConfigDir,
   playbackShaders,
@@ -878,6 +879,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
           dispatchLoad();
         }}
         hwdec={playbackHwdec()}
+        cacheMaxMb={playbackCacheMaxMb()}
         subFontsDir={playbackSubFontsDir()}
         mpvConfigDir={playbackMpvConfigDir()}
         initialShaders={isExternalMpv() ? [] : activeShaderPreset().shaders}

@@ -12,8 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use crate::playback::{
-    HandlePtr, LoadRequest, PostLoadSelection, SessionTag, apply_load_request_raw,
-    parse_load_request, parse_shader_list, run_mpv_event_loop,
+    DEFAULT_CACHE_MAX_MB, HandlePtr, LoadRequest, PostLoadSelection, SessionTag,
+    apply_load_request_raw, demuxer_cache_limits, parse_load_request, parse_shader_list,
+    run_mpv_event_loop, sanitize_cache_max_mb,
 };
 
 use nsh_platform_linux::gtk4::{self as gtk, glib, prelude::*};
@@ -72,6 +73,7 @@ struct SurfaceInner {
     live: Option<MpvLiveState>,
     pending_load: Option<LoadRequest>,
     hwdec: String,
+    cache_max_mb: u64,
     sub_fonts_dir: String,
     mpv_config_dir: String,
     initial_shaders: Vec<String>,
@@ -97,6 +99,7 @@ impl MpvGlSurface {
             live: None,
             pending_load: None,
             hwdec: "auto-safe".to_owned(),
+            cache_max_mb: DEFAULT_CACHE_MAX_MB,
             sub_fonts_dir: String::new(),
             mpv_config_dir: String::new(),
             initial_shaders: Vec::new(),
@@ -158,6 +161,24 @@ impl NativeComponent for MpvGlSurface {
                     if let Some(live) = guard.live.as_ref() {
                         let _ = unsafe { mpv::set_property_str(live.handle.raw, "hwdec", hwdec) };
                     }
+                }
+            }
+            "cacheMaxMb" => {
+                let max_mb = sanitize_cache_max_mb(value);
+                let mut guard = self.inner.borrow_mut();
+                guard.cache_max_mb = max_mb;
+                if let Some(live) = guard.live.as_ref() {
+                    let (max_bytes, max_back_bytes) = demuxer_cache_limits(max_mb);
+                    let _ = unsafe {
+                        mpv::set_property_str(live.handle.raw, "demuxer-max-bytes", &max_bytes)
+                    };
+                    let _ = unsafe {
+                        mpv::set_property_str(
+                            live.handle.raw,
+                            "demuxer-max-back-bytes",
+                            &max_back_bytes,
+                        )
+                    };
                 }
             }
             "subFontsDir" => {
@@ -230,13 +251,14 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         return;
     }
 
-    let (hwdec, sub_fonts_dir, mpv_config_dir, initial_shaders, ctx, pending_load) = {
+    let (hwdec, cache_max_mb, sub_fonts_dir, mpv_config_dir, initial_shaders, ctx, pending_load) = {
         let mut guard = inner.borrow_mut();
         if guard.live.is_some() {
             return;
         }
         (
             guard.hwdec.clone(),
+            guard.cache_max_mb,
             guard.sub_fonts_dir.clone(),
             guard.mpv_config_dir.clone(),
             guard.initial_shaders.clone(),
@@ -259,7 +281,13 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     }
 
     match crate::playback::initialize_player(
-        handle, &hwdec, &sub_fonts_dir, &mpv_config_dir, &initial_shaders, &ctx,
+        handle,
+        &hwdec,
+        cache_max_mb,
+        &sub_fonts_dir,
+        &mpv_config_dir,
+        &initial_shaders,
+        &ctx,
     ) {
         Ok(external) => inner.borrow_mut().external_config_active = external,
         Err(msg) => {

@@ -19,8 +19,13 @@ import {
 import { deleteCredential, readCredential, readTokenCredential, saveCredential } from "./credentials";
 import { sources } from "../sources";
 import {
+  DEFAULT_PLAYBACK_CACHE_MAX_MB,
   hwdecOptionsForPlatform,
+  MAX_PLAYBACK_CACHE_MAX_MB,
+  MIN_PLAYBACK_CACHE_MAX_MB,
+  playbackCacheMaxMb,
   playbackHwdec,
+  sanitizeCacheMaxMb,
   sanitizeHwdecForPlatform,
 } from "../features/player/preferences";
 
@@ -222,6 +227,26 @@ test("hwdec options and sanitization adapt cleanly across platforms", () => {
   expect(sanitizeHwdecForPlatform("videotoolbox", "linux")).toBe("auto-safe");
   expect(sanitizeHwdecForPlatform("d3d11va", "windows")).toBe("d3d11va");
   expect(sanitizeHwdecForPlatform("vulkan", "windows")).toBe("auto-safe");
+});
+
+test("playback cache limit sanitizes bounds and persists across app bootstrap", () => {
+  expect(sanitizeCacheMaxMb(undefined)).toBe(DEFAULT_PLAYBACK_CACHE_MAX_MB);
+  expect(sanitizeCacheMaxMb(NaN)).toBe(DEFAULT_PLAYBACK_CACHE_MAX_MB);
+  expect(sanitizeCacheMaxMb("512")).toBe(DEFAULT_PLAYBACK_CACHE_MAX_MB);
+  expect(sanitizeCacheMaxMb(8)).toBe(MIN_PLAYBACK_CACHE_MAX_MB);
+  expect(sanitizeCacheMaxMb(512.4)).toBe(512);
+  expect(sanitizeCacheMaxMb(8192)).toBe(MAX_PLAYBACK_CACHE_MAX_MB);
+
+  try {
+    playbackCacheMaxMb.set(512);
+    expect(persistAppConfig()).toBe(true);
+    playbackCacheMaxMb.set(DEFAULT_PLAYBACK_CACHE_MAX_MB);
+    bootstrapAppState();
+    expect(playbackCacheMaxMb()).toBe(512);
+  } finally {
+    playbackCacheMaxMb.set(DEFAULT_PLAYBACK_CACHE_MAX_MB);
+    persistAppConfig();
+  }
 });
 
 test("sources.jellyfin builds image URLs without /emby prefix", () => {

@@ -4,8 +4,12 @@ import { Button, Slider, Switch } from "nsh-shadcn";
 import { persistAppConfig } from "../../../lib/config";
 import {
   HWDEC_OPTIONS,
+  MAX_PLAYBACK_CACHE_MAX_MB,
+  MIN_PLAYBACK_CACHE_MAX_MB,
+  PLAYBACK_CACHE_PRESETS_MB,
   playbackAutoPlayNext,
   playbackAutoSkipIntro,
+  playbackCacheMaxMb,
   playbackCountdownSeconds,
   playbackHwdec,
   playbackNoticeSeconds,
@@ -36,6 +40,11 @@ export function PlaybackSection() {
     persistAppConfig();
   }
 
+  function handleCacheMaxMb(mb: number) {
+    playbackCacheMaxMb.set(mb);
+    persistAppConfig();
+  }
+
   function handleVersionMode(mode: VersionSelectionMode) {
     playbackVersionMode.set(mode);
     persistAppConfig();
@@ -60,6 +69,37 @@ export function PlaybackSection() {
             />
           ))}
         </View>
+      </View>
+
+      <View class="border-t border-border/70 pt-5 gap-3">
+        <View class="flex-row items-center justify-between gap-2">
+          <View class="flex-1 min-w-0 gap-0.5">
+            <Text class="text-foreground font-medium text-sm">{t("settings.cacheMaxMb")}</Text>
+            <Text class="text-muted-foreground text-xs">{t("settings.cacheMaxMbHint")}</Text>
+          </View>
+          <Text class="text-foreground font-medium text-xs tabular-nums shrink-0">
+            {t("settings.cacheMaxMbValue", { size: playbackCacheMaxMb() })}
+          </Text>
+        </View>
+        <View class="flex-row flex-wrap gap-2">
+          {PLAYBACK_CACHE_PRESETS_MB.map((mb) => (
+            <Button
+              label={`${mb} MB`}
+              size="sm"
+              variant={playbackCacheMaxMb() === mb ? "default" : "outline"}
+              onPress={() => handleCacheMaxMb(mb)}
+            />
+          ))}
+        </View>
+        <Slider
+          min={MIN_PLAYBACK_CACHE_MAX_MB}
+          max={MAX_PLAYBACK_CACHE_MAX_MB}
+          step={32}
+          accessibilityLabel={t("settings.cacheMaxMb")}
+          value={[playbackCacheMaxMb()]}
+          onValueChange={(e) => playbackCacheMaxMb.set(e.value[0])}
+          onValueCommit={() => persistAppConfig()}
+        />
       </View>
 
       <View class="border-t border-border/70 pt-5 gap-3">
