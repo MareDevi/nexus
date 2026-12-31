@@ -162,17 +162,16 @@ pub fn apply_mirror_prefix(url: &str, mirror_prefix: &str) -> String {
 }
 
 pub fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() || !trimmed.len().is_multiple_of(2) {
+    let (pairs, remainder) = input.trim().as_bytes().as_chunks::<2>();
+    if pairs.is_empty() || !remainder.is_empty() {
         return Err("invalid hex length".to_owned());
     }
-    let bytes = trimmed.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
-        let hi = (pair[0] as char)
+    let mut out = Vec::with_capacity(pairs.len());
+    for &[high, low] in pairs {
+        let hi = (high as char)
             .to_digit(16)
             .ok_or_else(|| "invalid hex character".to_owned())?;
-        let lo = (pair[1] as char)
+        let lo = (low as char)
             .to_digit(16)
             .ok_or_else(|| "invalid hex character".to_owned())?;
         out.push(((hi << 4) | lo) as u8);
