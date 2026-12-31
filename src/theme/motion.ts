@@ -232,6 +232,19 @@ export const cardFeedback = {
   focus: { outlineWidth: 2, outlineOffset: 2, outlineColor: "var(--ring)" },
 } as const;
 
+export const posterCardFeedback = {
+  hover: {
+    opacity: 0.92,
+    transform: [{ translateY: motionOffset.posterHoverY }, { scale: motionOffset.posterHoverScale }],
+  },
+  pressed: {
+    opacity: 0.76,
+    transform: [{ scale: motionOffset.posterPressScale }],
+    transitionDuration: 0,
+  },
+  focus: cardFeedback.focus,
+} as const;
+
 export function popupTransition(open: boolean) {
   return {
     transitionProperty: "opacity, transform",
@@ -460,6 +473,30 @@ export function heroDotFillStyle(progress: number) {
   } as const;
 }
 
+export function heroDotFillAnimatedStyle(progressAnim: AnimatedValue) {
+  if (reducedMotion()) {
+    return {
+      height: 4,
+      width: 24,
+      borderRadius: 99,
+    } as const;
+  }
+  return {
+    height: 4,
+    width: 24,
+    borderRadius: 99,
+    transform: [
+      {
+        translateX: progressAnim.interpolate({
+          inputRange: [0, 1],
+          outputRange: [-24, 0],
+          extrapolate: "clamp",
+        }),
+      },
+    ],
+  };
+}
+
 export function posterInnerStyle(hovered: boolean, pressed: boolean) {
   if (reducedMotion()) {
     return {
@@ -484,6 +521,7 @@ export function posterInnerStyle(hovered: boolean, pressed: boolean) {
 export function posterHoverMotion(hovered: () => boolean, pressed: () => boolean) {
   const scale = createAnimatedValue(1);
   const translateY = createAnimatedValue(0);
+  let initialized = false;
 
   effect(() => {
     const isPressed = pressed();
@@ -494,6 +532,11 @@ export function posterHoverMotion(hovered: () => boolean, pressed: () => boolean
         ? motionOffset.posterHoverScale
         : 1;
     const targetY = !isPressed && isHovered ? motionOffset.posterHoverY : 0;
+
+    if (!initialized) {
+      initialized = true;
+      if (targetScale === 1 && targetY === 0) return;
+    }
 
     if (reducedMotion()) {
       scale.set(1);

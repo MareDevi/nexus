@@ -1,4 +1,6 @@
 import { computed } from "nsh";
+import type { EmbyMediaItem } from "../../lib/emby/media";
+import type { MediaCard } from "../../sources/catalog";
 import { activeHiddenHomeLibraryIds, multiServerBrowseEnabled } from "../../lib/config";
 import { activeLibraryViews, activeServer } from "../../lib/emby/store";
 import { resolveServerForSource } from "../../lib/emby/sourceSession";
@@ -36,9 +38,26 @@ function activeSource() {
   return { url, source: sources[kind], identity };
 }
 
+const cardCache = new WeakMap<EmbyMediaItem, { key: string; card: MediaCard }>();
+
+function cachedCard(
+  url: string,
+  source: (typeof sources)[keyof typeof sources],
+  item: EmbyMediaItem,
+  identity: SourceIdentity | undefined,
+  cacheKey: string,
+): MediaCard {
+  const cached = cardCache.get(item);
+  if (cached && cached.key === cacheKey) return cached.card;
+  const card = source.card(url, item, identity);
+  cardCache.set(item, { key: cacheKey, card });
+  return card;
+}
+
 function cards(items: ReturnType<typeof libraryItems>) {
   const { url, source, identity } = activeSource();
-  return items.map(item => source.card(url, item, identity));
+  const cacheKey = `${identity?.sourceId ?? ""}|${identity?.userId ?? ""}|${identity?.serverKind ?? ""}|${url}`;
+  return items.map(item => cachedCard(url, source, item, identity, cacheKey));
 }
 
 export const collections = computed(() => {
@@ -80,7 +99,8 @@ export const libraryCards = computed(() => aggregatedLibraryCards() ?? cards(lib
 export const favoriteCards = computed(() => cards(favoriteItems()));
 export const similarCards = computed(() => {
   const { url, source, identity } = detailCardSource();
-  return detailSimilar().map(item => source.card(url, item, identity));
+  const cacheKey = `${identity?.sourceId ?? ""}|${identity?.userId ?? ""}|${identity?.serverKind ?? ""}|${url}`;
+  return detailSimilar().map(item => cachedCard(url, source, item, identity, cacheKey));
 });
 export const resumeCards = computed(() => aggregatedHomeCards()?.resume ?? cards(resumeItems()));
 export const latestCards = computed(() => aggregatedHomeCards()?.latest ?? cards(latestItems()));

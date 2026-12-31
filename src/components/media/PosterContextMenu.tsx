@@ -12,7 +12,7 @@ import {
 } from "../../features/media/store";
 
 export interface PosterContextMenuProps {
-  item: MediaCard;
+  item: MediaCard | (() => MediaCard);
   section?: string;
   showRemoveFromResume?: boolean;
   onOpenDetail: (
@@ -53,7 +53,8 @@ const destructiveItemClass =
   "px-2 py-1.5 rounded-sm text-sm text-destructive hover:bg-destructive/10 focus:bg-destructive/10";
 
 export function PosterContextMenu(props: PosterContextMenuProps) {
-  const source = () => resolveCardSource(props.item);
+  const getItem = (): MediaCard => (typeof props.item === "function" ? props.item() : props.item);
+  const source = () => resolveCardSource(getItem());
   return (
     <ContextMenu
       popupClass="min-w-48 rounded-lg border border-border bg-popover p-1 shadow-md"
@@ -65,45 +66,55 @@ export function PosterContextMenu(props: PosterContextMenuProps) {
       {props.onPlayItem ? (
         <MenuItem
           class={menuItemClass}
-          onSelect={() => props.onPlayItem?.(props.item.id, source())}
+          onSelect={() => props.onPlayItem?.(getItem().id, source())}
         >
           <Text class="text-sm text-popover-foreground">
-            {props.item.resumeSeconds && props.item.resumeSeconds > 0
-              ? t("library.resumeAt", { time: formatPlaybackClock(props.item.resumeSeconds) })
-              : t("library.play")}
+            {(() => {
+              const resume = getItem().resumeSeconds;
+              return resume && resume > 0
+                ? t("library.resumeAt", { time: formatPlaybackClock(resume) })
+                : t("library.play");
+            })()}
           </Text>
         </MenuItem>
       ) : null}
       <MenuItem
         class={menuItemClass}
-        onSelect={() =>
+        onSelect={() => {
+          const item = getItem();
           props.onOpenDetail(
-            props.item.id,
+            item.id,
             props.section,
             undefined,
             undefined,
             source(),
-            props.item.mergedSources,
-          )
-        }
+            item.mergedSources,
+          );
+        }}
       >
         <Text class="text-sm text-popover-foreground">{t("library.details")}</Text>
       </MenuItem>
       <MenuSeparator class="my-1 h-px bg-border" />
       <MenuItem
         class={menuItemClass}
-        onSelect={() => void toggleCardPlayed(props.item.id, !props.item.isPlayed, source())}
+        onSelect={() => {
+          const item = getItem();
+          void toggleCardPlayed(item.id, !item.isPlayed, source());
+        }}
       >
         <Text class="text-sm text-popover-foreground">
-          {props.item.isPlayed ? t("library.markUnplayed") : t("library.markPlayed")}
+          {getItem().isPlayed ? t("library.markUnplayed") : t("library.markPlayed")}
         </Text>
       </MenuItem>
       <MenuItem
         class={menuItemClass}
-        onSelect={() => void toggleCardFavorite(props.item.id, !props.item.isFavorite, source())}
+        onSelect={() => {
+          const item = getItem();
+          void toggleCardFavorite(item.id, !item.isFavorite, source());
+        }}
       >
         <Text class="text-sm text-popover-foreground">
-          {props.item.isFavorite ? t("library.removeFromFavorites") : t("library.addToFavorites")}
+          {getItem().isFavorite ? t("library.removeFromFavorites") : t("library.addToFavorites")}
         </Text>
       </MenuItem>
       {props.showRemoveFromResume ? (
@@ -113,7 +124,7 @@ export function PosterContextMenu(props: PosterContextMenuProps) {
         <MenuItem
           destructive
           class={destructiveItemClass}
-          onSelect={() => void removeResumeItem(props.item.id, source())}
+          onSelect={() => void removeResumeItem(getItem().id, source())}
         >
           <Text class="text-sm text-destructive">{t("library.removeFromResume")}</Text>
         </MenuItem>

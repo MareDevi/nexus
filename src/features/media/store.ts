@@ -9,7 +9,7 @@ import {
 } from "../../sources/catalog";
 import { sources as sourceAdapters } from "../../sources";
 import { nextSession, record } from "../../lib/diagnostics";
-import { signal } from "nsh";
+import { batch, signal } from "nsh";
 import { resolveDetailTarget } from "../detail/episodeDetailTarget";
 import { t } from "nsh/i18n";
 import { CacheStore } from "nexus-native";
@@ -397,38 +397,40 @@ export function resetMediaCaches(): void {
   browsePosition.shelves.clear();
   favoriteQueue.clear();
   homeRequest++;
-  resetPages();
-  clearAggregatedBrowseState();
   detailRequest++;
-  cancelGlobalSearch();
-  resetDetailTrackers();
-  detailActions.set({ favorite: false, played: false });
-  detailSource.set(null);
-  detailItem.set(null);
-  detailEpisodes.set([]);
-  detailSimilar.set([]);
-  detailMergedSources.set([]);
-  detailPeerEntries.set([]);
-  detailPeersLoading.set(false);
-  selectedLibraryId.set("");
-  selectedSmartCategory.set("all");
-  libraryTotalCount.set(undefined);
-  librarySortBy.set("DateCreated");
-  libraryUnwatchedOnly.set(false);
-  showHomeSkeleton.set(false);
-  showLibrarySkeleton.set(false);
-  showDetailSkeleton.set(false);
   homeCache.clear();
   libraryCache.clear();
   favoritesCache.clear();
   detailCache.clear();
   peerDetailCache.clear();
-  resumeItems.set([]);
-  nextUpItems.set([]);
-  latestItems.set([]);
-  homeShelves.set([]);
-  libraryItems.set([]);
-  favoriteItems.set([]);
+  batch(() => {
+    resetPages();
+    clearAggregatedBrowseState();
+    cancelGlobalSearch();
+    resetDetailTrackers();
+    detailActions.set({ favorite: false, played: false });
+    detailSource.set(null);
+    detailItem.set(null);
+    detailEpisodes.set([]);
+    detailSimilar.set([]);
+    detailMergedSources.set([]);
+    detailPeerEntries.set([]);
+    detailPeersLoading.set(false);
+    selectedLibraryId.set("");
+    selectedSmartCategory.set("all");
+    libraryTotalCount.set(undefined);
+    librarySortBy.set("DateCreated");
+    libraryUnwatchedOnly.set(false);
+    showHomeSkeleton.set(false);
+    showLibrarySkeleton.set(false);
+    showDetailSkeleton.set(false);
+    resumeItems.set([]);
+    nextUpItems.set([]);
+    latestItems.set([]);
+    homeShelves.set([]);
+    libraryItems.set([]);
+    favoriteItems.set([]);
+  });
 }
 
 /**
@@ -462,11 +464,13 @@ async function withDelayedSkeleton<T>(
 }
 
 function applyHomeSnapshot(snap: HomeSnapshot): void {
-  if (snap.views.length > 0) activeLibraryViews.set(snap.views);
-  resumeItems.set(snap.resume);
-  nextUpItems.set(snap.nextUp);
-  latestItems.set(snap.latest);
-  homeShelves.set(snap.shelves);
+  batch(() => {
+    if (snap.views.length > 0) activeLibraryViews.set(snap.views);
+    resumeItems.set(snap.resume);
+    nextUpItems.set(snap.nextUp);
+    latestItems.set(snap.latest);
+    homeShelves.set(snap.shelves);
+  });
 }
 
 function invalidateLists(server: EmbyServerConfig): void {
@@ -985,11 +989,13 @@ export async function loadMediaDetail(
       const episodes = await catalog.episodes(item);
       if (!current()) return;
       const finalCacheKey = sourceItemKey({ ...identity, itemId: item.Id });
-      detailSource.set(identity);
-      detailItem.set(item);
-      detailFocusEpisodeId.set(focusEpisodeId);
-      detailEpisodes.set(episodes);
-      detailSimilar.set(similar);
+      batch(() => {
+        detailSource.set(identity);
+        detailItem.set(item);
+        detailFocusEpisodeId.set(focusEpisodeId);
+        detailEpisodes.set(episodes);
+        detailSimilar.set(similar);
+      });
       detailCache.set(finalCacheKey, { item, episodes, similar });
       void loadDetailTrackerStatuses(item);
       void loadDetailPeerVersions(identity, item, current);
@@ -1220,9 +1226,11 @@ function clearSearch(): void {
   searchRequest++;
   clearTimeout(searchTimer);
   clearTimeout(searchSkeletonTimer);
-  showSearchSkeleton.set(false);
-  searchResults.set(null);
-  searchState.set("idle");
+  batch(() => {
+    showSearchSkeleton.set(false);
+    searchResults.set(null);
+    searchState.set("idle");
+  });
 }
 
 export function setSearchScope(scope: "all" | "current"): void {

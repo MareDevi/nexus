@@ -27,12 +27,10 @@ export function HorizontalShelf(props: HorizontalShelfProps) {
   function updateEdges(x: number, contentWidth: number, viewWidth: number) {
     lastContentWidth = contentWidth;
     lastViewWidth = viewWidth;
-    canScrollStart.set(x > 2);
-    if (contentWidth > 0 && viewWidth > 0) {
-      canScrollEnd.set(x + viewWidth < contentWidth - 2);
-    } else {
-      canScrollEnd.set(false);
-    }
+    const nextStart = x > 2;
+    if (canScrollStart() !== nextStart) canScrollStart.set(nextStart);
+    const nextEnd = contentWidth > 0 && viewWidth > 0 ? x + viewWidth < contentWidth - 2 : false;
+    if (canScrollEnd() !== nextEnd) canScrollEnd.set(nextEnd);
   }
 
   function scrollBy(delta: number) {

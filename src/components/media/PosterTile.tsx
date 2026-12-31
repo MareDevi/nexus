@@ -1,6 +1,6 @@
-import { cardFeedback, posterHoverMotion, reducedMotion, springs, transition } from "../../theme/motion";
+import { cardFeedback, posterCardFeedback, reducedMotion, springs, transition } from "../../theme/motion";
 import { mediaLayout, posterHeight } from "../../theme/media";
-import { Image, signal, Text, View, windowSize } from "nsh";
+import { Image, signal, Text, untracked, View, windowSize } from "nsh";
 import type { MediaCard, MergedWorkSource, SourceIdentity } from "../../sources/catalog";
 import {
   posterPairKey,
@@ -39,109 +39,130 @@ export interface PosterNavigation {
 }
 
 export interface PosterTileProps {
-  item: MediaCard;
+  item: MediaCard | (() => MediaCard);
   variant?: "portrait" | "landscape";
-  width?: number;
+  width?: number | (() => number);
   route?: PosterRoute;
   section?: string;
-  pairPoster?: boolean;
+  pairPoster?: boolean | (() => boolean);
   restorePoster?: PosterNavigation["restorePoster"];
   onOpen: PosterNavigation["onOpenDetail"];
 }
 
+function formatPosterCaption(item: MediaCard): string {
+  const subtitleParts: string[] = [];
+  if (item.kind === "episode" && item.season != null && item.episode != null) {
+    subtitleParts.push(
+      `S${item.season} · E${String(item.episode).padStart(2, "0")}`,
+    );
+  } else if (item.year) {
+    subtitleParts.push(String(item.year));
+  }
+  if (item.rating) {
+    subtitleParts.push(`★ ${item.rating.toFixed(1)}`);
+  }
+  return item.series && item.kind === "episode"
+    ? [subtitleParts[0], item.title].filter(Boolean).join(" · ")
+    : subtitleParts.join(" · ");
+}
+
 export function PosterTile(props: PosterTileProps) {
   const route = props.route ?? "home";
-  const restore = props.section ? props.restorePoster?.(route, props.section, props.item.id) : undefined;
+  const getItem = (): MediaCard => (typeof props.item === "function" ? props.item() : props.item);
+  const initialItem = untracked(getItem);
+  const restore = props.section ? props.restorePoster?.(route, props.section, initialItem.id) : undefined;
   let target: { focus(): void } | undefined;
   const { poster, progress: bar } = mediaLayout;
   const isLandscape = props.variant === "landscape";
-  const width = () => props.width ?? (isLandscape ? poster.landscape : poster.portrait);
+  const width = () => {
+    const w = typeof props.width === "function" ? props.width() : props.width;
+    return w ?? (isLandscape ? poster.landscape : poster.portrait);
+  };
   const height = () => posterHeight(width(), isLandscape);
+  const imageUrl = () => getItem().image(props.variant ?? "portrait");
+  const pairEnabled = () =>
+    typeof props.pairPoster === "function" ? props.pairPoster() : Boolean(props.pairPoster);
+  const canPair = Boolean(props.section && !isLandscape && props.pairPoster !== false);
+  const key = () => {
+    if (!canPair || !pairEnabled()) return undefined;
+    const url = imageUrl();
+    return url ? posterPairKey(route, props.section!, getItem().id, "portrait") : undefined;
+  };
 
-  const imageUrl = props.item.image(props.variant ?? "portrait");
-  const key = props.pairPoster && props.section && !isLandscape && imageUrl
-    ? posterPairKey(route, props.section, props.item.id, "portrait")
+  const initialUrl = initialItem.image(props.variant ?? "portrait");
+  const initialKey = canPair && untracked(pairEnabled) && initialUrl
+    ? posterPairKey(route, props.section!, initialItem.id, "portrait")
     : undefined;
   const previous = restore?.poster;
-  const ready = key ? signal(previous?.key === key && previous.image === imageUrl) : undefined;
-  const hovered = signal(false);
-  const pressed = signal(false);
-  const hoverMotion = posterHoverMotion(hovered, pressed);
+  const loadedUrl = canPair
+    ? signal<string | null>(
+        previous && initialKey && previous.key === initialKey && previous.image === initialUrl
+          ? initialUrl
+          : null,
+      )
+    : undefined;
+  const isReady = () => {
+    const url = imageUrl();
+    return Boolean(url && loadedUrl && loadedUrl() === url);
+  };
 
   function open() {
-    hovered.set(false);
-    pressed.set(false);
-    const poster = key && imageUrl && ready?.() && !reducedMotion()
-      ? { key, image: imageUrl, viewport: windowSize() }
+    const item = getItem();
+    const url = item.image(props.variant ?? "portrait");
+    const k = key();
+    const posterPair = k && url && loadedUrl?.() === url && !reducedMotion()
+      ? { key: k, image: url, viewport: windowSize() }
       : undefined;
     props.onOpen(
-      props.item.id,
+      item.id,
       props.section,
-      poster,
+      posterPair,
       route,
-      props.item.sourceRef,
-      props.item.mergedSources,
+      item.sourceRef,
+      item.mergedSources,
     );
   }
 
-  const progress = Math.min(100, Math.max(0, Math.round(props.item.progress ?? 0)));
-  const subtitleParts: string[] = [];
-  if (props.item.kind === "episode" && props.item.season != null && props.item.episode != null) {
-    subtitleParts.push(
-      `S${props.item.season} · E${String(props.item.episode).padStart(2, "0")}`,
-    );
-  } else if (props.item.year) {
-    subtitleParts.push(String(props.item.year));
-  }
-  if (props.item.rating) {
-    subtitleParts.push(`★ ${props.item.rating.toFixed(1)}`);
-  }
+  const progress = () => Math.min(100, Math.max(0, Math.round(getItem().progress ?? 0)));
 
   return (
     <View
       focusable
-      accessibilityLabel={props.item.title}
+      accessibilityLabel={getItem().title}
       ref={restore ? node => { target = node; } : undefined}
       onLayout={restore ? () => {
         target?.focus();
         target = undefined;
       } : undefined}
       onPress={open}
-      onMouseEnter={() => hovered.set(true)}
-      onMouseLeave={() => {
-        hovered.set(false);
-        pressed.set(false);
-      }}
-      onPressDown={() => pressed.set(true)}
-      onPressUp={() => pressed.set(false)}
-      hoverStyle={cardFeedback.hover}
-      activeStyle={cardFeedback.pressed}
+      hoverStyle={reducedMotion() ? cardFeedback.hover : posterCardFeedback.hover}
+      activeStyle={reducedMotion() ? cardFeedback.pressed : posterCardFeedback.pressed}
       focusVisibleStyle={cardFeedback.focus}
-      style={{ width: width(), gap: poster.gap, ...transition("opacity") }}
+      style={{ width: width(), gap: poster.gap, ...transition("opacity, transform") }}
     >
       <View
         class="rounded-md bg-card overflow-hidden"
         style={{ width: width(), height: height() }}
-        {...posterTransition(ready?.() ? key : undefined, "return")}
+        {...(canPair ? posterTransition(isReady() ? key() : undefined, "return") : {})}
       >
-        {imageUrl ? (
+        {imageUrl() ? (
           <Image
-            src={imageUrl}
+            src={imageUrl()!}
             class="object-cover"
-            style={{ width: width(), height: height(), ...hoverMotion.style }}
-            onLoad={ready ? () => ready.set(true) : undefined}
-            onError={ready ? () => ready.set(false) : undefined}
+            style={{ width: width(), height: height() }}
+            onLoad={loadedUrl ? () => loadedUrl.set(imageUrl()) : undefined}
+            onError={loadedUrl ? () => loadedUrl.set(null) : undefined}
           />
         ) : (
           <View style={{ flex: 1, padding: poster.fallbackInset, justifyContent: "flex-end" }}>
             <Text class="text-muted-foreground font-medium line-clamp-2" style={{ fontSize: poster.title }}>
-              {props.item.title}
+              {getItem().title}
             </Text>
           </View>
         )}
       </View>
 
-      {progress > 0 && progress < 95 ? (
+      {progress() > 0 && progress() < 95 ? (
         <View
           style={{
             position: "absolute",
@@ -155,7 +176,7 @@ export function PosterTile(props: PosterTileProps) {
         >
           <View
             style={{
-              width: `${progress}%`,
+              width: `${progress()}%`,
               height: bar.height,
               backgroundColor: bar.fill,
               borderRadius: bar.radius,
@@ -166,12 +187,10 @@ export function PosterTile(props: PosterTileProps) {
 
       <View style={{ gap: poster.captionGap }}>
         <Text class="text-foreground font-medium line-clamp-1" style={{ fontSize: poster.title }}>
-          {props.item.series ? `${props.item.series}` : props.item.title}
+          {getItem().series ? `${getItem().series}` : getItem().title}
         </Text>
         <Text class="text-muted-foreground line-clamp-1" style={{ fontSize: poster.caption }}>
-          {props.item.series && props.item.kind === "episode"
-            ? [subtitleParts[0], props.item.title].filter(Boolean).join(" · ")
-            : subtitleParts.join(" · ")}
+          {formatPosterCaption(getItem())}
         </Text>
       </View>
     </View>
