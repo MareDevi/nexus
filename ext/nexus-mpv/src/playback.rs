@@ -233,6 +233,19 @@ mod shader_list_tests {
     }
 }
 
+pub(crate) fn parse_demuxer_cache_fw_bytes(raw: &str) -> Option<i64> {
+    let parsed: JsonValue = serde_json::from_str(raw).ok()?;
+    let extract = |key: &str| {
+        parsed.get(key).and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_u64().and_then(|u| i64::try_from(u).ok()))
+                .or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f as i64))
+        })
+    };
+    let bytes = extract("fw-bytes").or_else(|| extract("total-bytes"))?;
+    Some(bytes.max(0))
+}
+
 pub(crate) fn initialize_player(
     handle: *mut mpv_handle,
     hwdec: &str,
@@ -1171,8 +1184,9 @@ fn emit_stats(handle: *mut mpv_handle, tag: SessionTag, ctx: &ComponentContext) 
             .unwrap_or(0),
         audio_codec: unsafe { mpv::get_property_str(handle, "audio-codec-name") }
             .unwrap_or_default(),
-        cache_bytes: unsafe { mpv::get_property_str(handle, "demuxer-cache-state/fw-bytes") }
-            .and_then(|s| s.parse().ok())
+        cache_bytes: unsafe { mpv::get_property_str(handle, "demuxer-cache-state") }
+            .as_deref()
+            .and_then(parse_demuxer_cache_fw_bytes)
             .unwrap_or(0),
     };
 
@@ -1278,5 +1292,20 @@ mod load_tests {
         assert_eq!(error["loadGeneration"], 3);
         assert_eq!(error["code"], "playbackInterrupted");
         assert_eq!(error["detail"], "eof");
+    }
+
+    #[test]
+    fn parses_fw_bytes_from_demuxer_cache_state_json() {
+        let raw = r#"{"cache-end":2.967,"total-bytes":67408,"fw-bytes":37312,"idle":true}"#;
+        assert_eq!(parse_demuxer_cache_fw_bytes(raw), Some(37312));
+
+        let fallback = r#"{"total-bytes":123456}"#;
+        assert_eq!(parse_demuxer_cache_fw_bytes(fallback), Some(123456));
+
+        let negative = r#"{"fw-bytes":-5}"#;
+        assert_eq!(parse_demuxer_cache_fw_bytes(negative), Some(0));
+
+        assert_eq!(parse_demuxer_cache_fw_bytes("not json"), None);
+        assert_eq!(parse_demuxer_cache_fw_bytes("{}"), None);
     }
 }
