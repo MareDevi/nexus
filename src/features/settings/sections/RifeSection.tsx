@@ -4,7 +4,6 @@ import { Badge, Button, Input, Switch, toast } from "nsh-shadcn";
 import { playbackShaders } from "../../player/preferences";
 import { resolveActiveShaderPreset } from "../../player/shaders";
 import {
-  type AiSelfTestResult,
   type InferenceBackend,
   type InterpolationTier,
   type QualityTier,
@@ -13,6 +12,7 @@ import {
   cancelAiPackInstall,
   clearAiEngineCache,
   effectiveBackend,
+  enablePreparedAi,
   isRifePackReady,
   packInstallStatus,
   prewarmRifeEngine,
@@ -23,6 +23,8 @@ import {
   rifeCapabilities,
   rifePrefs,
   rifePrewarming,
+  rifeSelfTesting as selfTesting,
+  rifeSelfTestResult as selfTestResult,
   rollbackAiPackComponent,
   runAiSelfTest,
   shouldWarnRifeHeavyShader,
@@ -66,8 +68,6 @@ function gpuDisplayName(vendor: string): string {
 
 export function RifeSection() {
   const showAdvanced = signal(false);
-  const selfTesting = signal(false);
-  const selfTestResult = signal<AiSelfTestResult | null>(null);
 
   if (!rifeCapabilities()) {
     queueMicrotask(() => {
@@ -93,6 +93,7 @@ export function RifeSection() {
       runtimeVersion: "",
       recommendedBackend: "vsncnn" as const,
       activeBackend: "vsncnn" as const,
+      directMlSupported: false,
       runtimeInstalled: false,
       installedBackends: [],
       liteModelInstalled: false,
@@ -105,6 +106,7 @@ export function RifeSection() {
     };
 
   const activeBackend = () => effectiveBackend(rifePrefs(), caps());
+  const supported = () => activeBackend() !== "vsort-dml" || caps().directMlSupported !== false;
   const needsCache = () => backendRequiresCache(activeBackend());
   const packReady = () => isRifePackReady(rifePrefs(), caps());
   const missingCache = () => packReady() && needsCache() && caps().cachedEngines === 0;
@@ -114,6 +116,7 @@ export function RifeSection() {
     && activeBackend() === "vsort-dml"
     && !caps().installedBackends.includes("vstrt");
   const install = (enable: boolean, backendOverride?: ResolvedBackend) => {
+    selfTestResult.set(null);
     const res = startAiPackInstall(enable, backendOverride);
     if (!res.ok) toast(t("rife.packInstallFailed", { detail: res.detail }));
   };
@@ -196,16 +199,17 @@ export function RifeSection() {
           </View>
           <View class="flex-row gap-2 flex-wrap">
             {tiers.map((item) => {
-              const isDisabled = item.id === "ai" && (!caps().mpvVapourSynthSupported || installing() || rifePrewarming());
+              const isDisabled = item.id === "ai" && (!supported() || !caps().mpvVapourSynthSupported || installing() || rifePrewarming() || selfTesting());
               return (
                 <Button
-                  label={item.label}
+                  label={item.id === "ai" && selfTesting() ? t("rife.selfTesting") : item.label}
                   size="sm"
                   variant={rifePrefs().tier === item.id ? "default" : "outline"}
                   disabled={isDisabled}
                   onPress={() => {
-                    if (item.id === "ai" && !packReady()) install(true);
-                    else updateRifePrefs({ tier: item.id });
+                    if (item.id !== "ai") updateRifePrefs({ tier: item.id });
+                    else if (!packReady()) install(true);
+                    else void enablePreparedAi();
                   }}
                 />
               );
@@ -249,8 +253,9 @@ export function RifeSection() {
           </View>
         ) : null}
 
+        {!supported() ? <Text class="text-xs text-destructive">{t("rife.directMlUnsupported")}</Text> : null}
         {/* One-click managed AI pack downloader & live progress for upgrades/repairs */}
-        {caps().mpvVapourSynthSupported && (!packReady() || installing()) ? (
+        {supported() && caps().mpvVapourSynthSupported && (!packReady() || installing()) ? (
           <View class="rounded-md border border-border bg-muted/30 px-3.5 py-3 gap-3">
             <View class="flex-row items-center justify-between gap-3 flex-wrap">
               <View class="flex-1 min-w-0 gap-0.5">
@@ -285,7 +290,7 @@ export function RifeSection() {
                   icon="download"
                   size="sm"
                   variant="default"
-                  onPress={() => install(false)}
+                  onPress={() => install(true)}
                 />
               )}
             </View>
@@ -309,8 +314,8 @@ export function RifeSection() {
           </View>
         ) : null}
 
-        {/* Prominent pre-cache notice, live progress, and streaming log box for cache-requiring backends (vstrt / vsov) */}
-        {missingCache() || rifePrewarming() || prewarmStatus().state === "error" || prewarmStatus().logs.length > 0 ? (
+        {/* Prominent pre-cache notice, live progress, and streaming log box for TensorRT */}
+        {rifePrewarming() || (needsCache() && packReady() && (missingCache() || prewarmStatus().state === "error")) ? (
           <View class="rounded-md border border-border bg-muted/30 px-3.5 py-3 gap-3">
             <View class="flex-row items-center justify-between gap-3 flex-wrap">
               <View class="flex-1 min-w-0 gap-0.5">
@@ -442,7 +447,11 @@ export function RifeSection() {
                     label={q.label}
                     size="sm"
                     variant={rifePrefs().quality === q.id ? "default" : "outline"}
-                    onPress={() => updateRifePrefs({ quality: q.id })}
+                    disabled={installing() || rifePrewarming() || selfTesting()}
+                    onPress={() => {
+                      selfTestResult.set(null);
+                      updateRifePrefs({ quality: q.id });
+                    }}
                   />
                 ))}
               </View>
@@ -460,12 +469,16 @@ export function RifeSection() {
             <View class="gap-2">
               <Text class="text-foreground font-medium text-sm">{t("rife.backendOverride")}</Text>
               <View class="flex-row gap-2 flex-wrap">
-                {backends.map((b) => (
+                {backends.filter((b) => b.id !== "vsort-dml" || caps().directMlSupported).map((b) => (
                   <Button
                     label={b.label}
                     size="sm"
                     variant={rifePrefs().backend === b.id ? "default" : "outline"}
-                    onPress={() => updateRifePrefs({ backend: b.id })}
+                    disabled={installing() || rifePrewarming() || selfTesting()}
+                    onPress={() => {
+                      selfTestResult.set(null);
+                      updateRifePrefs({ backend: b.id });
+                    }}
                   />
                 ))}
               </View>
@@ -503,14 +516,14 @@ export function RifeSection() {
                 label={t("rife.repairPacks")}
                 size="sm"
                 variant="outline"
-                disabled={installing()}
+                disabled={!supported() || installing() || rifePrewarming()}
                 onPress={() => install(false)}
               />
               <Button
                 label={t("rife.rollbackRuntime")}
                 size="sm"
                 variant="outline"
-                disabled={installing()}
+                disabled={installing() || rifePrewarming() || selfTesting()}
                 onPress={() => {
                   const res = rollbackAiPackComponent("runtime");
                   if (res.ok) {
@@ -526,6 +539,7 @@ export function RifeSection() {
                 })}
                 size="sm"
                 variant="outline"
+                disabled={rifePrewarming() || selfTesting()}
                 onPress={() => {
                   const res = clearAiEngineCache("all");
                   if (res.ok) {
@@ -539,6 +553,7 @@ export function RifeSection() {
                 })}
                 size="sm"
                 variant="destructive"
+                disabled={installing() || rifePrewarming() || selfTesting()}
                 onPress={() => {
                   const res = uninstallAiPacks();
                   if (res.ok) {

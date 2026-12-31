@@ -20,14 +20,23 @@ const NVIDIA_DML_READY_CAPS = JSON.stringify({
   packsDir: "C:\\Users\\test\\AppData\\Local\\Nexus\\ai-packs",
 });
 
-async function openRifeSettings(packStatusJson: string) {
+async function openRifeSettings(packStatusJson: string, nativeVulkan = false) {
   const app = await open("../../../../App.tsx", {
     width: 1280,
     height: 800,
-    platform: "windows",
+    platform: nativeVulkan ? "linux" : "windows",
     modules: {
       "nexus-mpv": {
-        "MpvInfo.probeRifeCapabilities": NVIDIA_DML_READY_CAPS,
+        "MpvInfo.probeRifeCapabilities": nativeVulkan ? JSON.stringify({
+          mpvVapourSynthSupported: true,
+          activeBackend: "vsncnn",
+          installedBackends: ["vsncnn"],
+          runtimeInstalled: true,
+          liteModelInstalled: true,
+          highModelInstalled: true,
+          packReady: true,
+        }) : NVIDIA_DML_READY_CAPS,
+        "MpvInfo.runAiSelfTest": JSON.stringify({ ok: true, backend: "vsncnn" }),
         "MpvInfo.getPrewarmStatus": JSON.stringify({
           state: "idle",
           backend: "",
@@ -95,4 +104,11 @@ test("shows install error while keeping TensorRT upgrade retry available when ba
   expect(app.texts()).toContain(t("rife.packInstallFailed", { detail: "network timeout" }));
   expect(app.texts()).toContain(t("rife.upgradeTrtAction"));
   expect(app.texts()).not.toContain(t("rife.packInstallAction"));
+});
+
+test("one click enables managed Vulkan interpolation after the isolated self-test", async () => {
+  const app = await openRifeSettings(JSON.stringify({ state: "ready" }), true);
+  await app.press(t("rife.tierAi"));
+  await app.waitFor(t("rife.tierAiDesc"));
+  expect(app.texts()).not.toContain(t("rife.precacheAction"));
 });

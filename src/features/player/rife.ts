@@ -403,6 +403,35 @@ export function refreshPackInstallStatus(): PackInstallStatus {
   }
 }
 
+export const rifeSelfTesting = signal(false);
+export const rifeSelfTestResult = signal<AiSelfTestResult | null>(null);
+
+export async function enablePreparedAi(): Promise<void> {
+  const prefs = rifePrefs();
+  const caps = refreshRifeCapabilities();
+  if (!isRifePackReady(prefs, caps) || rifeSelfTesting() || rifePrewarming()) return;
+  const backend = effectiveBackend(prefs, caps);
+  rifeSelfTestResult.set(null);
+  if (backendRequiresCache(backend) && caps.cachedEngines === 0) {
+    if (!(await prewarmRifeEngine()).ok) return;
+  } else if (backend === "vsncnn" || backend === "vsov") {
+    rifeSelfTesting.set(true);
+    try {
+      const result = await runAiSelfTest();
+      if (rifePrefs() !== prefs) return;
+      rifeSelfTestResult.set(result);
+      if (!result.ok || result.backend !== backend) return;
+    } finally {
+      rifeSelfTesting.set(false);
+    }
+  }
+  // A later click (including reselecting Off) cancels pending activation.
+  if (rifePrefs() === prefs) {
+    rifeBackendUnavailable.set(null);
+    updateRifePrefs({ tier: "ai" });
+  }
+}
+
 export function startAiPackInstall(
   enableAfterInstall = false,
   backendOverride?: ResolvedBackend,
@@ -410,6 +439,9 @@ export function startAiPackInstall(
   const prefs = rifePrefs();
   const caps = rifeCapabilities() ?? refreshRifeCapabilities();
   const backend = backendOverride ?? effectiveBackend(prefs, caps);
+  if (backend === "vsort-dml" && caps.directMlSupported === false) {
+    return { ok: false, detail: "DirectML requires Windows" };
+  }
   try {
     const raw = AiPackManager.installPacks(
       JSON.stringify({
@@ -427,24 +459,8 @@ export function startAiPackInstall(
         if (state === "downloading" || state === "verifying" || state === "extracting") return;
         clearInterval(timer);
         if (state !== "ready") return;
-        const installed = refreshRifeCapabilities();
-        const stillSelected = () => {
-          const current = rifePrefs();
-          return current.tier === prefs.tier && current.backend === prefs.backend
-            && current.quality === prefs.quality && isRifePackReady(current, installed);
-        };
-        if (!enableAfterInstall || !stillSelected()) return;
-        const enable = () => {
-          if (stillSelected()) {
-            rifeBackendUnavailable.set(null);
-            updateRifePrefs({ tier: "ai" });
-          }
-        };
-        if (backendRequiresCache(backend)) {
-          void prewarmRifeEngine().then((result) => { if (result.ok) enable(); });
-        } else {
-          enable();
-        }
+        if (enableAfterInstall && rifePrefs() === prefs) void enablePreparedAi();
+        else refreshRifeCapabilities();
       }, 500);
     }
     return {
