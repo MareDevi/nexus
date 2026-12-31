@@ -28,6 +28,7 @@ export interface RifeCapabilities {
   runtimeVersion?: string;
   recommendedBackend: ResolvedBackend;
   activeBackend: ResolvedBackend;
+  directMlSupported?: boolean;
   runtimeInstalled: boolean;
   installedBackends: ResolvedBackend[];
   liteModelInstalled: boolean;
@@ -178,7 +179,13 @@ export function hydrateRifePreferences(saved?: Partial<RifePreferences> | null):
 }
 
 export function updateRifePrefs(patch: Partial<RifePreferences>): void {
-  rifePrefs.set({ ...rifePrefs(), ...patch });
+  const previous = rifePrefs();
+  rifePrefs.set({ ...previous, ...patch });
+  if (previous.backend !== rifePrefs().backend || previous.quality !== rifePrefs().quality) {
+    rifeBackendUnavailable.set(null);
+    prewarmStatus.set({ ...DEFAULT_PREWARM_STATUS });
+    refreshRifeCapabilities();
+  }
   rifePersistHook?.();
 }
 
@@ -227,7 +234,7 @@ export function resetTaskRifeState(): void {
 }
 
 export function backendRequiresCache(backend: ResolvedBackend): boolean {
-  return backend === "vstrt" || backend === "vsov";
+  return backend === "vstrt";
 }
 
 export function effectiveBackend(
@@ -279,6 +286,7 @@ export function parseRifeCapabilities(rawJson: string): RifeCapabilities {
       runtimeVersion: typeof obj.runtimeVersion === "string" ? obj.runtimeVersion : "",
       recommendedBackend: asResolvedBackend(obj.recommendedBackend),
       activeBackend: active,
+      directMlSupported: obj.directMlSupported !== false,
       runtimeInstalled: Boolean(obj.runtimeInstalled),
       installedBackends,
       liteModelInstalled: Boolean(obj.liteModelInstalled),
@@ -357,7 +365,7 @@ export function parsePackInstallStatus(rawJson: string): PackInstallStatus {
 
 export function refreshRifeCapabilities(): RifeCapabilities {
   try {
-    const caps = parseRifeCapabilities(MpvInfo.probeRifeCapabilities());
+    const caps = parseRifeCapabilities(MpvInfo.probeRifeCapabilities(JSON.stringify(rifePrefs())));
     rifeCapabilities.set(caps);
     return caps;
   } catch (err) {

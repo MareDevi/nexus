@@ -59,9 +59,9 @@ test("parseRifeCapabilities validates GPU, vs-mlrt backend, pack, and cache stat
   expect(invalid.activeBackend).toBe("vsncnn");
 });
 
-test("backendRequiresCache flags TensorRT and OpenVINO only", () => {
+test("backendRequiresCache flags only managed TensorRT cache", () => {
   expect(backendRequiresCache("vstrt")).toBe(true);
-  expect(backendRequiresCache("vsov")).toBe(true);
+  expect(backendRequiresCache("vsov")).toBe(false);
   expect(backendRequiresCache("vsncnn")).toBe(false);
   expect(backendRequiresCache("vsort-dml")).toBe(false);
 });
