@@ -598,7 +598,7 @@ fn run_install_pipeline(
         .get(backend)
         .ok_or_else(|| format!("manifest has no backend pack for {backend}"))?;
 
-    let native_ncnn = platform_key == "linux-x86_64" && backend == "vsncnn";
+    let native_ncnn = backend == "vsncnn";
     let ver_label = manifest.version.as_str();
     let (rt_slot, rt_dir) = next_version_slot(&packs_dir.join("runtime"), ver_label);
     let (be_slot, be_dir) = next_version_slot(&packs_dir.join("backends").join(backend), ver_label);
@@ -706,14 +706,23 @@ fn run_install_pipeline(
         extract_tar_gz_atomic(&part_path, &target_dir, &staging_root, require_py)?;
         let _ = fs::remove_file(&part_path);
         if native_ncnn && matches!(kind, ComponentKind::Backend(_)) {
-            for file in [
-                "librife.so",
-                "libgomp.so.1",
+            let libraries: &[&str] = match platform_key {
+                "windows-x64" => &[
+                    "librife.dll",
+                    "msvcp140.dll",
+                    "msvcp140_atomic_wait.dll",
+                    "vcomp140.dll",
+                    "vcruntime140.dll",
+                    "vcruntime140_1.dll",
+                ],
+                _ => &["librife.so", "libgomp.so.1"],
+            };
+            for file in libraries.iter().copied().chain([
                 "models/rife-v4.22_lite_ensembleFalse/flownet.param",
                 "models/rife-v4.22_lite_ensembleFalse/flownet.bin",
                 "models/rife-v4.26_ensembleFalse/flownet.param",
                 "models/rife-v4.26_ensembleFalse/flownet.bin",
-            ] {
+            ]) {
                 if !target_dir
                     .join(file)
                     .metadata()

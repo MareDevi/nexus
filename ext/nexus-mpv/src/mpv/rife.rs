@@ -600,7 +600,9 @@ pub fn is_backend_installed(packs_dir: &Path, backend: ResolvedBackend) -> bool 
             ResolvedBackend::VsortDml => {
                 &["vsort.dll", "vsort/DirectML.dll", "vsort/onnxruntime.dll"]
             }
-            ResolvedBackend::Vsncnn => &["vsncnn.dll"],
+            ResolvedBackend::Vsncnn => {
+                return native_ncnn_root(&dir, QualityTier::Balanced).is_some();
+            }
             ResolvedBackend::Vsov => &["vsov.dll", "vsov/openvino.dll"],
         };
         return files.iter().all(|file| dir.join(file).is_file());
@@ -626,7 +628,6 @@ pub fn is_backend_installed(packs_dir: &Path, backend: ResolvedBackend) -> bool 
 
 fn is_model_installed(packs_dir: &Path, backend: ResolvedBackend, quality: QualityTier) -> bool {
     if backend == ResolvedBackend::Vsncnn {
-        #[cfg(target_os = "linux")]
         return native_ncnn_root(&active_backend_dir(packs_dir, backend), quality).is_some();
     }
     active_model_dir(packs_dir, quality)
@@ -855,7 +856,7 @@ fn vsmlrt_backend_expr(backend: ResolvedBackend, cache_dir: &Path) -> String {
         ResolvedBackend::Vstrt => format!(
             "Backend.TRT(fp16=True, output_format=1, num_streams=2, force_fp16=True, engine_folder=\"{escaped_cache}\")"
         ),
-        ResolvedBackend::Vsncnn => "Backend.NCNN_VK(fp16=True, num_streams=2)".to_owned(),
+        ResolvedBackend::Vsncnn => unreachable!("NCNN uses the native RIFE plugin"),
         ResolvedBackend::Vsov => "Backend.OV_GPU(fp16=True, num_streams=2)".to_owned(),
         ResolvedBackend::VsortDml => "Backend.ORT_DML(fp16=True, num_streams=2)".to_owned(),
     }
@@ -871,12 +872,28 @@ fn vsmlrt_input_format(backend: ResolvedBackend) -> &'static str {
 
 // The vs-mlrt ONNX converter cannot represent the batch split and GridSample
 // used by these RIFE exports. Prefer the matching native NCNN graph when present.
-#[cfg(target_os = "linux")]
+const NCNN_PLUGIN: &str = if cfg!(windows) {
+    "librife.dll"
+} else {
+    "librife.so"
+};
+
+#[cfg(windows)]
+const NCNN_RUNTIME: &[&str] = &[
+    "msvcp140.dll",
+    "msvcp140_atomic_wait.dll",
+    "vcomp140.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+];
+#[cfg(not(windows))]
+const NCNN_RUNTIME: &[&str] = &["libgomp.so.1"];
+
 fn native_ncnn_root(backend_dir: &Path, quality: QualityTier) -> Option<PathBuf> {
     let has_graph = |root: &Path| {
         let model = root.join("models").join(ncnn_model_name(quality));
         [
-            root.join("librife.so"),
+            root.join(NCNN_PLUGIN),
             model.join("flownet.param"),
             model.join("flownet.bin"),
         ]
@@ -884,13 +901,14 @@ fn native_ncnn_root(backend_dir: &Path, quality: QualityTier) -> Option<PathBuf>
         .all(|p| p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0))
     };
     // Never mask a damaged managed pack by loading a different system plugin.
-    if backend_dir.join("librife.so").exists() {
-        return (has_graph(backend_dir)
-            && backend_dir
-                .join("libgomp.so.1")
+    if cfg!(windows) || backend_dir.join(NCNN_PLUGIN).exists() {
+        let complete = NCNN_RUNTIME.iter().all(|file| {
+            backend_dir
+                .join(file)
                 .metadata()
-                .is_ok_and(|m| m.is_file() && m.len() > 0))
-        .then(|| backend_dir.to_owned());
+                .is_ok_and(|m| m.is_file() && m.len() > 0)
+        });
+        return (complete && has_graph(backend_dir)).then(|| backend_dir.to_owned());
     }
     if !backend_dir.join("libvsncnn.so").is_file() {
         return None;
@@ -914,7 +932,6 @@ fn native_ncnn_root(backend_dir: &Path, quality: QualityTier) -> Option<PathBuf>
     roots.into_iter().find(|root| has_graph(root))
 }
 
-#[cfg(target_os = "linux")]
 fn ncnn_model_name(quality: QualityTier) -> &'static str {
     match quality {
         QualityTier::Balanced => "rife-v4.22_lite_ensembleFalse",
@@ -922,7 +939,6 @@ fn ncnn_model_name(quality: QualityTier) -> &'static str {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn native_ncnn_script(cfg: &RifeScriptConfig, root: &Path, runtime: &Path) -> String {
     // Use exactly the same plugin, graph and rate conversion in the child and mpv.
     format!(
@@ -938,6 +954,11 @@ import vapoursynth as vs
 if _testing:
     print("STEP:vapoursynth_ok")
 core = vs.core
+# Load with the DLL directory in the dependency search path on Windows.
+import os
+if os.name == "nt":
+    import ctypes
+    _rife_dll = ctypes.WinDLL("{plugin}")
 core.std.LoadPlugin("{plugin}")
 if _testing:
     print("STEP:plugin_ok")
@@ -971,7 +992,7 @@ else:
         out.resize.Bicubic(format=clip.format.id, matrix_s="709").set_output()
 "#,
         runtime = escape_py_path(runtime),
-        plugin = escape_py_path(&root.join("librife.so")),
+        plugin = escape_py_path(&root.join(NCNN_PLUGIN)),
         model = escape_py_path(&root.join("models").join(ncnn_model_name(cfg.quality))),
         bypass = if cfg.bypass_above_1080p {
             "True"
@@ -990,10 +1011,8 @@ pub fn generate_vsmlrt_script(
 ) -> String {
     let runtime_dir = active_runtime_dir(packs_dir);
     let backend_dir = active_backend_dir(packs_dir, backend);
-    #[cfg(target_os = "linux")]
-    if backend == ResolvedBackend::Vsncnn
-        && let Some(root) = native_ncnn_root(&backend_dir, cfg.quality)
-    {
+    if backend == ResolvedBackend::Vsncnn {
+        let root = native_ncnn_root(&backend_dir, cfg.quality).unwrap_or(backend_dir);
         return native_ncnn_script(cfg, &root, &runtime_dir);
     }
     let model_dir = active_model_dir(packs_dir, cfg.quality);
@@ -1094,6 +1113,9 @@ pub fn build_prewarm_vsmlrt_script(
     packs_dir: &Path,
     backend: ResolvedBackend,
 ) -> String {
+    if backend == ResolvedBackend::Vsncnn {
+        return build_self_test_vsmlrt_script(cfg, packs_dir, backend);
+    }
     let runtime_dir = active_runtime_dir(packs_dir);
     let backend_dir = active_backend_dir(packs_dir, backend);
     let model_dir = active_model_dir(packs_dir, cfg.quality);
@@ -1839,10 +1861,8 @@ pub fn build_self_test_vsmlrt_script(
 ) -> String {
     let runtime_dir = active_runtime_dir(packs_dir);
     let backend_dir = active_backend_dir(packs_dir, backend);
-    #[cfg(target_os = "linux")]
-    if backend == ResolvedBackend::Vsncnn
-        && let Some(root) = native_ncnn_root(&backend_dir, cfg.quality)
-    {
+    if backend == ResolvedBackend::Vsncnn {
+        let root = native_ncnn_root(&backend_dir, cfg.quality).unwrap_or(backend_dir);
         return native_ncnn_script(cfg, &root, &runtime_dir);
     }
     let model_dir = active_model_dir(packs_dir, cfg.quality);
@@ -2402,23 +2422,30 @@ mod tests {
         assert!(!ResolvedBackend::VsortDml.requires_cache());
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn native_ncnn_self_test_and_playback_use_the_same_graph() {
         let packs = std::env::temp_dir().join(format!("nexus-ncnn-{}", std::process::id()));
         let backend = ResolvedBackend::Vsncnn;
         let root = active_backend_dir(&packs, backend);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("vsncnn.dll"), b"legacy").unwrap();
+        assert!(!is_backend_installed(&packs, backend));
         for (quality, name) in [
             (QualityTier::Balanced, "rife-v4.22_lite_ensembleFalse"),
             (QualityTier::High, "rife-v4.26_ensembleFalse"),
         ] {
             let model = root.join("models").join(name);
             fs::create_dir_all(&model).unwrap();
-            fs::write(root.join("librife.so"), b"plugin").unwrap();
-            fs::write(root.join("libgomp.so.1"), b"gomp").unwrap();
+            fs::write(root.join(NCNN_PLUGIN), b"plugin").unwrap();
+            for dll in NCNN_RUNTIME {
+                fs::write(root.join(dll), b"runtime").unwrap();
+            }
             fs::write(model.join("flownet.param"), b"param").unwrap();
             fs::write(model.join("flownet.bin"), b"weights").unwrap();
             assert!(is_model_installed(&packs, backend, quality));
+            fs::write(root.join(NCNN_RUNTIME[0]), []).unwrap();
+            assert!(!is_model_installed(&packs, backend, quality));
+            fs::write(root.join(NCNN_RUNTIME[0]), b"runtime").unwrap();
             assert!(!is_model_installed(&packs, ResolvedBackend::Vstrt, quality));
             let cfg = RifeScriptConfig {
                 tier: InterpolationTier::Ai,
@@ -2440,7 +2467,7 @@ mod tests {
     }
 
     #[test]
-    fn generates_vsmlrt_scripts_for_all_four_backends_without_legacy_vsrife() {
+    fn generates_vsmlrt_scripts_for_onnx_backends() {
         let packs_dir = Path::new("/tmp/nexus-ai-packs");
         let cfg = RifeScriptConfig {
             tier: InterpolationTier::Ai,
@@ -2453,7 +2480,6 @@ mod tests {
 
         let cases = [
             (ResolvedBackend::Vstrt, "Backend.TRT(fp16=True, output_format=1"),
-            (ResolvedBackend::Vsncnn, "Backend.NCNN_VK(fp16=True"),
             (ResolvedBackend::Vsov, "Backend.OV_GPU(fp16=True"),
             (ResolvedBackend::VsortDml, "Backend.ORT_DML(fp16=True"),
         ];

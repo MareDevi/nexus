@@ -409,6 +409,7 @@ jobs:
       TAG: ai-packs-v${{ inputs.pack_version }}
       REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -420,8 +421,9 @@ jobs:
           $base = "https://github.com/AmusementClub/vs-mlrt/releases/download/$env:VSMLRT_VER"
           New-Item -ItemType Directory -Force -Path dist, meta, stage/runtime/plugins, dl | Out-Null
 
+          # Keep the tested trtexec interface and API3-capable VapourSynth together.
           Invoke-WebRequest -UseBasicParsing `
-            -Uri "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/master/scripts/vsmlrt.py" `
+            -Uri "https://raw.githubusercontent.com/AmusementClub/vs-mlrt/3addbbd2c653b1bd1c1ec4457015679910d25cdd/scripts/vsmlrt.py" `
             -OutFile stage/runtime/vsmlrt.py
           Invoke-WebRequest https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip -OutFile dl/python.zip
           if ((Get-FileHash dl/python.zip).Hash -ne '4ACBED6DD1C744B0376E3B1CF57CE906F9DC9E95E68824584C8099A63025A3C3') {
@@ -455,7 +457,7 @@ jobs:
           if ($LASTEXITCODE) { throw "Failed to upload $rtOut" }
 
           $packs = @(
-            @{ name = "vsncnn";    asset = "VSNCNN-Windows-x64.$env:VSMLRT_VER.7z" },
+            @{ name = "vsncnn" },
             @{ name = "vsort-dml"; asset = "VSORT-Windows-x64.$env:VSMLRT_VER.7z" },
             @{ name = "vsov";      asset = "VSOV-Windows-x64.$env:VSMLRT_VER.7z" },
             @{ name = "vstrt";     asset = "VSTRT-Windows-x64.$env:VSMLRT_VER.7z" }
@@ -463,10 +465,15 @@ jobs:
           foreach ($p in $packs) {
             $outDir = "stage/backend-$($p.name)"
             New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-            $arch = "dl/$($p.asset)"
-            Invoke-WebRequest -UseBasicParsing -Uri "$base/$($p.asset)" -OutFile $arch
-            & 7z x $arch "-o$outDir" -y | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "7z extract failed for $($p.asset)" }
+            if ($p.name -eq 'vsncnn') {
+              python scripts/stage-rife-ncnn.py windows $outDir
+              if ($LASTEXITCODE) { throw "Native Vulkan staging failed" }
+            } else {
+              $arch = "dl/$($p.asset)"
+              Invoke-WebRequest -UseBasicParsing -Uri "$base/$($p.asset)" -OutFile $arch
+              & 7z x $arch "-o$outDir" -y | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "7z extract failed for $($p.asset)" }
+            }
             if ($p.name -eq 'vstrt') {
               foreach ($part in '001', '002') {
                 $file = "vsmlrt-cuda.$env:VSMLRT_VER.7z.$part"
@@ -480,6 +487,10 @@ jobs:
                 if (!(Test-Path "$cuda/$dll")) { throw "Missing $dll" }
               }
             }
+            # Load the packaged plugin with the embedded runtime before publishing.
+            $dll = @{ vsncnn = 'librife.dll'; vsov = 'vsov.dll'; 'vsort-dml' = 'vsort.dll'; vstrt = 'vstrt.dll' }[$p.name]
+            & ./stage/runtime/python.exe -I -c "import vapoursynth as vs,sys,os; vs.core.std.LoadPlugin(os.path.abspath(sys.argv[1]))" "$outDir/$dll"
+            if ($LASTEXITCODE) { throw "VapourSynth cannot load $dll" }
             $outFile = "dist/backend-$($p.name)-windows-x64.tar.gz"
             tar -czf $outFile -C $outDir .
             if ($LASTEXITCODE) { throw "Failed to package backend $($p.name)" }
