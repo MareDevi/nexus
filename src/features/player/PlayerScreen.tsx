@@ -37,6 +37,7 @@ import {
   rifeAutoInterveneDismissed,
   rifeBackendUnavailable,
   rifeEffectiveTier,
+  rifeModelId,
   rifePrefs,
   rifeTaskOverride,
   undoTaskRifeDowngrade,
@@ -446,7 +447,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
   }
 
   function formatRifeTierName(tier: InterpolationTier): string {
-    if (tier === "ai") return t("rife.tierAi");
+    if (tier === "ai") return `${t("rife.tierAi")} (${rifeModelId(rifePrefs().quality)})`;
     if (tier === "native-smooth") return t("rife.tierNative");
     return t("rife.tierOff");
   }

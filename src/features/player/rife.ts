@@ -238,6 +238,10 @@ export function effectiveBackend(
   return caps?.activeBackend ?? "vsncnn";
 }
 
+export function rifeModelId(quality: QualityTier): string {
+  return quality === "high" ? "rife-v4.26" : "rife-v4.22-lite";
+}
+
 export function isRifePackReady(prefs: RifePreferences, caps: RifeCapabilities): boolean {
   return caps.runtimeInstalled
     && caps.installedBackends.includes(effectiveBackend(prefs, caps))

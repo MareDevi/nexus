@@ -15,6 +15,7 @@ import {
   rifeAutoInterveneDismissed,
   rifeBackendUnavailable,
   rifeEffectiveTier,
+  rifeModelId,
   rifePrefs,
   rifeTaskOverride,
   shouldWarnRifeHeavyShader,
@@ -63,6 +64,11 @@ test("backendRequiresCache flags TensorRT and OpenVINO only", () => {
   expect(backendRequiresCache("vsov")).toBe(true);
   expect(backendRequiresCache("vsncnn")).toBe(false);
   expect(backendRequiresCache("vsort-dml")).toBe(false);
+});
+
+test("rifeModelId maps quality tiers to exact vs-mlrt model ids", () => {
+  expect(rifeModelId("balanced")).toBe("rife-v4.22-lite");
+  expect(rifeModelId("high")).toBe("rife-v4.26");
 });
 
 test("parsePackInstallStatus clamps progress and handles malformed payloads", () => {
