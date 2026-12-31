@@ -782,7 +782,7 @@ export interface AiSelfTestResult {
   elapsedMs: number;
 }
 
-export async function runAiSelfTest(timeoutSecs = 30): Promise<AiSelfTestResult> {
+export async function runAiSelfTest(timeoutSecs?: number): Promise<AiSelfTestResult> {
   try {
     const fn = (MpvInfo as unknown as { runAiSelfTest?: (args: string) => Promise<string> })
       .runAiSelfTest;

@@ -1965,8 +1965,59 @@ print("SELF_TEST_OK", flush=True)
     )
 }
 
+// Deliver the script only after job assignment so even an immediately spawned
+// trtexec inherits the job. Closing it also releases inherited output pipes.
+#[cfg(windows)]
+fn spawn_self_test(
+    cmd: &mut Command,
+    script: &str,
+) -> std::io::Result<(std::process::Child, std::os::windows::io::OwnedHandle)> {
+    use std::io::Write;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+
+    // SAFETY: the job is newly created, owned here and remains live through wait.
+    let job = unsafe { OwnedHandle::from_raw_handle(CreateJobObjectW(None, None)?.0) };
+    let handle = HANDLE(job.as_raw_handle());
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    unsafe {
+        SetInformationJobObject(
+            handle,
+            JobObjectExtendedLimitInformation,
+            &limits as *const _ as _,
+            std::mem::size_of_val(&limits) as u32,
+        )?;
+    }
+    let mut child = cmd
+        .args(["-I", "-u", "-c", "import sys; exec(sys.stdin.buffer.read())"])
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let assigned = unsafe { AssignProcessToJobObject(handle, HANDLE(child.as_raw_handle())) };
+    if let Err(err) = assigned.map_err(std::io::Error::from).and_then(|_| {
+        child.stdin.take()
+            .ok_or_else(|| std::io::Error::other("missing self-test stdin"))?
+            .write_all(script.as_bytes())
+    }) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(err);
+    }
+    Ok((child, job))
+}
+
+#[cfg(not(windows))]
+fn spawn_self_test(cmd: &mut Command, script: &str) -> std::io::Result<(std::process::Child, ())> {
+    cmd.args(["-I", "-u", "-c", script]).spawn().map(|child| (child, ()))
+}
+
 /// Runs a real RIFE inference self-test inside an isolated managed Python subprocess with a
-/// 30-second watchdog timeout so driver/plugin crashes never take down the Nexus player process.
+/// backend-specific watchdog timeout so driver/plugin crashes never take down the Nexus player process.
 pub fn run_ai_self_test_async(args_json: String) -> impl Future<Output = String> {
     let state = Arc::new(Mutex::new(PrewarmState {
         result: None,
@@ -1976,14 +2027,18 @@ pub fn run_ai_self_test_async(args_json: String) -> impl Future<Output = String>
     thread::spawn(move || {
         let parsed: JsonValue = serde_json::from_str(&args_json).unwrap_or(JsonValue::Null);
         let cfg = RifeScriptConfig::from_json(&parsed);
+        let gpu = probe_gpu_vendor();
+        let packs_dir = resolve_ai_packs_dir();
+        let backend = select_backend(&packs_dir, gpu, cfg.backend);
         let timeout_secs = parsed
             .get("timeoutSecs")
             .and_then(JsonValue::as_u64)
             .map(|s| s.clamp(5, 180))
-            .unwrap_or(SELF_TEST_TIMEOUT_SECS);
-        let gpu = probe_gpu_vendor();
-        let packs_dir = resolve_ai_packs_dir();
-        let backend = select_backend(&packs_dir, gpu, cfg.backend);
+            .unwrap_or(if backend.requires_cache() {
+                180 // trtexec may build the self-test shape on first use.
+            } else {
+                SELF_TEST_TIMEOUT_SECS
+            });
         let gpu_fp = probe_gpu_fingerprint(gpu);
         let backend_ver = active_backend_version(&packs_dir, backend);
         let cache_dir =
@@ -2037,8 +2092,7 @@ pub fn run_ai_self_test_async(args_json: String) -> impl Future<Output = String>
             }
 
             let mut cmd = Command::new(&python_bin);
-            cmd.args(["-I", "-u", "-c", &script])
-                .stdout(Stdio::piped())
+            cmd.stdout(Stdio::piped())
                 .stderr(Stdio::piped());
             #[cfg(target_os = "linux")]
             {
@@ -2058,8 +2112,8 @@ pub fn run_ai_self_test_async(args_json: String) -> impl Future<Output = String>
                 cmd.env("PATH", format!("{};{prev}", backend_dir.to_string_lossy()));
             }
 
-            match cmd.spawn() {
-                Ok(mut child) => {
+            match spawn_self_test(&mut cmd, &script) {
+                Ok((mut child, _job)) => {
                     let stdout_lines = Arc::new(Mutex::new(Vec::<String>::new()));
                     let stderr_lines = Arc::new(Mutex::new(Vec::<String>::new()));
                     let out_bg = Arc::clone(&stdout_lines);
@@ -2100,6 +2154,8 @@ pub fn run_ai_self_test_async(args_json: String) -> impl Future<Output = String>
                             Err(e) => break Err(e),
                         }
                     };
+                    #[cfg(windows)]
+                    drop(_job);
                     if let Some(t) = t_out {
                         let _ = t.join();
                     }
