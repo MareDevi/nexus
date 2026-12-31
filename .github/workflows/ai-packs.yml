@@ -260,76 +260,13 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: ai-packs-v${{ inputs.pack_version }}
     steps:
-      - name: Checkout AmusementClub/vs-mlrt
-        uses: actions/checkout@v4
-        with:
-          repository: AmusementClub/vs-mlrt
-          ref: ${{ inputs.vsmlrt_version }}
-          fetch-depth: 0
-          path: vs-mlrt
-
-      - name: Setup Ninja
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build unzip wget
-
-      - name: Cache protobuf and onnx for vsncnn
-        id: cache-deps
-        uses: actions/cache@v4
-        with:
-          path: |
-            vs-mlrt/vsncnn/protobuf/install
-            vs-mlrt/vsncnn/onnx/install
-          key: linux-vsncnn-deps-v1
-
-      - name: Checkout and build protobuf + onnx
-        if: steps.cache-deps.outputs.cache-hit != 'true'
+      - uses: actions/checkout@v4
+      - name: Bundle native RIFE Vulkan plugin and both NCNN models
         run: |
-          cd vs-mlrt/vsncnn
-          git clone --depth 1 --branch v3.21.12 https://github.com/protocolbuffers/protobuf.git protobuf
-          cmake -S protobuf/cmake -B protobuf/build_rel -G Ninja \
-            -D CMAKE_BUILD_TYPE=Release \
-            -D CMAKE_POSITION_INDEPENDENT_CODE=ON \
-            -D protobuf_BUILD_SHARED_LIBS=OFF \
-            -D protobuf_BUILD_TESTS=OFF
-          cmake --build protobuf/build_rel
-          cmake --install protobuf/build_rel --prefix protobuf/install
-
-          git clone https://github.com/onnx/onnx.git onnx
-          git -C onnx checkout b86cc54efce19530fb953e4b21f57e6b3888534c
-          cmake -S onnx -B onnx/build -G Ninja \
-            -D CMAKE_BUILD_TYPE=Release \
-            -D CMAKE_POSITION_INDEPENDENT_CODE=ON \
-            -D Protobuf_PROTOC_EXECUTABLE="$PWD/protobuf/install/bin/protoc" \
-            -D Protobuf_LITE_LIBRARY="$PWD/protobuf/install/lib" \
-            -D Protobuf_LIBRARIES="$PWD/protobuf/install/lib" \
-            -D ONNX_USE_LITE_PROTO=ON \
-            -D ONNX_USE_PROTOBUF_SHARED_LIBS=OFF \
-            -D ONNX_GEN_PB_TYPE_STUBS=OFF \
-            -D ONNX_ML=0
-          cmake --build onnx/build
-          cmake --install onnx/build --prefix onnx/install
-
-      - name: Build libvsncnn.so and upload directly
-        run: |
-          cd vs-mlrt/vsncnn
-          wget -q -O vs.zip https://github.com/vapoursynth/vapoursynth/archive/refs/tags/R70.zip
-          unzip -q vs.zip && mv vapoursynth*/ vapoursynth
-          curl -fSL -o ncnn.zip https://github.com/Tencent/ncnn/releases/download/20250503/ncnn-20250503-ubuntu-2404.zip
-          unzip -q ncnn.zip
-
-          cmake -S . -B build -G Ninja \
-            -D CMAKE_BUILD_TYPE=Release \
-            -D VAPOURSYNTH_INCLUDE_DIRECTORY="$PWD/vapoursynth/include" \
-            -D protobuf_DIR="$PWD/protobuf/install/lib/cmake/protobuf" \
-            -D ONNX_DIR="$PWD/onnx/install/lib/cmake/ONNX" \
-            -D ncnn_DIR="$PWD/ncnn-20250503-ubuntu-2404/lib/cmake/ncnn" \
-            -D CMAKE_CXX_STANDARD=20
-          cmake --build build
-          cmake --install build --prefix install
-
-          mkdir -p "$GITHUB_WORKSPACE/stage-vsncnn" "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/meta"
-          cp -v install/lib/*.so "$GITHUB_WORKSPACE/stage-vsncnn/"
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends patchelf
+          mkdir -p meta
           OUT="$GITHUB_WORKSPACE/dist/backend-vsncnn-linux-x86_64.tar.gz"
-          tar -czf "$OUT" -C "$GITHUB_WORKSPACE/stage-vsncnn" .
+          bash scripts/build-linux-rife-ncnn.sh "$OUT"
           ls -lh "$OUT"
 
           gh release upload "$TAG" --repo "${{ github.repository }}" --clobber "$OUT"

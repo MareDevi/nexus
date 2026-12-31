@@ -598,17 +598,10 @@ fn run_install_pipeline(
         .get(backend)
         .ok_or_else(|| format!("manifest has no backend pack for {backend}"))?;
 
-    let lite_model = platform
-        .models
-        .get("rife-v4.22-lite")
-        .ok_or_else(|| "manifest missing rife-v4.22-lite model pack".to_owned())?;
-
+    let native_ncnn = platform_key == "linux-x86_64" && backend == "vsncnn";
     let ver_label = manifest.version.as_str();
     let (rt_slot, rt_dir) = next_version_slot(&packs_dir.join("runtime"), ver_label);
     let (be_slot, be_dir) = next_version_slot(&packs_dir.join("backends").join(backend), ver_label);
-    let (lite_slot, lite_dir) =
-        next_version_slot(&packs_dir.join("models/rife-v4.22-lite"), ver_label);
-
     let mut plan: Vec<(String, ComponentKind, String, PackArtifact, PathBuf)> = vec![
         (
             "runtime".to_owned(),
@@ -624,18 +617,32 @@ fn run_install_pipeline(
             backend_pack.clone(),
             be_dir,
         ),
-        (
+    ];
+
+    // Both native graphs ship in the Vulkan backend. ONNX is for vs-mlrt only.
+    if !native_ncnn {
+        let lite_model = platform
+            .models
+            .get("rife-v4.22-lite")
+            .ok_or_else(|| "manifest missing rife-v4.22-lite model pack".to_owned())?;
+
+        let (lite_slot, lite_dir) =
+            next_version_slot(&packs_dir.join("models/rife-v4.22-lite"), ver_label);
+
+        plan.push((
             "models-rife-lite".to_owned(),
             ComponentKind::Model("rife-v4.22-lite".to_owned()),
             lite_slot,
             lite_model.clone(),
             lite_dir,
-        ),
-    ];
+        ));
+    }
 
-    if include_high_model
-        && let Some(high_model) = platform.models.get("rife-v4.26")
-    {
+    if !native_ncnn && include_high_model {
+        let high_model = platform
+            .models
+            .get("rife-v4.26")
+            .ok_or_else(|| "manifest missing rife-v4.26 model pack".to_owned())?;
         let (hq_slot, hq_dir) =
             next_version_slot(&packs_dir.join("models/rife-v4.26"), ver_label);
         plan.push((
@@ -698,6 +705,27 @@ fn run_install_pipeline(
         let require_py = matches!(kind, ComponentKind::Runtime);
         extract_tar_gz_atomic(&part_path, &target_dir, &staging_root, require_py)?;
         let _ = fs::remove_file(&part_path);
+        if native_ncnn && matches!(kind, ComponentKind::Backend(_)) {
+            for file in [
+                "librife.so",
+                "libgomp.so.1",
+                "models/rife-v4.22_lite_ensembleFalse/flownet.param",
+                "models/rife-v4.22_lite_ensembleFalse/flownet.bin",
+                "models/rife-v4.26_ensembleFalse/flownet.param",
+                "models/rife-v4.26_ensembleFalse/flownet.bin",
+            ] {
+                if !target_dir
+                    .join(file)
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() > 0)
+                {
+                    let _ = fs::remove_dir_all(&target_dir);
+                    return Err(format!(
+                        "AI 补帧包缺少原生 Vulkan 组件 {file}，请更新下载源或稍后重试"
+                    ));
+                }
+            }
+        }
         staged_updates.push((kind, slot));
         record(
             Event::log("rife", "info", format!("AI 扩展包组件已校验并安装: {label}"))
