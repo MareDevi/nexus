@@ -337,6 +337,42 @@ fn dir_size_bytes(path: &Path) -> u64 {
     total
 }
 
+fn clear_cache_dirs(root: &Path, backend: &str) -> Result<u64, String> {
+    let mut targets = Vec::new();
+    match backend {
+        "" | "all" => targets.push(root.to_owned()),
+        "vstrt" | "vsov" | "vsncnn" | "vsort-dml" => {
+            let prefix = format!("{backend}-");
+            if !root.exists() {
+                return Ok(0);
+            }
+            for gpu in fs::read_dir(root).map_err(|e| e.to_string())? {
+                let gpu = gpu.map_err(|e| e.to_string())?;
+                if !gpu.file_type().map_err(|e| e.to_string())?.is_dir() {
+                    continue;
+                }
+                for entry in fs::read_dir(gpu.path()).map_err(|e| e.to_string())? {
+                    let entry = entry.map_err(|e| e.to_string())?;
+                    if entry.file_name().to_string_lossy().starts_with(&prefix)
+                        && entry.file_type().map_err(|e| e.to_string())?.is_dir()
+                    {
+                        targets.push(entry.path());
+                    }
+                }
+            }
+        }
+        _ => return Err("unknown AI backend".to_owned()),
+    }
+    let mut freed = 0;
+    for target in targets {
+        if target.exists() {
+            freed += dir_size_bytes(&target);
+            fs::remove_dir_all(target).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(freed)
+}
+
 fn extract_tar_gz_atomic(
     archive_path: &Path,
     target_dir: &Path,
@@ -899,21 +935,10 @@ impl AiPackManager {
     /// Clears persisted engine/graph cache for a specific backend or all backends.
     pub fn clear_engine_cache(backend: String) -> String {
         let packs_dir = resolve_ai_packs_dir();
-        let target = if backend.trim().is_empty() || backend.trim() == "all" {
-            packs_dir.join("cache")
-        } else {
-            let clean: String = backend
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                .collect();
-            packs_dir.join("cache").join(clean)
+        let freed = match clear_cache_dirs(&packs_dir.join("cache"), backend.trim()) {
+            Ok(bytes) => bytes,
+            Err(err) => return json!({ "ok": false, "detail": err, "freedBytes": 0 }).to_string(),
         };
-        let freed = dir_size_bytes(&target);
-        if target.exists()
-            && let Err(err) = fs::remove_dir_all(&target)
-        {
-            return json!({ "ok": false, "freedBytes": 0, "detail": err.to_string() }).to_string();
-        }
         record(
             Event::log("rife", "info", format!("已清理 AI 引擎缓存 (freed={freed}B)"))
                 .with_code("rife.cache_cleared"),
@@ -976,6 +1001,24 @@ mod tests {
     use std::io::BufRead;
     use std::net::TcpListener;
     use tar::Builder;
+
+    #[test]
+    fn clears_only_requested_backend_across_gpu_slots() {
+        let root = std::env::temp_dir().join(format!(
+            "nexus-ai-backend-cache-test-{}",
+            std::process::id()
+        ));
+        for gpu in ["gpu0", "gpu1"] {
+            for backend in ["vstrt-1", "vstrt-2", "vsov-1"] {
+                let dir = root.join(gpu).join(backend).join("rife-v4.26");
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(dir.join("cache"), b"x").unwrap();
+            }
+        }
+        assert_eq!(clear_cache_dirs(&root, "vstrt").unwrap(), 4);
+        assert_eq!(dir_size_bytes(&root), 2);
+        assert_eq!(clear_cache_dirs(&root, "all").unwrap(), 2);
+    }
 
     fn make_tar_gz_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut gz = GzEncoder::new(Vec::new(), Compression::default());
