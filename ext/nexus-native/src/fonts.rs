@@ -80,6 +80,7 @@ fn insert_family(seen: &mut BTreeMap<String, String>, raw: &str) {
     seen.entry(key).or_insert_with(|| trimmed.to_owned());
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_fc_list_output(raw: &str) -> Vec<String> {
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
     for line in raw.lines() {
