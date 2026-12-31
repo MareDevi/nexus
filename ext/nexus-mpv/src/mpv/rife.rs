@@ -745,6 +745,15 @@ pub fn probe_mpv_vapoursynth_support() -> bool {
 fn count_cached_engines(cache_dir: &Path, quality: QualityTier) -> usize {
     // Match vsmlrt.trtexec's minimum reusable size and our padded 1080p profile.
     let prefix = format!("{}.1920x1088_fp16_", quality.onnx_file());
+    // Windows defaults to CRC32 filenames. Only trust the engine actually used
+    // by the successful 1080p probe, never a 256x128 self-test in the same folder.
+    let verified = fs::read_to_string(cache_dir.join(format!("{prefix}verified")))
+        .ok()
+        .filter(|name| {
+            name.strip_suffix(".engine").is_some_and(|hash| {
+                (1..=8).contains(&hash.len()) && hash.bytes().all(|c| c.is_ascii_hexdigit())
+            })
+        });
     fs::read_dir(cache_dir)
         .into_iter()
         .flatten()
@@ -753,7 +762,10 @@ fn count_cached_engines(cache_dir: &Path, quality: QualityTier) -> usize {
             entry
                 .file_name()
                 .to_str()
-                .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".engine"))
+                .is_some_and(|name| {
+                    (name.starts_with(&prefix) && name.ends_with(".engine"))
+                        || verified.as_deref() == Some(name)
+                })
                 && entry
                     .metadata()
                     .is_ok_and(|m| m.is_file() && m.len() >= 1024)
@@ -1160,6 +1172,15 @@ for _trt_cand in (
         vsmlrt.trtexec_path = _trt_cand
         break
 
+# Capture vs-mlrt's actual path, including cache hits and Windows short names.
+if os.name == "nt" and {trt}:
+    _trtexec = vsmlrt.trtexec
+    def _track_engine(*args, **kwargs):
+        global _engine
+        _engine = _trtexec(*args, **kwargs)
+        return _engine
+    vsmlrt.trtexec = _track_engine
+
 clip = core.std.BlankClip(width=1920, height=1080, format={input_fmt}, length=4, fpsnum=24000, fpsden=1001)
 _pad_w = (64 - (clip.width % 64)) % 64
 _pad_h = (64 - (clip.height % 64)) % 64
@@ -1177,8 +1198,16 @@ if _pad_w or _pad_h:
     out = core.std.Crop(out, right=_pad_w, bottom=_pad_h)
 out.get_frame(0)
 out.get_frame(1)
+if os.name == "nt" and {trt}:
+    if not os.path.samefile(os.path.dirname(_engine), "{cache}") or os.path.getsize(_engine) < 1024:
+        raise RuntimeError("unexpected TensorRT engine path or size")
+    with open(os.path.join("{cache}", "{onnx}.1920x1088_fp16_verified"), "w", encoding="utf-8") as marker:
+        marker.write(os.path.basename(_engine))
 print("PREWARM_OK")
 "#,
+        trt = if backend == ResolvedBackend::Vstrt { "True" } else { "False" },
+        cache = escape_py_path(&cache_dir),
+        onnx = cfg.quality.onnx_file(),
         runtime = escape_py_path(&runtime_dir),
         backend_dir = escape_py_path(&backend_dir),
         model_dir = escape_py_path(&model_dir),
@@ -2530,6 +2559,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(count_cached_engines(&tmp, QualityTier::High), 1);
+        let marker = tmp.join("rife_v4.22_lite.onnx.1920x1088_fp16_verified");
+        fs::write(tmp.join("da2d9077.engine"), [1; 1024]).unwrap();
+        assert_eq!(count_cached_engines(&tmp, QualityTier::Balanced), 0);
+        fs::write(marker, "d5e97937.engine").unwrap();
+        let engine = tmp.join("d5e97937.engine");
+        fs::write(&engine, [1; 1024]).unwrap();
+        assert_eq!(count_cached_engines(&tmp, QualityTier::Balanced), 1);
+        fs::write(engine, []).unwrap();
         assert_eq!(count_cached_engines(&tmp, QualityTier::Balanced), 0);
         fs::remove_dir_all(tmp).unwrap();
     }
