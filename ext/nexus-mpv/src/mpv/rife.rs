@@ -1245,7 +1245,8 @@ fn resolve_managed_python(packs_dir: &Path) -> PathBuf {
 /// Locates the private VapourSynth VSScript shared library inside a Linux managed runtime.
 /// Used with `mpv 0.42+` native `VSSCRIPT_PATH` so host `libmpv` loads Nexus's private Python
 /// and VapourSynth without depending on system Python.
-pub fn resolve_managed_vsscript_so(runtime_dir: &Path) -> Option<PathBuf> {
+#[cfg(any(target_os = "linux", test))]
+fn resolve_managed_vsscript_so(runtime_dir: &Path) -> Option<PathBuf> {
     let lib_dir = runtime_dir.join("lib");
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(entries) = fs::read_dir(&lib_dir) {
