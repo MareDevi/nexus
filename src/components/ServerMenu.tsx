@@ -38,10 +38,10 @@ export function ServerMenu(props: ServerMenuProps) {
     const key = `${kind}:${serverId}`;
     if (switchingKey()) return;
     const wasAllScope = isAllScopeActive();
-    if (showAllSources()) {
-      setBrowseScope({ mode: "source", sourceId: serverId, userId });
-    }
     if (isServerActive({ id: serverId, kind })) {
+      if (showAllSources()) {
+        setBrowseScope({ mode: "source", sourceId: serverId, userId });
+      }
       open.set(false);
       if (wasAllScope) {
         props.onSwitched();
@@ -51,6 +51,9 @@ export function ServerMenu(props: ServerMenuProps) {
     switchingKey.set(key);
     try {
       if (await activateSavedServer(serverId, kind)) {
+        if (showAllSources()) {
+          setBrowseScope({ mode: "source", sourceId: serverId, userId });
+        }
         open.set(false);
         props.onSwitched();
       }
