@@ -2,7 +2,7 @@ import { popupTransition, reducedMotion } from "../../theme/motion";
 import { t } from "nsh/i18n";
 import { Text, type JSX } from "nsh";
 import { ContextMenu, MenuItem, MenuSeparator } from "nsh/base";
-import type { MediaCard, SourceIdentity } from "../../sources/catalog";
+import type { MediaCard, MergedWorkSource, SourceIdentity } from "../../sources/catalog";
 import type { PosterPair, PosterRoute } from "./posterMotion";
 import { formatPlaybackClock } from "../../features/player/store";
 import {
@@ -21,6 +21,7 @@ export interface PosterContextMenuProps {
     poster?: PosterPair,
     route?: PosterRoute,
     targetSource?: SourceIdentity,
+    mergedSources?: MergedWorkSource[],
   ) => void;
   onPlayItem?: (itemId: string, targetSource?: SourceIdentity) => void;
   children: JSX.Element;
@@ -75,7 +76,16 @@ export function PosterContextMenu(props: PosterContextMenuProps) {
       ) : null}
       <MenuItem
         class={menuItemClass}
-        onSelect={() => props.onOpenDetail(props.item.id, props.section, undefined, undefined, source())}
+        onSelect={() =>
+          props.onOpenDetail(
+            props.item.id,
+            props.section,
+            undefined,
+            undefined,
+            source(),
+            props.item.mergedSources,
+          )
+        }
       >
         <Text class="text-sm text-popover-foreground">{t("library.details")}</Text>
       </MenuItem>

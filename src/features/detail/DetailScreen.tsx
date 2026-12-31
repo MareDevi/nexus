@@ -4,7 +4,7 @@ import { MotionDialog } from "../../components/MotionDialog";
 import { MotionPopover } from "../../components/MotionPopover";
 import { t } from "nsh/i18n";
 import { sources as sourceAdapters } from "../../sources";
-import type { SourceIdentity } from "../../sources/catalog";
+import type { MergedWorkSource, SourceIdentity } from "../../sources/catalog";
 import { similarCards } from "../media/catalog";
 import { mediaLayout } from "../../theme/media";
 import { Image, Scroll, Text, View, createAnimatedValue, signal, windowSize, type AnimatedValue } from "nsh";
@@ -44,13 +44,12 @@ import { computeWorkMergeKey, isWeakMergeKey } from "../search/aggregate";
 import { playbackVersionMode } from "../player/preferences";
 import { playerCurrentItem, playerSourceUnavailable } from "../player/store";
 import {
-  buildCandidatesFromItem,
   evaluateVersionDecision,
-  versionCandidateKey,
   type BandwidthStatus,
   type ThroughputSample,
   type VersionSelectionOrigin,
 } from "./versionDecision";
+import { collectCrossServerCandidates } from "./crossServerVersions";
 import {
   clearPinnedWorkVersion,
   getLastPlayedItemVersion,
@@ -83,6 +82,7 @@ import {
   detailFocusEpisodeId,
   detailItem,
   detailMergedSources,
+  detailPeerEntries,
   detailSource,
   openMergedSourceInDetail,
   showDetailSkeleton,
@@ -102,6 +102,7 @@ export interface DetailScreenProps {
     poster?: PosterPair,
     route?: PosterRoute,
     targetSource?: SourceIdentity,
+    mergedSources?: MergedWorkSource[],
   ) => void;
   onScrolledChange?: (scrolled: boolean) => void;
   onPlayItem: (
@@ -117,7 +118,7 @@ export interface DetailScreenProps {
 }
 
 export function DetailScreen(props: DetailScreenProps) {
-  const selectedSourceId = signal<string | null>(null);
+  const selectedCandidateKey = signal<string | null>(null);
   const selectedAudioIdx = signal<string | null>(null);
   const selectedSubIdx = signal<string | null>(null);
   const selectedSeason = signal<number | null>(null);
@@ -255,11 +256,27 @@ export function DetailScreen(props: DetailScreenProps) {
             });
             const canPinWork = !isWeakMergeKey(workKey);
             const pinnedRef = canPinWork ? getPinnedWorkVersion(workKey) : null;
-            const lastPlayedRef = getLastPlayedItemVersion({
-              sourceId: effectiveSource.sourceId,
-              userId: effectiveSource.userId,
-              itemId: playableTarget.Id,
+
+            const crossCandidates = collectCrossServerCandidates({
+              primarySource: effectiveSource,
+              primaryItem: item,
+              activeEpisode,
+              peers: detailPeerEntries(),
             });
+            const rawCandidates = crossCandidates.candidates;
+
+            const lastPlayedRef = crossCandidates.matchedTargets.reduce<
+              ReturnType<typeof getLastPlayedItemVersion>
+            >((latest, entry) => {
+              const ref = getLastPlayedItemVersion({
+                sourceId: entry.source.sourceId,
+                userId: entry.source.userId,
+                itemId: entry.item.Id,
+              });
+              if (!ref) return latest;
+              if (!latest || ref.updatedAt > latest.updatedAt) return ref;
+              return latest;
+            }, null);
 
             const throughputMbpsBySource: Record<string, ThroughputSample> = {};
             for (const srv of savedServers()) {
@@ -273,13 +290,9 @@ export function DetailScreen(props: DetailScreenProps) {
               }
             }
 
-            const rawCandidates = buildCandidatesFromItem(effectiveSource, playableTarget);
             const explicitKey =
-              selectedSourceId() && rawCandidates.some((c) => c.mediaSourceId === selectedSourceId())
-                ? versionCandidateKey(
-                    { ...effectiveSource, itemId: playableTarget.Id },
-                    selectedSourceId()!,
-                  )
+              selectedCandidateKey() && rawCandidates.some((c) => c.key === selectedCandidateKey())
+                ? selectedCandidateKey()
                 : null;
             const sourceOrder = savedServers().map((s) => s.id);
             const resumeTicks = playableTarget.UserData?.PlaybackPositionTicks ?? 0;
@@ -306,20 +319,26 @@ export function DetailScreen(props: DetailScreenProps) {
                   })
                 : decision;
 
-            const sources = playableTarget.MediaSources ?? [];
-            const activeSource = decision.selected
-              ? (sources.find((s) => s.Id === decision.selected!.candidate.mediaSourceId) ?? null)
+            const selectedTarget = decision.selected
+              ? (crossCandidates.targetByKey.get(decision.selected.candidate.key) ?? null)
               : null;
+            const activeSource = selectedTarget?.mediaSource ?? null;
             const streams = activeSource?.MediaStreams ?? [];
             const videoStream = streams.find((s) => s.Type === "Video");
             const audioStreams = streams.filter((s) => s.Type === "Audio");
             const subStreams = streams.filter((s) => s.Type === "Subtitle");
             const primaryAudio = audioStreams.find((a) => a.IsDefault) ?? audioStreams[0];
 
-            const sourceOptions = sources.map((s) => ({
-              value: s.Id,
-              title: s.Name ?? s.Container?.toUpperCase() ?? t("detail.defaultSource"),
-            }));
+            const sourceOptions = decision.candidates.map((ev) => {
+              const cand = ev.candidate;
+              const title = crossCandidates.hasMultipleServers
+                ? [cand.source.sourceName, cand.label].filter(Boolean).join(" · ")
+                : cand.label;
+              return {
+                value: cand.key,
+                title: title || t("detail.defaultSource"),
+              };
+            });
             const audioOptions = audioStreams.map((a) => ({
               value: String(a.Index),
               title: a.DisplayTitle ?? a.Title ?? a.Language ?? t("detail.audioTrackFallback", { index: a.Index }),
@@ -365,10 +384,13 @@ export function DetailScreen(props: DetailScreenProps) {
             if (runtime) metaItems.push(runtime);
             if (item.OfficialRating) metaItems.push(item.OfficialRating);
 
-            const buildPlaySelection = (fromStart: boolean) => {
+            const playWithSelection = (fromStart: boolean) => {
               const targetDecision = fromStart ? fromStartDecision : decision;
               const targetSelected = targetDecision.selected;
-              return {
+              const resolvedTarget = targetSelected
+                ? (crossCandidates.targetByKey.get(targetSelected.candidate.key) ?? null)
+                : null;
+              props.onPlayItem(resolvedTarget?.item ?? playableTarget, {
                 sourceId: targetSelected?.candidate.mediaSourceId ?? activeSource?.Id,
                 audioIndex: selectedAudioIdx()
                   ? Number(selectedAudioIdx())
@@ -380,8 +402,8 @@ export function DetailScreen(props: DetailScreenProps) {
                       ? Number(selectedSubIdx())
                       : targetSelected?.recommendedSubtitleIndex,
                 fromStart,
-                targetSource: currentDetailSource ?? undefined,
-              };
+                targetSource: resolvedTarget?.source ?? currentDetailSource ?? undefined,
+              });
             };
 
             const bandwidthLabel = (status: BandwidthStatus): string => {
@@ -534,13 +556,13 @@ export function DetailScreen(props: DetailScreenProps) {
                                   : t("detail.playNow")
                             }
                             variant="default"
-                            onPress={() => props.onPlayItem(playableTarget, buildPlaySelection(false))}
+                            onPress={() => playWithSelection(false)}
                           />
                           {resumeTicks > 0 ? (
                             <Button
                               label={t("detail.playFromStart")}
                               variant="secondary"
-                              onPress={() => props.onPlayItem(playableTarget, buildPlaySelection(true))}
+                              onPress={() => playWithSelection(true)}
                             />
                           ) : null}
                           {detailActions().favorite ? (
@@ -587,6 +609,9 @@ export function DetailScreen(props: DetailScreenProps) {
                                 variant={isCurrent ? "default" : "outline"}
                                 onPress={() => {
                                   if (!isCurrent) {
+                                    selectedCandidateKey.set(null);
+                                    selectedAudioIdx.set(null);
+                                    selectedSubIdx.set(null);
                                     void openMergedSourceInDetail(src);
                                   }
                                 }}
@@ -597,7 +622,7 @@ export function DetailScreen(props: DetailScreenProps) {
                       </View>
                     ) : null}
 
-                    {sources.length > 0 ? (
+                    {rawCandidates.length > 0 ? (
                       <View style={{ gap: 8, maxWidth: 960 }}>
                         {showUnavailableNotice ? (
                           <View class="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2">
@@ -660,11 +685,11 @@ export function DetailScreen(props: DetailScreenProps) {
                             <Select
                               class="w-full min-w-0"
                               items={sourceOptions}
-                              value={activeSource?.Id ?? null}
+                              value={decision.selected?.candidate.key ?? null}
                               size="sm"
                               placeholder={t("detail.chooseVersion")}
                               onValueChange={(e) => {
-                                selectedSourceId.set(e.value);
+                                selectedCandidateKey.set(e.value);
                                 selectedAudioIdx.set(null);
                                 selectedSubIdx.set(null);
                               }}
@@ -810,7 +835,7 @@ export function DetailScreen(props: DetailScreenProps) {
                                               variant={isSelected ? "secondary" : "outline"}
                                               disabled={!ev.eligible || isSelected}
                                               onPress={() => {
-                                                selectedSourceId.set(cand.mediaSourceId);
+                                                selectedCandidateKey.set(cand.key);
                                                 selectedAudioIdx.set(null);
                                                 selectedSubIdx.set(null);
                                               }}
@@ -880,7 +905,7 @@ export function DetailScreen(props: DetailScreenProps) {
                               onSelectSeason={(num) => {
                                 selectedSeason.set(num);
                                 selectedEpisodeId.set(null);
-                                selectedSourceId.set(null);
+                                selectedCandidateKey.set(null);
                                 selectedAudioIdx.set(null);
                                 selectedSubIdx.set(null);
                               }}
@@ -908,7 +933,7 @@ export function DetailScreen(props: DetailScreenProps) {
                             <View
                               onPress={() => {
                                 selectedEpisodeId.set(ep.Id);
-                                selectedSourceId.set(null);
+                                selectedCandidateKey.set(null);
                                 selectedAudioIdx.set(null);
                                 selectedSubIdx.set(null);
                               }}

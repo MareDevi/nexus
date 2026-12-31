@@ -1,7 +1,7 @@
 import { cardFeedback, posterHoverMotion, reducedMotion, springs, transition } from "../../theme/motion";
 import { mediaLayout, posterHeight } from "../../theme/media";
 import { Image, signal, Text, View, windowSize } from "nsh";
-import type { MediaCard, SourceIdentity } from "../../sources/catalog";
+import type { MediaCard, MergedWorkSource, SourceIdentity } from "../../sources/catalog";
 import {
   posterPairKey,
   type PosterOrigin,
@@ -33,6 +33,7 @@ export interface PosterNavigation {
     poster?: PosterPair,
     route?: PosterRoute,
     targetSource?: SourceIdentity,
+    mergedSources?: MergedWorkSource[],
   ) => void;
   restorePoster?: (route: PosterRoute, section: string, itemId: string) => PosterOrigin | undefined;
 }
@@ -73,7 +74,14 @@ export function PosterTile(props: PosterTileProps) {
     const poster = key && imageUrl && ready?.() && !reducedMotion()
       ? { key, image: imageUrl, viewport: windowSize() }
       : undefined;
-    props.onOpen(props.item.id, props.section, poster, route, props.item.sourceRef);
+    props.onOpen(
+      props.item.id,
+      props.section,
+      poster,
+      route,
+      props.item.sourceRef,
+      props.item.mergedSources,
+    );
   }
 
   const progress = Math.min(100, Math.max(0, Math.round(props.item.progress ?? 0)));

@@ -227,6 +227,7 @@ export function SearchScreen(props: SearchScreenProps) {
                   undefined,
                   undefined,
                   targetSource,
+                  item.mergedSources,
                 );
               };
               return list.map((item) => (

@@ -20,6 +20,8 @@ import type { Catalog, SourceIdentity } from "../../sources/catalog";
 import type { EmbyLibraryView } from "../../lib/emby/types";
 import {
   detailItem,
+  detailMergedSources,
+  detailPeerEntries,
   detailSource,
   favoriteItems,
   loadHomeFeed,
@@ -28,6 +30,7 @@ import {
   openMergedSourceInDetail,
   resetMediaCaches,
   resetMediaCatalogOpenerForTest,
+  setDetailMergedSources,
   setMediaCatalogOpenerForTest,
   toggleCardFavorite,
   toggleDetailFavorite,
@@ -414,6 +417,154 @@ test("loadMediaDetail synchronously populates preview detailItem for aggregated 
   } finally {
     setMultiServerBrowseEnabled(prevMulti);
     setBrowseScope({ mode: "all" });
+    resetMediaCatalogOpenerForTest();
+    resetMediaCaches();
+    persistActiveSourceRef(null);
+    deleteCredential(credA);
+    deleteCredential(credB);
+    cleanupSources([srvAId, srvBId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("loadMediaDetail loads peer server items/episodes in background for cross-server version comparison", async () => {
+  const now = Date.now();
+  const srvAId = `test-peer-a-${now}`;
+  const srvBId = `test-peer-b-${now}`;
+  const credA = crypto.randomUUID();
+  const credB = crypto.randomUUID();
+  const prevMulti = multiServerBrowseEnabled();
+
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+  resetMediaCaches();
+
+  try {
+    expect(saveCredential(credA, { type: "token", token: "tok-a" })).toBe(true);
+    expect(saveCredential(credB, { type: "token", token: "tok-b" })).toBe(true);
+
+    expect(
+      saveMediaServer({
+        id: srvAId,
+        externalId: "ext-peer-a",
+        kind: "emby",
+        name: "MisakaF",
+        url: "http://10.0.0.31:8096",
+        userId: "u-a",
+        username: "alice",
+        credentialId: credA,
+      }),
+    ).toBe(true);
+
+    expect(
+      saveMediaServer({
+        id: srvBId,
+        externalId: "ext-peer-b",
+        kind: "jellyfin",
+        name: "BackupJF",
+        url: "https://jf-peer-b.example.com",
+        userId: "u-b",
+        username: "bob",
+        credentialId: credB,
+      }),
+    ).toBe(true);
+
+    expect(persistActiveSourceRef({ kind: "emby", id: srvAId })).toBe(true);
+    setMultiServerBrowseEnabled(true);
+
+    setMediaCatalogOpenerForTest((resolved) => {
+      const sid = resolved.identity.sourceId;
+      return {
+        collections: async () => [],
+        home: async () => ({ resume: [], nextUp: [], latest: [], shelves: [] }),
+        list: async () => ({ items: [], nextCursor: null }),
+        search: async () => {
+          if (sid === srvBId) {
+            return [
+              {
+                id: "series-b",
+                title: "FX Kurumi",
+                kind: "series",
+                year: 2026,
+                providerIds: { Tmdb: "55555" },
+                image: () => null,
+              },
+            ];
+          }
+          return [];
+        },
+        detail: async (id) => {
+          if (sid === srvAId) {
+            return {
+              Id: id,
+              Name: "FX Kurumi",
+              Type: "Series",
+              ProductionYear: 2026,
+              ProviderIds: { Tmdb: "55555" },
+            };
+          }
+          return {
+            Id: id,
+            Name: "FX Kurumi",
+            Type: "Series",
+            ProductionYear: 2026,
+            ProviderIds: { Tmdb: "55555" },
+          };
+        },
+        similar: async () => [],
+        episodes: async () => {
+          if (sid === srvAId) {
+            return [
+              {
+                Id: "ep-a2",
+                Name: "Episode 2",
+                Type: "Episode",
+                ParentIndexNumber: 1,
+                IndexNumber: 2,
+                MediaSources: [{ Id: "ms-a2", Name: "MisakaF 1080p", Bitrate: 2_800_000 }],
+              },
+            ];
+          }
+          return [
+            {
+              Id: "ep-b2",
+              Name: "Episode 2",
+              Type: "Episode",
+              ParentIndexNumber: 1,
+              IndexNumber: 2,
+              MediaSources: [{ Id: "ms-b2", Name: "BackupJF 2160p", Bitrate: 12_000_000 }],
+            },
+          ];
+        },
+      };
+    });
+
+    const sourceA: SourceIdentity = {
+      sourceId: srvAId,
+      sourceName: "MisakaF",
+      serverKind: "emby",
+      userId: "u-a",
+    };
+
+    // Case 1: detailMergedSources starts empty (e.g. opened from Continue Watching on one server),
+    // multiServerBrowseEnabled is ON -> discovers matching series on Server B and loads its episodes.
+    setDetailMergedSources([]);
+    await loadMediaDetail("series-a", false, sourceA);
+    // Wait for background peer fetch microtasks/promises to settle
+    for (let i = 0; i < 20 && detailPeerEntries().length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    expect(activeServer()?.id).toBe(srvAId);
+    expect(detailPeerEntries().length).toBe(1);
+    expect(detailPeerEntries()[0]?.source.sourceId).toBe(srvBId);
+    expect(detailPeerEntries()[0]?.item.Id).toBe("series-b");
+    expect(detailPeerEntries()[0]?.episodes.map((e) => e.Id)).toEqual(["ep-b2"]);
+    expect(detailMergedSources().map((s) => s.sourceId).sort()).toEqual([srvAId, srvBId].sort());
+  } finally {
+    setMultiServerBrowseEnabled(prevMulti);
+    setDetailMergedSources([]);
     resetMediaCatalogOpenerForTest();
     resetMediaCaches();
     persistActiveSourceRef(null);

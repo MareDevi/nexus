@@ -26,6 +26,7 @@ import {
   resetMediaCaches,
   resolvePlayableItem,
   selectedSmartCategory,
+  setDetailMergedSources,
 } from "./src/features/media/store";
 import { PlayerScreen } from "./src/features/player/PlayerScreen";
 import { hydrateDanmakuPreferences } from "./src/features/player/danmaku/store";
@@ -37,7 +38,7 @@ import { SettingsPage } from "./src/features/settings/SettingsPage";
 import type { EmbyMediaItem } from "./src/lib/emby/media";
 import type { EmbyServerConfig, MediaServerKind } from "./src/lib/emby/types";
 import type { PlaybackSelection } from "./src/lib/emby/playback";
-import type { SourceIdentity } from "./src/sources/catalog";
+import type { MergedWorkSource, SourceIdentity } from "./src/sources/catalog";
 import { activeServer, bootstrapAppState } from "./src/lib/config";
 
 installGlobalErrorCapture();
@@ -202,6 +203,7 @@ function App() {
     poster?: PosterPair,
     posterRoute?: PosterRoute,
     targetSource?: SourceIdentity,
+    mergedSources?: MergedWorkSource[],
   ) {
     detailEntry = screen() === "detail" ? "replace" : "open";
     if (detailEntry === "open") {
@@ -214,6 +216,7 @@ function App() {
       detailScrolled.set(false);
       detailScrollY.set(0);
       detailPoster.set(detailEntry === "open" ? poster : undefined);
+      setDetailMergedSources(mergedSources ?? []);
       void loadMediaDetail(itemId, false, targetSource);
       screen.set("detail");
     });

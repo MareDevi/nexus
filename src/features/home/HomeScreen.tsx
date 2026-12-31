@@ -343,7 +343,16 @@ export function HomeScreen(props: HomeScreenProps) {
                             label={t("library.details")}
                             icon="info"
                             variant="secondary"
-                            onPress={() => props.onOpenDetail(item.id, undefined, undefined, undefined, item.sourceRef)}
+                            onPress={() =>
+                              props.onOpenDetail(
+                                item.id,
+                                undefined,
+                                undefined,
+                                undefined,
+                                item.sourceRef,
+                                item.mergedSources,
+                              )
+                            }
                           />
                         </View>
                       </View>

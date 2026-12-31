@@ -33,9 +33,12 @@ import type { EmbyMediaItem, LibrarySortKey } from "../../lib/emby/media";
 import { resolveServerKind, type EmbyLibraryView, type EmbyServerConfig } from "../../lib/emby/types";
 import { resolveActiveRouteUrl } from "../../lib/mediabrowser/routes";
 import {
+  computeWorkMergeKey,
+  hasConflictingProviderIds,
   runAggregatedSearch,
   type ServerSearchTarget,
 } from "../search/aggregate";
+import type { DetailPeerEntry } from "../detail/crossServerVersions";
 import {
   loadDetailTrackerStatuses,
   syncPlaybackProgressToTrackers,
@@ -131,6 +134,8 @@ export const detailFocusEpisodeId = signal<string | null>(null);
 export const detailEpisodes = signal<EmbyMediaItem[]>([]);
 export const detailSimilar = signal<EmbyMediaItem[]>([]);
 export const detailMergedSources = signal<MergedWorkSource[]>([]);
+export const detailPeerEntries = signal<DetailPeerEntry[]>([]);
+export const detailPeersLoading = signal<boolean>(false);
 
 type MediaCatalog = Catalog<EmbyMediaItem, EmbyLibraryView>;
 type MediaCatalogOpener = (resolved: ResolvedSourceSession) => MediaCatalog | null;
@@ -194,6 +199,7 @@ const homeCache = new LruSwrCache<HomeSnapshot>(4, 30_000);
 const libraryCache = new LruSwrCache<LibrarySnapshot>(32, 60_000);
 const favoritesCache = new LruSwrCache<LibrarySnapshot>(4, 30_000);
 const detailCache = new LruSwrCache<DetailSnapshot>(60, 30_000);
+const peerDetailCache = new LruSwrCache<{ item: EmbyMediaItem; episodes: EmbyMediaItem[] }>(60, 60_000);
 
 let homeRequest = 0;
 const requests = { library: 0, favorites: 0 };
@@ -401,6 +407,9 @@ export function resetMediaCaches(): void {
   detailItem.set(null);
   detailEpisodes.set([]);
   detailSimilar.set([]);
+  detailMergedSources.set([]);
+  detailPeerEntries.set([]);
+  detailPeersLoading.set(false);
   selectedLibraryId.set("");
   selectedSmartCategory.set("all");
   libraryTotalCount.set(undefined);
@@ -413,6 +422,7 @@ export function resetMediaCaches(): void {
   libraryCache.clear();
   favoritesCache.clear();
   detailCache.clear();
+  peerDetailCache.clear();
   resumeItems.set([]);
   nextUpItems.set([]);
   latestItems.set([]);
@@ -913,6 +923,8 @@ export async function loadMediaDetail(
   const current = () =>
     request === detailRequest && isSourceSessionAlive(identity, accountGeneration);
   detailSource.set(identity);
+  detailPeerEntries.set([]);
+  detailPeersLoading.set(false);
 
   const localPreview = findItemInLoadedLists(itemId, identity);
   const initialTarget = resolveDetailTarget(itemId, localPreview);
@@ -930,6 +942,7 @@ export async function loadMediaDetail(
     detailSimilar.set(mem.data.similar);
     hasFullCache = true;
     if (!force && !detailCache.isStale(cacheKey)) {
+      void loadDetailPeerVersions(identity, mem.data.item, current);
       return;
     }
   } else {
@@ -979,6 +992,7 @@ export async function loadMediaDetail(
       detailSimilar.set(similar);
       detailCache.set(finalCacheKey, { item, episodes, similar });
       void loadDetailTrackerStatuses(item);
+      void loadDetailPeerVersions(identity, item, current);
       loaded = true;
     });
   } catch (err) {
@@ -989,6 +1003,205 @@ export async function loadMediaDetail(
   } finally {
     record(!current() ? "library.detail_stale" : loaded ? "library.detail_ready" : "library.detail_failed",
       sid, { ms: Date.now() - started });
+  }
+}
+
+async function loadDetailPeerVersions(
+  primaryIdentity: SourceIdentity,
+  primaryItem: EmbyMediaItem,
+  isCurrent: () => boolean,
+): Promise<void> {
+  const isSameAccount = (a: Pick<SourceIdentity, "sourceId" | "userId">, b: Pick<SourceIdentity, "sourceId" | "userId">) =>
+    a.sourceId === b.sourceId && a.userId === b.userId;
+
+  const primaryKind =
+    primaryItem.Type === "Movie"
+      ? ("movie" as const)
+      : primaryItem.Type === "Series"
+        ? ("series" as const)
+        : null;
+
+  const knownPeers: MergedWorkSource[] = [];
+  const knownPeerAccounts = new Set<string>();
+  for (const src of detailMergedSources()) {
+    if (isSameAccount(src, primaryIdentity)) continue;
+    const accKey = `${src.sourceId}:${src.userId}`;
+    if (knownPeerAccounts.has(accKey)) continue;
+    knownPeerAccounts.add(accKey);
+    knownPeers.push(src);
+  }
+
+  const missingTargets =
+    multiServerBrowseEnabled() && primaryKind !== null
+      ? getAuthenticatedTargets().filter(
+          (t) => !isSameAccount(t, primaryIdentity) && !knownPeerAccounts.has(`${t.sourceId}:${t.userId}`),
+        )
+      : [];
+
+  if (knownPeers.length === 0 && missingTargets.length === 0) {
+    return;
+  }
+
+  detailPeersLoading.set(true);
+
+  const upsertPeerEntry = (entry: DetailPeerEntry) => {
+    if (!isCurrent()) return;
+    const entryKey = sourceItemKey({ ...entry.source, itemId: entry.item.Id });
+    const prev = detailPeerEntries();
+    const idx = prev.findIndex(
+      (p) => sourceItemKey({ ...p.source, itemId: p.item.Id }) === entryKey,
+    );
+    if (idx >= 0) {
+      const next = [...prev];
+      next[idx] = entry;
+      detailPeerEntries.set(next);
+    } else {
+      detailPeerEntries.set([...prev, entry]);
+    }
+  };
+
+  const upsertMergedSource = (src: MergedWorkSource) => {
+    if (!isCurrent()) return;
+    const prev = detailMergedSources();
+    const hasPrimary = prev.some((s) => isSameAccount(s, primaryIdentity));
+    const hasSrc = prev.some((s) => isSameAccount(s, src) && s.itemId === src.itemId);
+    if (hasPrimary && hasSrc) return;
+    const next = [...prev];
+    if (!hasPrimary) {
+      next.unshift({
+        sourceId: primaryIdentity.sourceId,
+        sourceName: primaryIdentity.sourceName,
+        serverKind: primaryIdentity.serverKind,
+        userId: primaryIdentity.userId,
+        itemId: primaryItem.Id,
+      });
+    }
+    if (!hasSrc) {
+      next.push(src);
+    }
+    detailMergedSources.set(next);
+  };
+
+  const fetchPeer = async (peerSrc: MergedWorkSource): Promise<DetailPeerEntry | null> => {
+    const resolved = resolveSourceSession({
+      sourceId: peerSrc.sourceId,
+      userId: peerSrc.userId,
+    });
+    if (!resolved) return null;
+    const peerCatalog = catalogOpener(resolved);
+    if (!peerCatalog) return null;
+
+    const initialKey = sourceItemKey({ ...resolved.identity, itemId: peerSrc.itemId });
+    const fullCached = detailCache.get(initialKey);
+    if (fullCached && !detailCache.isStale(initialKey)) {
+      return {
+        source: resolved.identity,
+        item: fullCached.data.item,
+        episodes: fullCached.data.episodes,
+      };
+    }
+    const peerCached = peerDetailCache.get(initialKey);
+    if (peerCached && !peerDetailCache.isStale(initialKey)) {
+      return {
+        source: resolved.identity,
+        item: peerCached.data.item,
+        episodes: peerCached.data.episodes,
+      };
+    }
+
+    let peerItem = await peerCatalog.detail(peerSrc.itemId);
+    if (!isCurrent()) return null;
+    const redirected = resolveDetailTarget(peerItem.Id, peerItem);
+    if (redirected.focusEpisodeId && redirected.targetId !== peerItem.Id) {
+      peerItem = await peerCatalog.detail(redirected.targetId);
+      if (!isCurrent()) return null;
+    }
+    const peerEpisodes = peerItem.Type === "Series" ? await peerCatalog.episodes(peerItem) : [];
+    if (!isCurrent()) return null;
+
+    const finalKey = sourceItemKey({ ...resolved.identity, itemId: peerItem.Id });
+    peerDetailCache.set(initialKey, { item: peerItem, episodes: peerEpisodes });
+    if (finalKey !== initialKey) {
+      peerDetailCache.set(finalKey, { item: peerItem, episodes: peerEpisodes });
+    }
+    return {
+      source: resolved.identity,
+      item: peerItem,
+      episodes: peerEpisodes,
+    };
+  };
+
+  const primaryKey =
+    primaryKind !== null
+      ? computeWorkMergeKey({
+          id: primaryItem.Id,
+          title: primaryItem.Name,
+          kind: primaryKind,
+          year: primaryItem.ProductionYear,
+          sourceId: primaryIdentity.sourceId,
+          userId: primaryIdentity.userId,
+          providerIds: primaryItem.ProviderIds,
+          image: () => null,
+        })
+      : "";
+
+  try {
+    const knownTasks = knownPeers.map(async (peer) => {
+      try {
+        const entry = await fetchPeer(peer);
+        if (entry) upsertPeerEntry(entry);
+      } catch {
+        // Peer fetch failures are non-fatal for primary detail view.
+      }
+    });
+
+    const discoveryTasks =
+      primaryKind !== null && primaryItem.Name.trim()
+        ? missingTargets.map(async (target) => {
+            try {
+              const resolved = resolveSourceSession({
+                sourceId: target.sourceId,
+                userId: target.userId,
+              });
+              if (!resolved) return;
+              const peerCatalog = catalogOpener(resolved);
+              if (!peerCatalog) return;
+              const results = await peerCatalog.search(primaryItem.Name.trim());
+              if (!isCurrent()) return;
+              const matched = results.find((card) => {
+                if (card.kind !== primaryKind) return false;
+                if (hasConflictingProviderIds(primaryItem.ProviderIds, card.providerIds)) {
+                  return false;
+                }
+                const taggedCard: MediaCard = {
+                  ...card,
+                  sourceId: resolved.identity.sourceId,
+                  userId: resolved.identity.userId,
+                };
+                return computeWorkMergeKey(taggedCard) === primaryKey;
+              });
+              if (!matched) return;
+              const discovered: MergedWorkSource = {
+                sourceId: resolved.identity.sourceId,
+                sourceName: resolved.identity.sourceName,
+                serverKind: resolved.identity.serverKind,
+                userId: resolved.identity.userId,
+                itemId: matched.id,
+              };
+              upsertMergedSource(discovered);
+              const entry = await fetchPeer(discovered);
+              if (entry) upsertPeerEntry(entry);
+            } catch {
+              // Peer discovery failures are non-fatal.
+            }
+          })
+        : [];
+
+    await Promise.allSettled([...knownTasks, ...discoveryTasks]);
+  } finally {
+    if (isCurrent()) {
+      detailPeersLoading.set(false);
+    }
   }
 }
 
