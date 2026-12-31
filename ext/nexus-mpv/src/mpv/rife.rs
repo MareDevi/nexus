@@ -2427,9 +2427,35 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn wait_for_probe(probe: impl Future<Output = String>) -> JsonValue {
+        let mut probe = std::pin::pin!(probe);
+        let mut cx = Context::from_waker(Waker::noop());
+        loop {
+            if let Poll::Ready(result) = probe.as_mut().poll(&mut cx) {
+                return serde_json::from_str(&result).unwrap();
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[cfg(windows)]
     #[test]
-    #[ignore = "requires installed Windows DirectML and balanced model packs"]
+    #[ignore = "requires installed Windows packs, defaults to DirectML and balanced"]
     fn managed_playback() {
+        // Run each configuration in its own process to isolate GPU plugin state.
+        let mut args: JsonValue = std::env::var("NEXUS_RIFE_TEST_ARGS")
+            .map(|raw| serde_json::from_str(&raw).unwrap())
+            .unwrap_or_else(|_| json!({"backend":"vsort-dml"}));
+        args["tier"] = json!("ai");
+        let target = if args["mode"] == "60fps" { 60. } else { 48. };
+        let result = wait_for_probe(run_ai_self_test_async(args.to_string()));
+        assert_eq!(result["ok"], true, "{result}");
+        eprintln!("self-test {result}");
+        if result["backend"] == "vstrt" {
+            let warm = wait_for_probe(prewarm_rife_engine_async(args.to_string()));
+            assert_eq!(warm["ok"], true, "{warm}");
+            eprintln!("prewarm {warm}");
+        }
         unsafe {
             let h = mpv::mpv_create();
             assert!(!h.is_null());
@@ -2437,7 +2463,7 @@ mod tests {
                 mpv::set_option_str(h, key, val).unwrap();
             }
             assert!(mpv::mpv_initialize(h) >= 0);
-            assert!(apply_rife_command(h, &json!({"tier":"ai","backend":"vsort-dml"})).unwrap());
+            assert!(apply_rife_command(h, &args).unwrap());
             mpv::run_command(
                 h,
                 &[
@@ -2448,17 +2474,18 @@ mod tests {
             .unwrap();
             let start = Instant::now();
             let mut fps = 0.;
-            while start.elapsed().as_secs() < 10 {
+            while start.elapsed().as_secs() < 60 {
                 mpv::mpv_wait_event(h, 0.05);
                 fps = mpv::get_property_str(h, "estimated-vf-fps")
                     .and_then(|v| v.parse::<f64>().ok())
                     .unwrap_or_default();
-                if fps > 47. {
+                if fps > target - 1. {
                     break;
                 }
             }
             mpv::mpv_terminate_destroy(h);
-            assert!((fps - 48.).abs() < 1., "fps={fps}");
+            eprintln!("output fps={fps}");
+            assert!((fps - target).abs() < 1., "fps={fps}");
         }
     }
 
