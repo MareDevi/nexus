@@ -478,10 +478,9 @@ fn execute_signed_request_on_base(
     host_index: usize,
     host_count: usize,
     endpoint: &'static str,
-    initial_method: &'static str,
     path_without_query: &str,
     query: Option<&str>,
-    post_body: Option<&str>,
+    mut post_body: Option<&str>,
 ) -> ClientEnvelope {
     let started = Instant::now();
     let is_official = is_official_dandanplay_base(origin_base);
@@ -517,8 +516,6 @@ fn execute_signed_request_on_base(
         Some(q) if !q.is_empty() => format!("{origin_base}{path_without_query}?{q}"),
         _ => format!("{origin_base}{path_without_query}"),
     };
-    let mut method = initial_method;
-    let mut body = post_body;
     let mut headers = vec![("Accept".to_owned(), "application/json".to_owned())];
     if let Some(c) = creds {
         let timestamp = current_unix_timestamp_secs();
@@ -527,19 +524,19 @@ fn execute_signed_request_on_base(
         headers.push(("X-Timestamp".to_owned(), timestamp.to_string()));
         headers.push(("X-Signature".to_owned(), signature));
     }
-    if method == "POST" {
+    if post_body.is_some() {
         headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
     }
 
     let agent = build_http_agent();
 
     for hop in 0..=MAX_REDIRECTS {
-        let result = if method == "POST" {
+        let result = if let Some(body) = post_body {
             let mut req = agent.post(&current_url);
             for (k, v) in &headers {
                 req = req.header(k, v);
             }
-            req.send(body.unwrap_or(""))
+            req.send(body)
         } else {
             let mut req = agent.get(&current_url);
             for (k, v) in &headers {
@@ -620,7 +617,7 @@ fn execute_signed_request_on_base(
                 &current_url,
                 location,
                 status,
-                method,
+                if post_body.is_some() { "POST" } else { "GET" },
                 hop,
             ) {
                 Ok(d) => d,
@@ -638,8 +635,7 @@ fn execute_signed_request_on_base(
             };
             apply_redirect_headers(&mut headers, &decision);
             if decision.switch_to_get {
-                method = "GET";
-                body = None;
+                post_body = None;
             }
             current_url = decision.next_url;
             continue;
@@ -785,7 +781,6 @@ fn should_try_next_host(env: &ClientEnvelope) -> bool {
 
 fn execute_signed_request(
     endpoint: &'static str,
-    initial_method: &'static str,
     path_without_query: &str,
     query: Option<&str>,
     post_body: Option<String>,
@@ -798,7 +793,6 @@ fn execute_signed_request(
             idx,
             host_count,
             endpoint,
-            initial_method,
             path_without_query,
             query,
             post_body.as_deref(),
@@ -1062,7 +1056,7 @@ impl DanmakuClient {
                 )
                 .to_json();
             }
-            execute_signed_request("match", "POST", "/api/v2/match", None, Some(payload_json)).to_json()
+            execute_signed_request("match", "/api/v2/match", None, Some(payload_json)).to_json()
         })
         .await
     }
@@ -1086,7 +1080,7 @@ impl DanmakuClient {
                 query.push_str("&episode=");
                 query.push_str(&percent_encode_query_component(trimmed_episode));
             }
-            execute_signed_request("search", "GET", "/api/v2/search/episodes", Some(&query), None).to_json()
+            execute_signed_request("search", "/api/v2/search/episodes", Some(&query), None).to_json()
         })
         .await
     }
@@ -1112,7 +1106,7 @@ impl DanmakuClient {
                 "withRelated={}&chConvert={normalized_convert}",
                 if with_related { "true" } else { "false" }
             );
-            execute_signed_request("comments", "GET", &path, Some(&query), None).to_json()
+            execute_signed_request("comments", &path, Some(&query), None).to_json()
         })
         .await
     }
