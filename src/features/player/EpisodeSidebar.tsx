@@ -1,4 +1,4 @@
-import { computed, effect, Image, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, Image, List, Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Button, Separator, Spinner } from "nsh-shadcn";
 import { buildImageUrl, type EmbyMediaItem } from "../../lib/emby/media";
@@ -133,22 +133,24 @@ export function EpisodeSidebar(props: EpisodeSidebarProps) {
               <View class="px-4 pb-3">
                 <Scroll horizontal>
                   <View class="flex-row items-center gap-1.5">
-                    {grouped().seasons.map((seasonNum) => {
-                      const isSelected = activeSeason() === seasonNum;
-                      return (
-                        <Button
-                          style={transition()}
-                          label={
-                            seasonNum === 0
-                              ? t("detail.specials")
-                              : t("detail.seasonNumber", { number: seasonNum })
-                          }
-                          size="xs"
-                          variant={isSelected ? "secondary" : "ghost"}
-                          onPress={() => selectedSeason.set(seasonNum)}
-                        />
-                      );
-                    })}
+                    <Each of={grouped().seasons}>
+                      {(seasonNum) => {
+                        const isSelected = () => activeSeason() === seasonNum();
+                        return (
+                          <Button
+                            style={transition()}
+                            label={
+                              seasonNum() === 0
+                                ? t("detail.specials")
+                                : t("detail.seasonNumber", { number: seasonNum() })
+                            }
+                            size="xs"
+                            variant={isSelected() ? "secondary" : "ghost"}
+                            onPress={() => selectedSeason.set(seasonNum())}
+                          />
+                        );
+                      }}
+                    </Each>
                   </View>
                 </Scroll>
               </View>
@@ -156,7 +158,7 @@ export function EpisodeSidebar(props: EpisodeSidebarProps) {
 
             <Separator />
 
-            {/* Episode list */}
+            {/* Episode list (virtualized with native cell recycling) */}
             {props.loading() && visibleEpisodes().length === 0 ? (
               <View class="flex-1 items-center justify-center gap-2 p-6">
                 <Spinner />
@@ -167,103 +169,110 @@ export function EpisodeSidebar(props: EpisodeSidebarProps) {
                 <Text class="text-xs text-muted-foreground">{t("player.noEpisodes")}</Text>
               </View>
             ) : (
-              <Scroll class="flex-1" smoothWheel>
-                <View class="p-3 gap-2">
-                  {visibleEpisodes().map((ep) => {
-                    const isCurrent = props.currentItem()?.Id === ep.Id;
-                    const thumbTag = ep.ImageTags?.Primary;
+              <List
+                class="flex-1"
+                contentClass="p-3 gap-2"
+                each={visibleEpisodes()}
+                keyExtractor={(ep) => ep.Id}
+                estimatedItemSize={84}
+                smoothWheel
+              >
+                {(ep) => {
+                  const isCurrent = () => props.currentItem()?.Id === ep().Id;
+                  const thumbUrl = () => {
+                    const currentEp = ep();
+                    const thumbTag = currentEp.ImageTags?.Primary;
                     const url = props.serverUrl();
-                    const thumbUrl =
-                      url && thumbTag
-                        ? buildImageUrl(url, ep.Id, "Primary", thumbTag, 320, props.serverKind())
-                        : null;
-                    const epCode =
-                      typeof ep.IndexNumber === "number"
-                        ? `E${String(ep.IndexNumber).padStart(2, "0")}`
-                        : "";
-                    const durationSec = ticksToSeconds(ep.RunTimeTicks);
-                    const durationText = durationSec > 0 ? formatPlaybackClock(durationSec) : "";
-                    const played = Boolean(ep.UserData?.Played);
-                    const progress = Math.min(
-                      100,
-                      Math.max(0, Math.round(ep.UserData?.PlayedPercentage ?? 0)),
-                    );
+                    return url && thumbTag
+                      ? buildImageUrl(url, currentEp.Id, "Primary", thumbTag, 320, props.serverKind())
+                      : null;
+                  };
+                  const epCode = () => {
+                    const num = ep().IndexNumber;
+                    return typeof num === "number" ? `E${String(num).padStart(2, "0")}` : "";
+                  };
+                  const durationText = () => {
+                    const sec = ticksToSeconds(ep().RunTimeTicks);
+                    return sec > 0 ? formatPlaybackClock(sec) : "";
+                  };
+                  const played = () => Boolean(ep().UserData?.Played);
+                  const progress = () =>
+                    Math.min(100, Math.max(0, Math.round(ep().UserData?.PlayedPercentage ?? 0)));
 
-                    return (
-                      <View
-                        onPress={() => props.onSelectEpisode(ep)}
-                        class={
-                          isCurrent
-                            ? "flex-row items-center gap-3 p-2 rounded-md bg-secondary border border-primary/50"
-                            : "flex-row items-center gap-3 p-2 rounded-md hover:bg-secondary/60 border border-transparent"
-                        }
-                        style={transition()}
-                      >
-                        {/* Compact 16:9 thumbnail */}
-                        <View class="w-28 h-16 rounded overflow-hidden bg-card shrink-0 relative">
-                          {thumbUrl ? (
-                            <Image src={thumbUrl} class="w-28 h-16 object-cover" />
-                          ) : (
-                            <View class="flex-1 items-center justify-center">
-                              <Text class="text-xs font-medium text-muted-foreground tabular-nums">
-                                {epCode || "—"}
-                              </Text>
-                            </View>
-                          )}
-                          {progress > 0 && !played ? (
-                            <View class="absolute left-0 right-0 bottom-0 h-1 bg-black/50">
-                              <View
-                                class="h-1 bg-primary"
-                                style={{ width: `${progress}%` }}
-                              />
-                            </View>
+                  return (
+                    <View
+                      onPress={() => props.onSelectEpisode(ep())}
+                      class={
+                        isCurrent()
+                          ? "flex-row items-center gap-3 p-2 rounded-md bg-secondary border border-primary/50"
+                          : "flex-row items-center gap-3 p-2 rounded-md hover:bg-secondary/60 border border-transparent"
+                      }
+                      style={transition()}
+                    >
+                      {/* Compact 16:9 thumbnail */}
+                      <View class="w-28 h-16 rounded overflow-hidden bg-card shrink-0 relative">
+                        {thumbUrl() ? (
+                          <Image src={thumbUrl()!} class="w-28 h-16 object-cover" />
+                        ) : (
+                          <View class="flex-1 items-center justify-center">
+                            <Text class="text-xs font-medium text-muted-foreground tabular-nums">
+                              {epCode() || "—"}
+                            </Text>
+                          </View>
+                        )}
+                        {progress() > 0 && !played() ? (
+                          <View class="absolute left-0 right-0 bottom-0 h-1 bg-black/50">
+                            <View
+                              class="h-1 bg-primary"
+                              style={{ width: `${progress()}%` }}
+                            />
+                          </View>
+                        ) : null}
+                      </View>
+
+                      {/* Episode metadata */}
+                      <View class="flex-1 min-w-0 gap-1">
+                        <View class="flex-row items-center gap-2">
+                          {epCode() ? (
+                            <Text
+                              class={
+                                isCurrent()
+                                  ? "text-xs font-semibold text-primary tabular-nums"
+                                  : "text-xs font-medium text-muted-foreground tabular-nums"
+                              }
+                            >
+                              {epCode()}
+                            </Text>
+                          ) : null}
+                          {durationText() ? (
+                            <Text class="text-xs text-muted-foreground tabular-nums">
+                              {durationText()}
+                            </Text>
+                          ) : null}
+                          {isCurrent() ? (
+                            <Text class="text-xs font-medium text-primary">
+                              {t("player.episodePlaying")}
+                            </Text>
+                          ) : played() ? (
+                            <Text class="text-xs text-muted-foreground">
+                              {t("player.episodeWatched")}
+                            </Text>
                           ) : null}
                         </View>
-
-                        {/* Episode metadata */}
-                        <View class="flex-1 min-w-0 gap-1">
-                          <View class="flex-row items-center gap-2">
-                            {epCode ? (
-                              <Text
-                                class={
-                                  isCurrent
-                                    ? "text-xs font-semibold text-primary tabular-nums"
-                                    : "text-xs font-medium text-muted-foreground tabular-nums"
-                                }
-                              >
-                                {epCode}
-                              </Text>
-                            ) : null}
-                            {durationText ? (
-                              <Text class="text-xs text-muted-foreground tabular-nums">
-                                {durationText}
-                              </Text>
-                            ) : null}
-                            {isCurrent ? (
-                              <Text class="text-xs font-medium text-primary">
-                                {t("player.episodePlaying")}
-                              </Text>
-                            ) : played ? (
-                              <Text class="text-xs text-muted-foreground">
-                                {t("player.episodeWatched")}
-                              </Text>
-                            ) : null}
-                          </View>
-                          <Text
-                            class={
-                              isCurrent
-                                ? "text-xs font-semibold text-foreground line-clamp-2"
-                                : "text-xs font-medium text-foreground/90 line-clamp-2"
-                            }
-                          >
-                            {ep.Name}
-                          </Text>
-                        </View>
+                        <Text
+                          class={
+                            isCurrent()
+                              ? "text-xs font-semibold text-foreground line-clamp-2"
+                              : "text-xs font-medium text-foreground/90 line-clamp-2"
+                          }
+                        >
+                          {ep().Name}
+                        </Text>
                       </View>
-                    );
-                  })}
-                </View>
-              </Scroll>
+                    </View>
+                  );
+                }}
+              </List>
             )}
           </View>
         </View>

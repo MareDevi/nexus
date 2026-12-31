@@ -1,4 +1,4 @@
-import { appInfo, cleanup, Clipboard, computed, Scroll, signal, Text, View } from "nsh";
+import { appInfo, cleanup, Clipboard, computed, List, Scroll, signal, Text, View } from "nsh";
 import { FileDialog } from "nsh/desktop";
 import { t, type TranslationKey } from "nsh/i18n";
 import { writeFile } from "fs/promises";
@@ -521,8 +521,13 @@ export function DiagnosticsSection() {
 
       {/* Master-Detail split (A · 左日志流 + 右详情检视器) */}
       <View class="flex-1 flex-row min-h-0">
-        <Scroll class="flex-1 min-w-0 border-r border-border/60" contentStyle={{ width: "100%" }} smoothWheel>
-          {entries().length === 0 ? (
+        <List
+          class="flex-1 min-w-0 border-r border-border/60"
+          each={entries()}
+          keyExtractor={(row) => String(row.id)}
+          estimatedItemSize={60}
+          smoothWheel
+          empty={
             <View class="py-16 items-center gap-2">
               <Text class="text-muted-foreground text-sm">{t("diagnostics.noMatchingRecords")}</Text>
               {levelFilter() || moduleFilter() || search().trim() ? (
@@ -539,57 +544,56 @@ export function DiagnosticsSection() {
                 />
               ) : null}
             </View>
-          ) : (
-            <View class="gap-0">
-              {entries().map((row) => {
-                const selected = selectedId() === row.id;
-                return (
-                  <View class="border-b border-border/50">
-                    <View
-                      focusable
-                      onPress={() => selectedId.set(row.id)}
-                      class={
-                        selected
-                          ? "px-4 py-2.5 gap-1 bg-secondary/75"
-                          : "px-4 py-2.5 gap-1 hover:bg-accent/40"
-                      }
-                    >
-                      <View class="flex-row items-center gap-2">
-                        <Text class="text-xs font-semibold shrink-0" style={{ color: levelColor(row.level) }}>
-                          {levelBadgeText(row.level)}
-                        </Text>
-                        <Badge class="rounded-sm" label={row.module} variant="outline" />
-                        <Text class="text-muted-foreground text-xs tabular-nums shrink-0">
-                          {formatClock(row.at)}
-                        </Text>
-                        <View class="flex-1" />
-                        {row.location ? (
-                          <Text class="text-muted-foreground text-xs line-clamp-1">{row.location}</Text>
-                        ) : null}
-                      </View>
-                      <Text class="text-foreground text-xs line-clamp-1">{displayMessage(row)}</Text>
-                    </View>
-
-                    {narrow() && selected ? (
-                      <View class="px-4 pb-4 pt-2 bg-muted/25">{renderInspector(row)}</View>
+          }
+          footer={
+            more() ? (
+              <View class="py-3 items-center">
+                <Button
+                  label={t("diagnostics.loadOlder")}
+                  variant="ghost"
+                  size="sm"
+                  onPress={() => void refresh(true)}
+                />
+              </View>
+            ) : <View />
+          }
+        >
+          {(row) => {
+            const selected = () => selectedId() === row().id;
+            return (
+              <View class="border-b border-border/50">
+                <View
+                  focusable
+                  onPress={() => selectedId.set(row().id)}
+                  class={
+                    selected()
+                      ? "px-4 py-2.5 gap-1 bg-secondary/75"
+                      : "px-4 py-2.5 gap-1 hover:bg-accent/40"
+                  }
+                >
+                  <View class="flex-row items-center gap-2">
+                    <Text class="text-xs font-semibold shrink-0" style={{ color: levelColor(row().level) }}>
+                      {levelBadgeText(row().level)}
+                    </Text>
+                    <Badge class="rounded-sm" label={row().module} variant="outline" />
+                    <Text class="text-muted-foreground text-xs tabular-nums shrink-0">
+                      {formatClock(row().at)}
+                    </Text>
+                    <View class="flex-1" />
+                    {row().location ? (
+                      <Text class="text-muted-foreground text-xs line-clamp-1">{row().location}</Text>
                     ) : null}
                   </View>
-                );
-              })}
-
-              {more() ? (
-                <View class="py-3 items-center">
-                  <Button
-                    label={t("diagnostics.loadOlder")}
-                    variant="ghost"
-                    size="sm"
-                    onPress={() => void refresh(true)}
-                  />
+                  <Text class="text-foreground text-xs line-clamp-1">{displayMessage(row())}</Text>
                 </View>
-              ) : null}
-            </View>
-          )}
-        </Scroll>
+
+                {narrow() && selected() ? (
+                  <View class="px-4 pb-4 pt-2 bg-muted/25">{renderInspector(row())}</View>
+                ) : null}
+              </View>
+            );
+          }}
+        </List>
 
         {!narrow() ? (
           <Scroll

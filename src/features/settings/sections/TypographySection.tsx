@@ -127,26 +127,28 @@ function FontFamilyPicker(props: {
                 {props.value === null ? <Text class="text-foreground text-xs">✓</Text> : null}
               </View>
 
-              {filtered().map((family) => {
-                const active = props.value === family;
-                return (
-                  <View
-                    focusable
-                    onPress={() => {
-                      props.onChange(family);
-                      pickerOpen.set(false);
-                    }}
-                    class={
-                      active
-                        ? "flex-row items-center justify-between px-2.5 py-1.5 rounded-sm bg-muted/60"
-                        : "flex-row items-center justify-between px-2.5 py-1.5 rounded-sm hover:bg-accent/40"
-                    }
-                  >
-                    <Text class="text-foreground text-xs line-clamp-1">{family}</Text>
-                    {active ? <Text class="text-foreground text-xs shrink-0">✓</Text> : null}
-                  </View>
-                );
-              })}
+              <Each of={filtered()}>
+                {(family) => {
+                  const active = () => props.value === family();
+                  return (
+                    <View
+                      focusable
+                      onPress={() => {
+                        props.onChange(family());
+                        pickerOpen.set(false);
+                      }}
+                      class={
+                        active()
+                          ? "flex-row items-center justify-between px-2.5 py-1.5 rounded-sm bg-muted/60"
+                          : "flex-row items-center justify-between px-2.5 py-1.5 rounded-sm hover:bg-accent/40"
+                      }
+                    >
+                      <Text class="text-foreground text-xs line-clamp-1">{family()}</Text>
+                      {active() ? <Text class="text-foreground text-xs shrink-0">✓</Text> : null}
+                    </View>
+                  );
+                }}
+              </Each>
 
               {filtered().length === 0 ? (
                 <Text class="text-muted-foreground text-xs px-2.5 py-2">
