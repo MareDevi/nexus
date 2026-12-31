@@ -192,6 +192,7 @@ struct ActiveComment {
 
 #[derive(Debug, Clone)]
 pub(crate) struct VisibleDanmaku {
+    #[cfg(any(target_os = "linux", test))]
     pub id: u64,
     pub text: String,
     pub color_rgb: u32,
@@ -411,7 +412,10 @@ impl DanmakuEngine {
                 font_size,
             });
         }
-        parsed.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+        // Source IDs preserve input order when comments share a timestamp.
+        parsed.sort_unstable_by(|a, b| {
+            a.time_sec.total_cmp(&b.time_sec).then_with(|| a.id.cmp(&b.id))
+        });
         let count = parsed.len();
         self.items = parsed;
         count
@@ -481,10 +485,10 @@ impl DanmakuEngine {
     }
 
     pub(crate) fn next_wake_delay_ms(&self, now: Instant) -> Option<u64> {
-        if !self.config.enabled || self.items.is_empty() || self.clock.is_paused() {
+        if !self.config.enabled || !self.has_items() || self.clock.is_paused() {
             return None;
         }
-        if !self.active.is_empty() {
+        if self.has_active() {
             return Some(0);
         }
         let next_item = self.items.get(self.cursor)?;
@@ -523,9 +527,8 @@ impl DanmakuEngine {
         self.last_layout = Some(sig);
 
         let forward_jump_threshold = (2.5 * self.clock.rate()).max(2.5);
-        if layout_changed {
-            self.seek_to(raw_media_sec);
-        } else if effective_sec + 0.25 < self.last_media_sec
+        if layout_changed
+            || effective_sec + 0.25 < self.last_media_sec
             || effective_sec - self.last_media_sec > forward_jump_threshold
         {
             self.seek_to(raw_media_sec);
@@ -586,6 +589,7 @@ impl DanmakuEngine {
                 }
             };
             out.push(VisibleDanmaku {
+                #[cfg(any(target_os = "linux", test))]
                 id: item.id,
                 text: item.text.clone(),
                 color_rgb: item.color_rgb,
@@ -696,6 +700,19 @@ mod tests {
         clk.sync(13.0, true, 1.5, t0 + Duration::from_secs(2));
         assert!(clk.is_paused());
         assert!((clk.now_sec(t0 + Duration::from_secs(10)) - 13.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn equal_time_comments_keep_source_order_after_filtering() {
+        let mut engine = DanmakuEngine::default();
+        engine.load_json(&json!([
+            {"time": 2.0, "text": "later"},
+            {"time": 1.0, "text": "first"},
+            {"time": 1.0, "text": ""},
+            {"time": 1.0, "text": "second"}
+        ]));
+        let ids: Vec<_> = engine.items.iter().map(|item| item.id).collect();
+        assert_eq!(ids, [2, 4, 1]);
     }
 
     #[test]
