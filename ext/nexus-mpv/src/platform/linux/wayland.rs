@@ -637,6 +637,7 @@ fn init_wayland_mpv_on_realize(
         }
         let _ = mpv::set_option_str(handle, "osc", "no");
         let _ = mpv::set_option_str(handle, "load-scripts", "no");
+        let _ = mpv::set_option_str(handle, "ytdl", "no");
         let _ = mpv::set_option_str(
             handle,
             "osd-level",

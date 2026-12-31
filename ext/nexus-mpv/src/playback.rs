@@ -277,6 +277,7 @@ pub(crate) fn initialize_player(
         }
         let _ = mpv::set_option_str(handle, "vo", "libmpv");
         let _ = mpv::set_option_str(handle, "osc", "no");
+        let _ = mpv::set_option_str(handle, "ytdl", "no");
         // Allow `show-text` feedback from user's input.conf (e.g. shader switching),
         // while keeping Nexus's own transport commands silent via `no-osd`.
         let _ =
