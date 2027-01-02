@@ -88,45 +88,42 @@ export function buildMusicGradientMeshWgsl(colors?: readonly MusicMeshColor[] | 
   const c3 = wgslColor(pickMusicMeshColor(colors, 3));
   return `
 fn shade(uv: vec2f) -> vec4f {
-  let t = nsh.time * 0.16;
-  let base = vec3f(0.094, 0.098, 0.114);
-  let c0 = ${c0};
-  let c1 = ${c1};
-  let c2 = ${c2};
-  let c3 = ${c3};
+  let t = nsh.time * 0.55;
+  let base = vec3f(0.055, 0.058, 0.072);
+  let c0 = clamp(${c0} * 1.55, vec3f(0.0), vec3f(0.72));
+  let c1 = clamp(${c1} * 1.55, vec3f(0.0), vec3f(0.68));
+  let c2 = clamp(${c2} * 1.55, vec3f(0.0), vec3f(0.70));
+  let c3 = clamp(${c3} * 1.55, vec3f(0.0), vec3f(0.65));
 
-  let warpX = 0.070 * sin(uv.y * 5.6 + t * 1.25) + 0.040 * cos(uv.x * 4.3 - t * 0.85 + uv.y * 2.7);
-  let warpY = 0.065 * cos(uv.x * 5.2 - t * 1.05) + 0.038 * sin(uv.y * 4.1 + t * 0.75 + uv.x * 2.4);
+  let warpX = 0.14 * sin(uv.y * 3.8 + t * 1.15) + 0.08 * cos(uv.x * 3.1 - t * 0.85 + uv.y * 2.2);
+  let warpY = 0.13 * cos(uv.x * 3.5 - t * 0.95) + 0.08 * sin(uv.y * 2.9 + t * 0.78 + uv.x * 2.0);
   let p = uv + vec2f(warpX, warpY);
 
-  let p0 = vec2f(0.27 + 0.11 * sin(t * 1.00 + 0.2), 0.30 + 0.09 * cos(t * 0.80 + 0.4));
-  let p1 = vec2f(0.73 + 0.09 * cos(t * 0.72 + 1.4), 0.27 + 0.11 * sin(t * 0.88 + 0.7));
-  let p2 = vec2f(0.31 + 0.13 * cos(t * 0.64 + 2.1), 0.78 + 0.08 * sin(t * 0.76 + 1.2));
-  let p3 = vec2f(0.76 + 0.10 * sin(t * 0.56 + 3.3), 0.73 + 0.09 * cos(t * 0.69 + 2.4));
+  let p0 = vec2f(0.35 + 0.28 * sin(t * 0.92 + 0.2), 0.38 + 0.24 * cos(t * 0.74 + 0.4));
+  let p1 = vec2f(0.65 + 0.26 * cos(t * 0.78 + 1.5), 0.34 + 0.26 * sin(t * 0.86 + 0.9));
+  let p2 = vec2f(0.38 + 0.26 * cos(t * 0.68 + 2.3), 0.68 + 0.22 * sin(t * 0.82 + 1.7));
+  let p3 = vec2f(0.66 + 0.24 * sin(t * 0.62 + 3.4), 0.66 + 0.24 * cos(t * 0.72 + 2.6));
 
   let d0 = distance(p, p0);
   let d1 = distance(p, p1);
   let d2 = distance(p, p2);
   let d3 = distance(p, p3);
 
-  let w0 = exp(-d0 * d0 * 6.8);
-  let w1 = exp(-d1 * d1 * 7.4);
-  let w2 = exp(-d2 * d2 * 7.0);
-  let w3 = exp(-d3 * d3 * 7.8);
+  let w0 = exp(-d0 * d0 * 4.2);
+  let w1 = exp(-d1 * d1 * 4.8);
+  let w2 = exp(-d2 * d2 * 4.4);
+  let w3 = exp(-d3 * d3 * 5.0);
   let energy = w0 + w1 + w2 + w3;
-  let mesh = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3) / max(energy, 1.0);
+  let mesh = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3) / max(energy, 0.85);
 
-  let rightFade = smoothstep(0.42, 0.88, uv.x);
-  let breath = 0.94 + 0.06 * sin(t * 0.55);
-  let blendAmount = smoothstep(0.02, 0.88, energy) * 0.86 * breath * (1.0 - 0.60 * rightFade);
+  let breath = 0.90 + 0.10 * sin(t * 0.65);
+  let blendAmount = smoothstep(0.05, 0.95, energy) * 0.92 * breath;
 
   let centered = uv * 2.0 - vec2f(1.0, 1.0);
-  let vignette = 1.0 - 0.15 * dot(centered, centered);
-  let edgeFade = smoothstep(0.0, 0.10, uv.y) * smoothstep(0.0, 0.12, 1.0 - uv.y);
-  let frameDim = mix(1.0, vignette, 0.85) * (0.86 + 0.14 * edgeFade);
-  var color = mix(base, mesh, blendAmount * frameDim);
+  let vignette = 1.0 - 0.22 * dot(centered, centered);
+  var color = mix(base, mesh, blendAmount * clamp(vignette, 0.55, 1.0));
 
-  let grain = (fract(sin(dot(uv, vec2f(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.012;
+  let grain = (fract(sin(dot(uv, vec2f(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.010;
   color = clamp(color + vec3f(grain), vec3f(0.0), vec3f(1.0));
   return vec4f(color, 1.0);
 }

@@ -238,7 +238,7 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
       {/* Cover-sampled GPU gradient mesh backdrop */}
       <View class="absolute inset-0 overflow-hidden" style={{ pointerEvents: "none" }}>
         <MusicMeshBackdrop coverUrl={props.coverUrl} />
-        <View class="absolute inset-0 bg-background/45" />
+        <View class="absolute inset-0 bg-background/15" />
       </View>
 
       <View
