@@ -6,6 +6,7 @@
 //! embedded album art can never open a window.
 
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use nsh_core::prelude::*;
 use serde_json::{Value as JsonValue, json};
@@ -335,19 +336,69 @@ enum AudioCommand {
 struct AudioRequest {
     command: AudioCommand,
     reply: std::sync::mpsc::Sender<Result<(), String>>,
+    deadline: Instant,
+    generation: u64,
+}
+
+const AUDIO_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+const AUDIO_COMMAND_EXPIRED: &str = "headless audio command expired before execution";
+const AUDIO_COMMAND_STALE: &str = "headless audio command generation is stale";
+const AUDIO_COMMAND_TIMEOUT_ERROR: &str =
+    "headless audio command timed out waiting for the audio thread; current state is still readable via MpvAudio.getState";
+
+/// Dispatches a queued command after rejecting requests whose deadline elapsed or
+/// whose target playback generation is no longer active.
+fn dispatch_request(
+    request: AudioRequest,
+    active_generation: Option<u64>,
+    now: Instant,
+    execute: impl FnOnce(AudioCommand) -> Result<(), String>,
+) {
+    if request.deadline <= now {
+        let _ = request.reply.send(Err(AUDIO_COMMAND_EXPIRED.to_owned()));
+        return;
+    }
+    if !matches!(&request.command, AudioCommand::Load(_)) {
+        let current_generation = active_generation.unwrap_or(0);
+        if request.generation != current_generation {
+            let _ = request.reply.send(Err(format!(
+                "{AUDIO_COMMAND_STALE}: requested generation {}, active generation {current_generation}",
+                request.generation
+            )));
+            return;
+        }
+    }
+    let result = execute(request.command);
+    let _ = request.reply.send(result);
+}
+
+fn await_command_reply(
+    reply_rx: &std::sync::mpsc::Receiver<Result<(), String>>,
+    deadline: Instant,
+) -> Result<(), String> {
+    match reply_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            Err(AUDIO_COMMAND_TIMEOUT_ERROR.to_owned())
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err("headless audio thread stopped before replying".to_owned())
+        }
+    }
 }
 
 #[cfg(any(target_os = "linux", windows))]
 mod backend {
     use std::collections::HashMap;
     use std::ffi::{CStr, c_char, c_int};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, mpsc};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::{
-        AudioCommand, AudioRequest, AudioStateSnapshot, AudioStatus, HEADLESS_AUDIO_OPTIONS,
-        LoadArgs, load_reply, sanitize_volume, update_state,
+        AUDIO_COMMAND_TIMEOUT, AudioCommand, AudioRequest, AudioStateSnapshot, AudioStatus,
+        HEADLESS_AUDIO_OPTIONS, LoadArgs, await_command_reply, dispatch_request, load_reply,
+        sanitize_volume, update_state,
     };
     use crate::mpv::{self, ffi::*};
 
@@ -416,6 +467,7 @@ mod backend {
         handle: Arc<SharedHandle>,
         tx: Option<mpsc::Sender<AudioRequest>>,
         alive: Arc<AtomicBool>,
+        generation: Arc<AtomicU64>,
         init_error: Option<String>,
     }
 
@@ -426,17 +478,26 @@ mod backend {
 
             let state = Arc::new(Mutex::new(AudioStateSnapshot::default()));
             let alive = Arc::new(AtomicBool::new(true));
+            let generation = Arc::new(AtomicU64::new(0));
             let shared_handle = Arc::new(SharedHandle::new());
             let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), String>>(1);
             let (tx, rx) = mpsc::channel::<AudioRequest>();
             let thread_state = Arc::clone(&state);
             let thread_alive = Arc::clone(&alive);
+            let thread_generation = Arc::clone(&generation);
             let thread_handle = Arc::clone(&shared_handle);
 
             let spawned = std::thread::Builder::new()
                 .name("nexus-mpv-audio".to_owned())
                 .spawn(move || {
-                    audio_thread(init_tx, rx, thread_state, thread_alive, thread_handle)
+                    audio_thread(
+                        init_tx,
+                        rx,
+                        thread_state,
+                        thread_alive,
+                        thread_generation,
+                        thread_handle,
+                    )
                 });
 
             if let Err(err) = spawned {
@@ -452,6 +513,7 @@ mod backend {
                     handle: shared_handle,
                     tx: None,
                     alive,
+                    generation,
                     init_error: Some(message),
                 };
             }
@@ -462,6 +524,7 @@ mod backend {
                     handle: shared_handle,
                     tx: Some(tx),
                     alive,
+                    generation,
                     init_error: None,
                 },
                 Ok(Err(err)) => {
@@ -476,6 +539,7 @@ mod backend {
                         handle: shared_handle,
                         tx: None,
                         alive,
+                        generation,
                         init_error: Some(err),
                     }
                 }
@@ -492,6 +556,7 @@ mod backend {
                         handle: shared_handle,
                         tx: None,
                         alive,
+                        generation,
                         init_error: Some(message),
                     }
                 }
@@ -503,7 +568,8 @@ mod backend {
                 Ok(args) => args,
                 Err(err) => return load_reply(Err(err)),
             };
-            load_reply(self.send(AudioCommand::Load(args)))
+            let generation = args.generation_id;
+            load_reply(self.send_with_generation(AudioCommand::Load(args), generation))
         }
 
         pub(super) fn play(&self) -> bool {
@@ -535,6 +601,15 @@ mod backend {
         }
 
         fn send(&self, command: AudioCommand) -> Result<(), String> {
+            let generation = self.generation.load(Ordering::Acquire);
+            self.send_with_generation(command, generation)
+        }
+
+        fn send_with_generation(
+            &self,
+            command: AudioCommand,
+            generation: u64,
+        ) -> Result<(), String> {
             if let Some(err) = &self.init_error {
                 return Err(format!("headless audio unavailable: {err}"));
             }
@@ -544,19 +619,19 @@ mod backend {
             let Some(tx) = &self.tx else {
                 return Err("headless audio unavailable".to_owned());
             };
+            let deadline = Instant::now() + AUDIO_COMMAND_TIMEOUT;
             let (reply_tx, reply_rx) = mpsc::channel();
             tx.send(AudioRequest {
                 command,
                 reply: reply_tx,
+                deadline,
+                generation,
             })
             .map_err(|_| "headless audio thread stopped".to_owned())?;
             if self.alive.load(Ordering::Acquire) {
                 let _ = self.handle.wakeup();
             }
-            match reply_rx.recv_timeout(Duration::from_secs(5)) {
-                Ok(result) => result,
-                Err(_) => Err("headless audio thread did not respond".to_owned()),
-            }
+            await_command_reply(&reply_rx, deadline)
         }
     }
 
@@ -565,6 +640,7 @@ mod backend {
         rx: mpsc::Receiver<AudioRequest>,
         state: Arc<Mutex<AudioStateSnapshot>>,
         alive: Arc<AtomicBool>,
+        generation: Arc<AtomicU64>,
         shared_handle: Arc<SharedHandle>,
     ) {
         let handle = match initialize_headless() {
@@ -581,7 +657,7 @@ mod backend {
             shared_handle.teardown();
             return;
         }
-        run_event_loop(handle, shared_handle, rx, state, alive);
+        run_event_loop(handle, shared_handle, rx, state, alive, generation);
     }
 
     pub(super) fn initialize_headless() -> Result<*mut mpv_handle, String> {
@@ -642,12 +718,15 @@ mod backend {
         rx: mpsc::Receiver<AudioRequest>,
         state: Arc<Mutex<AudioStateSnapshot>>,
         alive: Arc<AtomicBool>,
+        generation: Arc<AtomicU64>,
     ) {
-        let mut runtime = Runtime::new();
+        let mut runtime = Runtime::with_generation_sink(Some(Arc::clone(&generation)));
         loop {
             while let Ok(request) = rx.try_recv() {
-                let result = runtime.handle_command(handle, &state, request.command);
-                let _ = request.reply.send(result);
+                let active_generation = runtime.active_generation();
+                dispatch_request(request, active_generation, Instant::now(), |command| {
+                    runtime.handle_command(handle, &state, command)
+                });
             }
             // SAFETY: `mpv_wait_event` is called only from this dedicated thread.
             let event_ptr = unsafe { mpv_wait_event(handle, 0.05) };
@@ -676,6 +755,8 @@ mod backend {
         paused: bool,
         core_idle: bool,
         active_generation: Option<u64>,
+        /// Shared generation snapshot read by command senders on other threads.
+        generation_sink: Option<Arc<AtomicU64>>,
         /// Generation of the most recent load whose `playlist/0/id` was not
         /// assigned yet. Single slot, always overwritten by newer loads.
         latest_loaded_generation: Option<u64>,
@@ -684,15 +765,34 @@ mod backend {
     }
 
     impl Runtime {
+        #[cfg(test)]
         pub(super) fn new() -> Self {
+            Self::with_generation_sink(None)
+        }
+
+        pub(super) fn with_generation_sink(generation_sink: Option<Arc<AtomicU64>>) -> Self {
             Self {
                 paused: false,
                 core_idle: true,
                 active_generation: None,
+                generation_sink,
                 latest_loaded_generation: None,
                 entry_generations: HashMap::new(),
                 current_entry_id: None,
             }
+        }
+
+        fn publish_generation(&self) {
+            if let Some(sink) = &self.generation_sink {
+                sink.store(
+                    self.active_generation.unwrap_or(0),
+                    Ordering::Release,
+                );
+            }
+        }
+
+        pub(super) fn active_generation(&self) -> Option<u64> {
+            self.active_generation
         }
 
         pub(super) fn reset_track_tracking(&mut self) {
@@ -700,11 +800,13 @@ mod backend {
             self.latest_loaded_generation = None;
             self.entry_generations.clear();
             self.current_entry_id = None;
+            self.publish_generation();
         }
 
         pub(super) fn begin_load_tracking(&mut self, generation_id: u64) {
             self.reset_track_tracking();
             self.active_generation = Some(generation_id);
+            self.publish_generation();
         }
 
         pub(super) fn register_loaded_entry(&mut self, generation_id: u64, entry_id: Option<i64>) {
@@ -747,6 +849,7 @@ mod backend {
             }
             if ended_generation.is_some() && ended_generation == self.active_generation {
                 self.active_generation = None;
+                self.publish_generation();
             }
             ended_generation
         }
@@ -1321,7 +1424,8 @@ mod tests {
         use std::sync::{Arc, Mutex};
 
         use super::super::backend::{Runtime, SharedHandle, initialize_headless};
-        use super::super::{AudioStateSnapshot, AudioStatus, update_state};
+        use super::super::AudioStateSnapshot;
+        use super::super::{AudioStatus, update_state};
         use crate::mpv::ffi::{
             MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64, mpv_event_property,
         };
@@ -1478,6 +1582,106 @@ mod tests {
             let volume = 55.0_f64;
             runtime.apply_property("volume", &double_property(&volume_name, &volume), &state);
             assert_eq!(state.lock().expect("state lock").volume, 55.0);
+        }
+
+        #[test]
+        fn expired_or_stale_pause_is_dropped_before_touching_newer_generation() {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            use std::sync::mpsc;
+            use std::time::{Duration, Instant};
+
+            use super::super::{
+                AUDIO_COMMAND_EXPIRED, AUDIO_COMMAND_STALE, AudioCommand, AudioRequest,
+                await_command_reply, dispatch_request,
+            };
+
+            // Controlled blocking worker: it dequeues a request, waits for the
+            // test gate, then performs the real expiry/generation check.
+            let active_generation = Arc::new(AtomicU64::new(1));
+            let executed = Arc::new(Mutex::new(Vec::<u64>::new()));
+            let (request_tx, request_rx) = mpsc::channel::<AudioRequest>();
+            let (gate_tx, gate_rx) = mpsc::channel::<()>();
+            let (ready_tx, ready_rx) = mpsc::channel::<()>();
+            let worker_generation = Arc::clone(&active_generation);
+            let worker_executed = Arc::clone(&executed);
+            let worker = std::thread::spawn(move || {
+                while let Ok(request) = request_rx.recv() {
+                    ready_tx.send(()).unwrap();
+                    gate_rx.recv().unwrap();
+                    let generation = request.generation;
+                    let active = Some(worker_generation.load(Ordering::Acquire));
+                    let executed = Arc::clone(&worker_executed);
+                    dispatch_request(request, active, Instant::now(), move |command| {
+                        if matches!(command, AudioCommand::Pause) {
+                            executed.lock().unwrap().push(generation);
+                        }
+                        Ok(())
+                    });
+                }
+            });
+
+            let new_request = |command: AudioCommand,
+                               generation: u64,
+                               deadline: Instant|
+             -> (AudioRequest, mpsc::Receiver<Result<(), String>>) {
+                let (reply, reply_rx) = mpsc::channel();
+                (
+                    AudioRequest {
+                        command,
+                        reply,
+                        deadline,
+                        generation,
+                    },
+                    reply_rx,
+                )
+            };
+
+            // Old generation pause is dequeued while the worker is blocked past
+            // its deadline; a new load is then active. It must neither apply to
+            // the new generation nor report success.
+            let (stale_pause, stale_reply) =
+                new_request(AudioCommand::Pause, 1, Instant::now() + Duration::from_millis(30));
+            request_tx.send(stale_pause).unwrap();
+            ready_rx.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(60));
+            active_generation.store(2, Ordering::Release);
+            gate_tx.send(()).unwrap();
+            let error = stale_reply.recv().unwrap().unwrap_err();
+            assert!(error.contains(AUDIO_COMMAND_EXPIRED), "{error}");
+
+            // An unexpired request for the old generation is rejected as stale.
+            let (old_generation_pause, old_reply) =
+                new_request(AudioCommand::Pause, 1, Instant::now() + Duration::from_secs(5));
+            request_tx.send(old_generation_pause).unwrap();
+            ready_rx.recv().unwrap();
+            gate_tx.send(()).unwrap();
+            let error = old_reply.recv().unwrap().unwrap_err();
+            assert!(error.contains(AUDIO_COMMAND_STALE), "{error}");
+
+            // The active generation's pause still executes.
+            let (current_pause, current_reply) =
+                new_request(AudioCommand::Pause, 2, Instant::now() + Duration::from_secs(5));
+            request_tx.send(current_pause).unwrap();
+            ready_rx.recv().unwrap();
+            gate_tx.send(()).unwrap();
+            assert!(current_reply.recv().unwrap().is_ok());
+            assert_eq!(*executed.lock().unwrap(), vec![2]);
+            drop(request_tx);
+            worker.join().unwrap();
+
+            // A caller timeout reports an explicit error while the state
+            // snapshot remains independently readable.
+            let (reply_tx, reply_rx) = mpsc::channel::<Result<(), String>>();
+            let timeout = await_command_reply(
+                &reply_rx,
+                Instant::now() + Duration::from_millis(20),
+            )
+            .unwrap_err();
+            assert!(timeout.contains("timed out"), "{timeout}");
+            assert!(timeout.contains("getState"), "{timeout}");
+            drop(reply_tx);
+            let snapshot = AudioStateSnapshot::default().to_json_string();
+            assert!(serde_json::from_str::<serde_json::Value>(&snapshot).is_ok());
         }
 
         #[test]

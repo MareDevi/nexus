@@ -138,6 +138,8 @@ pub struct WlProxySession {
     socket_name: String,
     socket_path: PathBuf,
     previous: Option<DisplayEnvironment>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    listener_thread: Option<thread::JoinHandle<()>>,
 }
 
 impl WlProxySession {
@@ -170,7 +172,7 @@ impl WlProxySession {
         let worker_event_tx = event_tx.clone();
         let allowed = Arc::new(allowed_formats);
 
-        thread::Builder::new()
+        let listener_thread = thread::Builder::new()
             .name("nexus-wl-proxy".to_owned())
             .spawn(move || {
                 serve_listener(
@@ -196,6 +198,7 @@ impl WlProxySession {
             socket_name,
             socket_path,
             previous: None,
+            listener_thread: Some(listener_thread),
         })
     }
 
@@ -239,6 +242,27 @@ impl WlProxySession {
         self.restore_wayland_display();
         let _ = self.event_tx.send(ProxyEvent::Shutdown);
         let _ = std::fs::remove_file(&self.socket_path);
+    }
+
+    /// Waits for the listener thread to observe shutdown and joins it within
+    /// `timeout`. Returns `false` when the listener is still alive (leaked).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn join_listener(&mut self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        while self
+            .listener_thread
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished())
+        {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if let Some(handle) = self.listener_thread.take() {
+            let _ = handle.join();
+        }
+        true
     }
 }
 
@@ -580,7 +604,7 @@ fn serve_listener(
 mod tests {
     use super::*;
     use crate::mpv;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn wl_proxy_accepts_mpv_gpu_next_without_opening_external_window() {
@@ -594,132 +618,450 @@ mod tests {
         probe_shader_switches("vulkan", true);
     }
 
+    struct TestStageTracker {
+        start: Instant,
+        deadline: Instant,
+        last: Mutex<String>,
+    }
+
+    impl TestStageTracker {
+        fn new(timeout: Duration) -> Self {
+            let start = Instant::now();
+            Self {
+                start,
+                deadline: start + timeout,
+                last: Mutex::new("initializing".to_owned()),
+            }
+        }
+
+        fn stage(&self, stage: impl Into<String>) {
+            let stage = stage.into();
+            eprintln!(
+                "[wl-proxy-shader-test] +{:.3}s stage: {stage}",
+                self.start.elapsed().as_secs_f64()
+            );
+            *self
+                .last
+                .lock()
+                .unwrap_or_else(|err| err.into_inner()) = stage;
+        }
+
+        fn last(&self) -> String {
+            self.last
+                .lock()
+                .map(|guard| guard.clone())
+                .unwrap_or_else(|err| err.into_inner().clone())
+        }
+
+        fn deadline(&self) -> Instant {
+            self.deadline
+        }
+
+        fn check_deadline(&self) -> Result<(), String> {
+            if Instant::now() >= self.deadline {
+                Err(self.timeout_error())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn timeout_error(&self) -> String {
+            format!(
+                "Wayland shader regression timed out after {:.1}s at stage `{}`",
+                self.deadline.duration_since(self.start).as_secs_f64(),
+                self.last()
+            )
+        }
+    }
+
+    fn join_thread_before(
+        handle: std::thread::JoinHandle<()>,
+        deadline: Instant,
+    ) -> Result<(), std::thread::JoinHandle<()>> {
+        while !handle.is_finished() {
+            if Instant::now() >= deadline {
+                return Err(handle);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = handle.join();
+        Ok(())
+    }
+
     fn probe_shader_switches(api: &str, paused: bool) {
         if std::env::var("WAYLAND_DISPLAY").is_err() {
             return;
         }
+        let tracker = TestStageTracker::new(if paused {
+            Duration::from_secs(300)
+        } else {
+            Duration::from_secs(90)
+        });
+        tracker.stage("spawning wl-proxy");
         let mut allowed = HashSet::new();
         allowed.insert((0x34325241, 0)); // AR24 linear
         allowed.insert((0x34325258, 0)); // XR24 linear
         let mut proxy = WlProxySession::spawn(allowed).expect("spawn wl-proxy");
-        assert!(proxy.arm_wayland_display());
-        let _ = proxy.viewport_tx.send((960, 540, 1.0));
 
+        tracker.stage("creating mpv handle");
         mpv::ensure_c_numeric_locale();
         let handle = unsafe { mpv::mpv_create() };
         assert!(!handle.is_null());
-        unsafe {
-            super::super::wayland::configure_wayland_output(handle);
-            mpv::set_option_str(handle, "gpu-api", api).unwrap();
-            if paused {
-                mpv::set_option_str(handle, "pause", "yes").unwrap();
-            }
-            let _ = mpv::set_option_str(handle, "ao", "null");
-            let _ = mpv::set_option_str(handle, "idle", "yes");
-            let rc = mpv::mpv_initialize(handle);
-            assert!(rc >= 0, "mpv_initialize failed: {}", mpv::error_message(rc));
-            mpv::request_log_messages(handle, "error");
-        }
 
-        // A 16:10 SDR source should stay SDR through a fullscreen round trip.
-        unsafe {
-            mpv::run_command(handle, &["loadfile", "av://lavfi:testsrc2=size=640x400"])
-                .expect("load synthetic SDR video");
-        }
-        let mut client = crate::playback::HandlePtr::new(handle);
-        client.gate = proxy.gate.clone();
-        let player = Arc::new(client);
-        let tag = crate::playback::SessionTag::default();
-        let sizes = [(960, 540), (1280, 720), (1024, 800), (960, 540)];
-        for (index, (width, height)) in sizes.into_iter().enumerate() {
-            // Keep servicing frame callbacks while the event worker switches presets.
-            let preset = match index {
-                1 => vec!["ArtCNN_C4F32.glsl".to_owned()],
-                2 => vec!["ArtCNN_C4F16.glsl".to_owned()],
-                _ => vec![],
-            };
-            player.queue_shaders(preset.clone());
-            let worker = player.clone();
-            let ticket = player.gate.begin(tag, true);
-            let switch = std::thread::spawn(move || {
-                let applied = worker.apply_pending_shaders().unwrap().unwrap();
-                worker.redraw_after_switch(ticket);
-                applied
-            });
-            if index != 0 {
-                proxy.viewport_tx.send((width, height, 1.0)).unwrap();
-            }
-            let deadline = std::time::Instant::now() + Duration::from_secs(if paused { 300 } else { 30 });
-            loop {
-                let update = proxy
-                    .frame_rx
-                    .recv_deadline(deadline)
-                    .expect("viewport frame");
-                if let Some(cb) = update.frame_callbacks {
-                    cb.done((gtk4::glib::monotonic_time() / 1000) as u32);
+        let mut pending_switch: Option<std::thread::JoinHandle<()>> = None;
+        let mut player_holder: Option<Arc<crate::playback::HandlePtr>> = None;
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || -> Result<(), String> {
+                tracker.stage("arming wayland display");
+                if !proxy.arm_wayland_display() {
+                    return Err(format!(
+                        "arm_wayland_display failed at stage `{}`",
+                        tracker.last()
+                    ));
                 }
-                if let SurfaceContentUpdate::Frame(frame) = update.content {
-                    assert!(!frame.rec2100_pq, "SDR was promoted to PQ");
-                    if update.ticket == ticket
-                        && (frame.width as i32, frame.height as i32) == (width, height)
+                let _ = proxy.viewport_tx.send((960, 540, 1.0));
+
+                tracker.stage("configuring wayland mpv output");
+                unsafe {
+                    super::super::wayland::configure_wayland_output(handle);
+                    mpv::set_option_str(handle, "gpu-api", api)
+                        .map_err(|err| format!("set gpu-api failed: {err}"))?;
+                    if paused {
+                        mpv::set_option_str(handle, "pause", "yes")
+                            .map_err(|err| format!("set pause failed: {err}"))?;
+                    }
+                    let _ = mpv::set_option_str(handle, "ao", "null");
+                    let _ = mpv::set_option_str(handle, "idle", "yes");
+                }
+                tracker.stage("initializing mpv");
+                let rc = unsafe { mpv::mpv_initialize(handle) };
+                if rc < 0 {
+                    return Err(format!(
+                        "mpv_initialize failed at stage `{}`: {}",
+                        tracker.last(),
+                        mpv::error_message(rc)
+                    ));
+                }
+                unsafe {
+                    mpv::request_log_messages(handle, "error");
+                }
+
+                // A 16:10 SDR source should stay SDR through a fullscreen round trip.
+                tracker.stage("loading synthetic SDR video");
+                unsafe {
+                    mpv::run_command(handle, &["loadfile", "av://lavfi:testsrc2=size=640x400"])
+                        .map_err(|err| format!("load synthetic SDR video failed: {err}"))?;
+                }
+                tracker.stage("attaching player gate");
+                let mut client = crate::playback::HandlePtr::new(handle);
+                client.gate = proxy.gate.clone();
+                let player = Arc::new(client);
+                player_holder = Some(Arc::clone(&player));
+                let tag = crate::playback::SessionTag::default();
+                let sizes = [(960, 540), (1280, 720), (1024, 800), (960, 540)];
+                for (index, (width, height)) in sizes.into_iter().enumerate() {
+                    tracker.check_deadline()?;
+                    // Keep servicing frame callbacks while the event worker switches presets.
+                    let preset = match index {
+                        1 => vec!["ArtCNN_C4F32.glsl".to_owned()],
+                        2 => vec!["ArtCNN_C4F16.glsl".to_owned()],
+                        _ => vec![],
+                    };
+                    tracker.stage(format!("round {index}: queue shader switch"));
+                    player.queue_shaders(preset.clone());
+                    let worker = player.clone();
+                    let ticket = player.gate.begin(tag, true);
+                    let (switch_tx, switch_rx) = flume::unbounded::<Result<String, String>>();
+                    let switch = std::thread::Builder::new()
+                        .name(format!("nexus-wl-shader-switch-{index}"))
+                        .spawn(move || {
+                            let result = match worker.apply_pending_shaders() {
+                                Some(result) => result,
+                                None => Err("pending shader list missing".to_owned()),
+                            };
+                            if result.is_ok() {
+                                worker.redraw_after_switch(ticket);
+                            }
+                            let _ = switch_tx.send(result);
+                        })
+                        .map_err(|err| format!("spawn shader switch thread failed: {err}"))?;
+                    pending_switch = Some(switch);
+                    if index != 0 {
+                        proxy
+                            .viewport_tx
+                            .send((width, height, 1.0))
+                            .map_err(|err| format!("viewport send failed: {err}"))?;
+                    }
+                    tracker.stage(format!(
+                        "round {index}: waiting for target frame {width}x{height}"
+                    ));
+                    let per_round_deadline = (Instant::now()
+                        + Duration::from_secs(if paused { 300 } else { 30 }))
+                    .min(tracker.deadline());
+                    loop {
+                        if Instant::now() >= tracker.deadline() {
+                            return Err(tracker.timeout_error());
+                        }
+                        if Instant::now() >= per_round_deadline {
+                            return Err(format!(
+                                "round {index}: timed out waiting for target frame {width}x{height} (last stage `{}`)",
+                                tracker.last()
+                            ));
+                        }
+                        let update = match proxy
+                            .frame_rx
+                            .recv_deadline(per_round_deadline.min(tracker.deadline()))
+                        {
+                            Ok(update) => update,
+                            Err(_) => {
+                                if Instant::now() >= tracker.deadline() {
+                                    return Err(tracker.timeout_error());
+                                }
+                                return Err(format!(
+                                    "round {index}: timed out waiting for target frame {width}x{height} (last stage `{}`)",
+                                    tracker.last()
+                                ));
+                            }
+                        };
+                        if let Some(cb) = update.frame_callbacks {
+                            cb.done((gtk4::glib::monotonic_time() / 1000) as u32);
+                        }
+                        if let SurfaceContentUpdate::Frame(frame) = update.content {
+                            if frame.rec2100_pq {
+                                return Err(format!(
+                                    "round {index}: SDR was promoted to PQ at stage `{}`",
+                                    tracker.last()
+                                ));
+                            }
+                            if update.ticket == ticket
+                                && (frame.width as i32, frame.height as i32) == (width, height)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    tracker.stage(format!(
+                        "round {index}: received target frame; joining shader switch thread"
+                    ));
+                    let switch_handle = pending_switch.take().expect("shader switch thread");
+                    let applied = match switch_rx.recv_deadline(tracker.deadline()) {
+                        Ok(Ok(applied)) => match join_thread_before(switch_handle, tracker.deadline()) {
+                            Ok(()) => applied,
+                            Err(handle) => {
+                                pending_switch = Some(handle);
+                                return Err(format!(
+                                    "round {index}: shader switch thread did not exit in time (last stage `{}`)",
+                                    tracker.last()
+                                ));
+                            }
+                        },
+                        Ok(Err(err)) => {
+                            if let Err(handle) =
+                                join_thread_before(switch_handle, Instant::now() + Duration::from_secs(1))
+                            {
+                                pending_switch = Some(handle);
+                            }
+                            return Err(format!("round {index}: shader switch failed: {err}"));
+                        }
+                        Err(err) => {
+                            if Instant::now() >= tracker.deadline() {
+                                pending_switch = Some(switch_handle);
+                                return Err(tracker.timeout_error());
+                            }
+                            match join_thread_before(
+                                switch_handle,
+                                Instant::now() + Duration::from_secs(1),
+                            ) {
+                                Ok(()) => {
+                                    return Err(format!(
+                                        "round {index}: shader switch thread exited without result ({err})"
+                                    ));
+                                }
+                                Err(handle) => {
+                                    pending_switch = Some(handle);
+                                    return Err(format!(
+                                        "round {index}: shader switch thread did not report result ({err})"
+                                    ));
+                                }
+                            }
+                        }
+                    };
+                    tracker.stage(format!("round {index}: verifying round results"));
+                    if paused {
+                        let pos = unsafe { mpv::get_property_str(handle, "time-pos") }
+                            .ok_or_else(|| {
+                                format!(
+                                    "round {index}: time-pos unavailable at stage `{}`",
+                                    tracker.last()
+                                )
+                            })?;
+                        let pos = pos.parse::<f64>().map_err(|err| {
+                            format!(
+                                "round {index}: invalid time-pos `{pos}`: {err} (last stage `{}`)",
+                                tracker.last()
+                            )
+                        })?;
+                        if pos >= 0.1 {
+                            return Err(format!(
+                                "round {index}: clock advanced to {pos} (last stage `{}`)",
+                                tracker.last()
+                            ));
+                        }
+                    }
+                    if applied.is_empty() != preset.is_empty()
+                        || !preset.iter().all(|name| applied.contains(name))
                     {
-                        break;
+                        return Err(format!(
+                            "round {index}: expected shaders {preset:?}, got {applied:?} (last stage `{}`)",
+                            tracker.last()
+                        ));
+                    }
+                    let osd = unsafe { mpv::get_property_str(handle, "osd-dimensions") }
+                        .ok_or_else(|| {
+                            format!(
+                                "round {index}: osd-dimensions unavailable at stage `{}`",
+                                tracker.last()
+                            )
+                        })?;
+                    let dims: serde_json::Value = serde_json::from_str(&osd).map_err(|err| {
+                        format!("round {index}: invalid osd-dimensions `{osd}`: {err}")
+                    })?;
+                    let margin = |key: &str| {
+                        dims[key].as_i64().ok_or_else(|| {
+                            format!("round {index}: osd-dimensions missing `{key}`: {osd}")
+                        })
+                    };
+                    let video_w = width - margin("ml")? as i32 - margin("mr")? as i32;
+                    let video_h = height - margin("mt")? as i32 - margin("mb")? as i32;
+                    if (video_w * 10 - video_h * 16).abs() > 16 {
+                        return Err(format!(
+                            "round {index}: aspect mismatch at stage `{}`: {osd}",
+                            tracker.last()
+                        ));
                     }
                 }
-            }
-            let applied = switch.join().unwrap();
-            if paused {
-                let pos = unsafe { mpv::get_property_str(handle, "time-pos") }.unwrap();
-                assert!(pos.parse::<f64>().unwrap() < 0.1, "clock advanced to {pos}");
-            }
-            assert_eq!(applied.is_empty(), preset.is_empty());
-            assert!(preset.iter().all(|name| applied.contains(name)));
-            let osd = unsafe { mpv::get_property_str(handle, "osd-dimensions") }.unwrap();
-            let dims: serde_json::Value = serde_json::from_str(&osd).unwrap();
-            let margin = |key: &str| dims[key].as_i64().unwrap() as i32;
-            let video_w = width - margin("ml") - margin("mr");
-            let video_h = height - margin("mt") - margin("mb");
-            assert!((video_w * 10 - video_h * 16).abs() <= 16, "{osd}");
-        }
 
-        let mut backend_errors = Vec::new();
-        loop {
-            let ev = unsafe { &*mpv::mpv_wait_event(handle, 0.0) };
-            if ev.event_id == mpv::MPV_EVENT_NONE {
-                break;
+                tracker.stage("draining mpv backend errors");
+                let mut backend_errors = Vec::new();
+                loop {
+                    let ev = unsafe { &*mpv::mpv_wait_event(handle, 0.0) };
+                    if ev.event_id == mpv::MPV_EVENT_NONE {
+                        break;
+                    }
+                    if ev.event_id == mpv::MPV_EVENT_LOG_MESSAGE && !ev.data.is_null() {
+                        let msg = unsafe { &*(ev.data as *const mpv::mpv_event_log_message) };
+                        let prefix = if msg.prefix.is_null() {
+                            ""
+                        } else {
+                            unsafe { std::ffi::CStr::from_ptr(msg.prefix) }
+                                .to_str()
+                                .unwrap_or("")
+                        };
+                        let text = if msg.text.is_null() {
+                            ""
+                        } else {
+                            unsafe { std::ffi::CStr::from_ptr(msg.text) }
+                                .to_str()
+                                .unwrap_or("")
+                                .trim()
+                        };
+                        if prefix.contains("libplacebo")
+                            || text.contains("Failed executing hook")
+                            || text.contains("shaderc compile status 'error'")
+                        {
+                            backend_errors.push(format!("[{prefix}] {text}"));
+                        }
+                    }
+                }
+                if !backend_errors.is_empty() {
+                    return Err(format!(
+                        "unexpected mpv shader/libplacebo errors:\n{}",
+                        backend_errors.join("\n")
+                    ));
+                }
+                Ok(())
+            },
+        ));
+
+        let failure = match outcome {
+            Ok(Ok(())) => None,
+            Ok(Err(err)) => Some(err),
+            Err(payload) => {
+                let message = payload
+                    .downcast_ref::<&str>()
+                    .map(|s| (*s).to_owned())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "unknown panic".to_owned());
+                Some(format!(
+                    "panic at stage `{}`: {message}",
+                    tracker.last()
+                ))
             }
-            if ev.event_id == mpv::MPV_EVENT_LOG_MESSAGE && !ev.data.is_null() {
-                let msg = unsafe { &*(ev.data as *const mpv::mpv_event_log_message) };
-                let prefix = if msg.prefix.is_null() {
-                    ""
-                } else {
-                    unsafe { std::ffi::CStr::from_ptr(msg.prefix) }
-                        .to_str()
-                        .unwrap_or("")
-                };
-                let text = if msg.text.is_null() {
-                    ""
-                } else {
-                    unsafe { std::ffi::CStr::from_ptr(msg.text) }
-                        .to_str()
-                        .unwrap_or("")
-                        .trim()
-                };
-                if prefix.contains("libplacebo")
-                    || text.contains("Failed executing hook")
-                    || text.contains("shaderc compile status 'error'")
-                {
-                    backend_errors.push(format!("[{prefix}] {text}"));
+        };
+
+        let mut residual_threads = Vec::new();
+        tracker.stage("cleanup: shutting down wl-proxy");
+        proxy.shutdown();
+        if !proxy.join_listener(Duration::from_secs(2)) {
+            residual_threads.push("wl-proxy listener thread".to_owned());
+        }
+        if let Some(handle) = pending_switch.take() {
+            tracker.stage("cleanup: joining shader switch thread");
+            match join_thread_before(handle, Instant::now() + Duration::from_secs(5)) {
+                Ok(()) => {}
+                Err(handle) => {
+                    pending_switch = Some(handle);
+                    residual_threads.push("shader switch thread".to_owned());
                 }
             }
         }
-        assert!(
-            backend_errors.is_empty(),
-            "unexpected mpv shader/libplacebo errors:\n{}",
-            backend_errors.join("\n")
-        );
+        drop(player_holder.take());
+        if pending_switch.is_some() {
+            residual_threads.push(
+                "mpv handle kept alive because shader switch thread was still running".to_owned(),
+            );
+        } else {
+            tracker.stage("cleanup: terminating mpv");
+            let (done_tx, done_rx) = flume::bounded::<()>(1);
+            let handle_addr = handle as usize;
+            match std::thread::Builder::new()
+                .name("nexus-wl-shader-test-cleanup".to_owned())
+                .spawn(move || {
+                    let handle = handle_addr as *mut crate::mpv::mpv_handle;
+                    unsafe {
+                        mpv::mpv_wakeup(handle);
+                        mpv::mpv_terminate_destroy(handle);
+                    }
+                    let _ = done_tx.send(());
+                }) {
+                Ok(join) => {
+                    if done_rx
+                        .recv_deadline(Instant::now() + Duration::from_secs(5))
+                        .is_err()
+                    {
+                        residual_threads.push("mpv teardown thread".to_owned());
+                        drop(join);
+                    } else {
+                        let _ = join.join();
+                    }
+                }
+                Err(err) => residual_threads
+                    .push(format!("mpv teardown thread failed to spawn: {err}")),
+            }
+        }
 
-        proxy.shutdown();
-        unsafe { mpv::mpv_terminate_destroy(handle) };
+        if let Some(failure) = failure {
+            panic!(
+                "{failure}; last stage `{}`; residual threads: {:?}",
+                tracker.last(),
+                residual_threads
+            );
+        }
+        assert!(
+            residual_threads.is_empty(),
+            "Wayland shader regression left residual threads after stage `{}`: {:?}",
+            tracker.last(),
+            residual_threads
+        );
     }
 }
