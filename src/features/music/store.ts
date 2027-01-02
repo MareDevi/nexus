@@ -41,7 +41,8 @@ import {
   type MediaServerKind,
 } from "../../lib/emby/types";
 import type { MediaLibraryView } from "../../lib/mediabrowser/types";
-import { setItemFavorite } from "../../lib/emby/media";
+import { buildImageUrl, setItemFavorite } from "../../lib/emby/media";
+import { resolveActiveRouteUrl } from "../../lib/mediabrowser/routes";
 import { createDefaultAudioEngine } from "./audioEngine";
 import { MediaFocusCoordinator } from "./focusCoordinator";
 import { MusicQueueEngine, type MusicQueueNextResult } from "./queue";
@@ -716,6 +717,46 @@ function resolveDefaultSourceId(sourceId?: string): string {
   const selected = selectedMusicServerId();
   if (selected) return selected;
   return musicStoreDeps.activeServerId() ?? musicServers()[0]?.id ?? "";
+}
+
+export function musicServerForSource(sourceId?: string): MusicServerEntry | null {
+  const entries = musicServers();
+  if (sourceId) {
+    const discovered = entries.find((entry) => entry.id === sourceId);
+    if (discovered) return discovered;
+    const saved = musicStoreDeps.listServers().find((server) => server.id === sourceId);
+    if (saved) {
+      return {
+        id: saved.id,
+        name: saved.name,
+        kind: resolveServerKind(saved),
+        userId: saved.userId,
+        server: saved,
+        views: [],
+      };
+    }
+  }
+  return selectedMusicServer() ?? entries[0] ?? null;
+}
+
+export function musicImageUrl(
+  itemId: string | undefined,
+  imageTag: string | undefined,
+  server: EmbyServerConfig | null | undefined,
+  maxWidth = 480,
+): string | null {
+  if (!itemId || !server) return null;
+  const baseUrl = resolveActiveRouteUrl(server);
+  if (!baseUrl) return null;
+  return buildImageUrl(baseUrl, itemId, "Primary", imageTag, maxWidth, resolveServerKind(server));
+}
+
+export function currentMusicCoverUrl(track: MusicQueueItem | null = currentTrack()): string | null {
+  if (!track) return null;
+  const server = musicServerForSource(track.sourceId)?.server ?? activeServer() ?? undefined;
+  const artItemId = track.albumId || track.itemId;
+  const tag = track.albumPrimaryImageTag ?? track.imageTag;
+  return musicImageUrl(artItemId, tag, server, 512);
 }
 
 // ---------------------------------------------------------------------------

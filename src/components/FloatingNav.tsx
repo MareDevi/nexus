@@ -7,7 +7,7 @@ import { NexusBrand } from "./NexusBrand";
 import { ServerMenu } from "./ServerMenu";
 
 const sections = ["home", "library", "favorites"] as const;
-export type TopRoute = (typeof sections)[number] | "settings";
+export type TopRoute = "home" | "library" | "music" | "favorites" | "settings";
 
 export interface FloatingNavProps {
   route: TopRoute;
@@ -17,6 +17,7 @@ export interface FloatingNavProps {
   solidBackdrop?: boolean;
   showBack?: boolean;
   settingsOpen?: boolean;
+  showMusic?: boolean;
   onBack?: () => void;
   serverName?: string | null;
   onNavigate: (next: TopRoute) => void;
@@ -26,6 +27,10 @@ export interface FloatingNavProps {
 }
 
 export function FloatingNav(props: FloatingNavProps) {
+  const visibleSections = () =>
+    props.showMusic
+      ? (["home", "library", "music", "favorites"] as const)
+      : (["home", "library", "favorites"] as const);
   const scrollDriven = computed(() => (props.scrollY ? scrollNavMotion(props.scrollY) : null));
   const useAnimatedBackdrop = () =>
     Boolean(props.overlay && !props.solidBackdrop && scrollDriven() && !reducedMotion());
@@ -98,7 +103,7 @@ export function FloatingNav(props: FloatingNavProps) {
         class="flex-row items-center gap-1 p-1 rounded-full bg-card/85 border border-border"
         indicatorClass={reducedMotion() ? null : "inset-y-1 rounded-full bg-secondary"}
       >
-        {sections.map(section => {
+        {visibleSections().map(section => {
           const selected = () => props.route === section && !props.showBack;
           return (
             <Tab

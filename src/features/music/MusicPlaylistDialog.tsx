@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Button, Input } from "nsh-shadcn";
 import { MotionDialog } from "../../components/MotionDialog";
@@ -20,13 +20,10 @@ export function MusicPlaylistDialog(props: MusicPlaylistDialogProps) {
   const panelMotion = dialogPanelMotion(() => props.open);
   const newName = signal("");
 
-  effect(() => {
-    if (!props.open) newName.set("");
-  });
-
   function submitNewPlaylist() {
     const name = newName().trim();
     if (!name || props.creating) return;
+    newName.set("");
     void props.onCreatePlaylist(name);
   }
 
@@ -36,7 +33,10 @@ export function MusicPlaylistDialog(props: MusicPlaylistDialogProps) {
       label={t("music.playlistDialogTitle")}
       description={t("music.playlistDialogDescription")}
       onOpenChange={(next) => {
-        if (!next) props.onClose();
+        if (!next) {
+          newName.set("");
+          props.onClose();
+        }
       }}
     >
       <View

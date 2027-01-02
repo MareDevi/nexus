@@ -145,6 +145,18 @@ export const uiLayout = {
       maxWidth: 460,
       maxListHeight: 280,
     },
+    screen: {
+      gutter: 32,
+      gap: 16,
+      gridGap: 16,
+      cardMinWidth: 152,
+      contentBottom: 32,
+      dockClearance: 132,
+      detailCoverSize: 176,
+      serverMenuWidth: 260,
+      serverMenuMaxListHeight: 260,
+      popoverOffset: 8,
+    },
   },
   playerBuffer: {
     trackHeight: 6,

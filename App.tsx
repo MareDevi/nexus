@@ -15,6 +15,47 @@ import { DetailScreen } from "./src/features/detail/DetailScreen";
 import { HomeScreen } from "./src/features/home/HomeScreen";
 import { LibraryScreen } from "./src/features/library/LibraryScreen";
 import { SearchScreen } from "./src/features/search/SearchScreen";
+import { MusicMiniDock } from "./src/features/music/MusicMiniDock";
+import { MusicPlaylistDialog } from "./src/features/music/MusicPlaylistDialog";
+import { MusicScreen } from "./src/features/music/MusicScreen";
+import { NowPlayingOverlay } from "./src/features/music/NowPlayingOverlay";
+import {
+  addTrackToPlaylistAction,
+  audioQualityLabel,
+  createPlaylistAction,
+  currentLyrics,
+  currentMusicCoverUrl,
+  currentTrack,
+  cycleRepeatMode,
+  durationSeconds,
+  hasAnyMusicLibrary,
+  jumpToQueueEntry,
+  lyricsLoading,
+  musicFocusOwner,
+  musicServerForSource,
+  nowPlayingOpen,
+  playbackError,
+  playbackStatus,
+  playlistReadOnlyByServer,
+  playlists,
+  positionSeconds,
+  queueEntries,
+  refreshMusicBrowse,
+  refreshMusicDiscovery,
+  removeQueueEntry,
+  repeatMode,
+  seekMusic,
+  selectedMusicServer,
+  selectedMusicServerId,
+  setMusicVolume,
+  shuffleEnabled,
+  skipNext,
+  skipPrevious,
+  stopMusicSession,
+  togglePlayPause,
+  toggleShuffle,
+  volume,
+} from "./src/features/music/store";
 import {
   browsePosition,
   detailItem,
@@ -32,6 +73,10 @@ import { PlayerScreen } from "./src/features/player/PlayerScreen";
 import { hydrateDanmakuPreferences } from "./src/features/player/danmaku/store";
 import { playbackSeparateWindow, shaderShortcutRecording } from "./src/features/player/preferences";
 import { startPlaybackSession, stopPlaybackSession } from "./src/features/player/store";
+import {
+  buildMusicSystemMediaSnapshot,
+  createSystemMediaBridge,
+} from "./src/features/player/systemMedia";
 import { AddServerDialog } from "./src/features/servers/AddServerDialog";
 import { ConnectScreen } from "./src/features/servers/ConnectScreen";
 import { SettingsPage } from "./src/features/settings/SettingsPage";
@@ -49,7 +94,10 @@ Application.on("quit", async () => {
 });
 bootstrapAppState();
 hydrateDanmakuPreferences();
-if (activeServer()) void loadHomeFeed();
+if (activeServer()) {
+  void loadHomeFeed();
+  void refreshMusicDiscovery();
+}
 
 type AppScreen = "connect" | "shell" | "search" | "detail" | "player" | "settings";
 
@@ -61,6 +109,9 @@ function App() {
   const searchBackScreen = signal<"shell" | "detail">("shell");
   const settingsBackScreen = signal<Exclude<AppScreen, "player" | "settings">>("shell");
   const route = signal<TopRoute>("home");
+  const musicOverlayPlaylistOpen = signal(false);
+  const musicOverlayPlaylistError = signal<string | null>(null);
+  const musicOverlayPlaylistCreating = signal(false);
 
   function openSettingsScreen() {
     const current = screen();
@@ -116,6 +167,7 @@ function App() {
     route.set("home");
     screen.set("shell");
     void loadHomeFeed(true);
+    void refreshMusicDiscovery();
   }
 
   effect(() => {
@@ -250,6 +302,9 @@ function App() {
     if (next === "home") void loadHomeFeed();
     if (next === "library") void loadLibraryFeed();
     if (next === "favorites") void loadFavoritesFeed();
+    if (next === "music") {
+      void (hasAnyMusicLibrary() ? refreshMusicBrowse() : refreshMusicDiscovery());
+    }
   }
 
   function closeDetachedPlayer() {
@@ -313,11 +368,112 @@ function App() {
     }
   }
 
+  function closeMusicOverlayPlaylistDialog() {
+    musicOverlayPlaylistOpen.set(false);
+    musicOverlayPlaylistError.set(null);
+  }
+
+  async function addCurrentTrackToSelectedPlaylist(playlistId: string) {
+    const track = currentTrack();
+    if (!track) {
+      closeMusicOverlayPlaylistDialog();
+      return;
+    }
+    const result = await addTrackToPlaylistAction(playlistId, [track.itemId]);
+    if (result.ok || result.readOnly) {
+      closeMusicOverlayPlaylistDialog();
+    } else {
+      musicOverlayPlaylistError.set(result.error ?? null);
+    }
+  }
+
+  async function createPlaylistForCurrentTrack(name: string) {
+    const track = currentTrack();
+    musicOverlayPlaylistCreating.set(true);
+    const result = await createPlaylistAction(name, track ? [track.itemId] : []);
+    musicOverlayPlaylistCreating.set(false);
+    if (result.ok || result.readOnly) {
+      closeMusicOverlayPlaylistDialog();
+    } else {
+      musicOverlayPlaylistError.set(result.error ?? null);
+    }
+  }
+
+  const musicSystemMediaBridge = createSystemMediaBridge({
+    onPlay: () => {
+      const status = playbackStatus();
+      if (status === "paused" || status === "error" || status === "idle") {
+        void togglePlayPause();
+      }
+    },
+    onPause: () => {
+      const status = playbackStatus();
+      if (status === "playing" || status === "loading") {
+        void togglePlayPause();
+      }
+    },
+    onPlayPause: () => {
+      void togglePlayPause();
+    },
+    onStop: () => {
+      void stopMusicSession();
+    },
+    onNext: () => {
+      void skipNext();
+    },
+    onPrevious: () => {
+      void skipPrevious();
+    },
+    onSeekRelative: (offsetSeconds) => {
+      void seekMusic(positionSeconds() + offsetSeconds);
+    },
+    onSeekAbsolute: (seconds) => {
+      void seekMusic(seconds);
+    },
+    onSetVolume: (nextVolume) => {
+      void setMusicVolume(nextVolume);
+    },
+    onSetRate: () => {},
+    onRaise: () => {
+      if (currentTrack()) nowPlayingOpen.set(true);
+    },
+  });
+
+  effect(() => {
+    const active = Boolean(currentTrack()) && musicFocusOwner() === "music";
+    if (active) {
+      musicSystemMediaBridge.start();
+    } else {
+      musicSystemMediaBridge.stop();
+    }
+  });
+
+  effect(() => {
+    const track = currentTrack();
+    if (!track || musicFocusOwner() !== "music") return;
+    const status = playbackStatus();
+    musicSystemMediaBridge.sync(
+      buildMusicSystemMediaSnapshot({
+        track,
+        server: musicServerForSource(track.sourceId)?.server ?? activeServer(),
+        paused: status !== "playing",
+        loading: status === "loading",
+        error: playbackError(),
+        durationSeconds: durationSeconds(),
+        positionSeconds: positionSeconds(),
+        volume: volume(),
+        muted: false,
+        canGoNext: queueEntries().length > 1,
+        canGoPrevious: queueEntries().length > 0,
+      }),
+    );
+  });
+
   return (
     <View
       sharedScope={`posters-${posterSession()}`}
       class={screen() === "player" ? "flex-1 text-foreground font-sans" : "flex-1 bg-background text-foreground font-sans"}
-      style={{ flex: 1 }}
+      style={{ flex: 1, position: "relative" }}
     >
       <Toaster />
 
@@ -364,6 +520,7 @@ function App() {
             showBack
             onBack={() => screen.set(searchBackScreen())}
             serverName={activeServer()?.name ?? null}
+            showMusic={hasAnyMusicLibrary()}
             onNavigate={handleNavigate}
             onServerSwitched={handleServerActivated}
             onAddServer={() => openAddServerDialog()}
@@ -394,6 +551,7 @@ function App() {
               screen.set(detailBackScreen());
             }}
             serverName={activeServer()?.name ?? null}
+            showMusic={hasAnyMusicLibrary()}
             onNavigate={handleNavigate}
             onServerSwitched={handleServerActivated}
             onAddServer={() => openAddServerDialog()}
@@ -422,6 +580,7 @@ function App() {
             scrollY={route() === "home" ? homeScrollY : libraryScrollY}
             settingsOpen={false}
             serverName={activeServer()?.name ?? null}
+            showMusic={hasAnyMusicLibrary()}
             onNavigate={handleNavigate}
             onServerSwitched={handleServerActivated}
             onAddServer={() => openAddServerDialog()}
@@ -461,8 +620,89 @@ function App() {
               onPlayItem={handlePlayById}
             />
           ) : null}
+
+          {route() === "music" ? <MusicScreen /> : null}
         </View>
       ) : null}
+
+      {screen() !== "player" && currentTrack() ? (
+        <MusicMiniDock
+          track={currentTrack()}
+          coverUrl={currentMusicCoverUrl()}
+          status={playbackStatus()}
+          positionSeconds={positionSeconds()}
+          durationSeconds={durationSeconds()}
+          volume={volume()}
+          shuffle={shuffleEnabled()}
+          repeatMode={repeatMode()}
+          qualityLabel={audioQualityLabel()}
+          onTogglePlay={() => void togglePlayPause()}
+          onPrevious={() => void skipPrevious()}
+          onNext={() => void skipNext()}
+          onSeek={(seconds) => void seekMusic(seconds)}
+          onVolumeChange={(nextVolume) => void setMusicVolume(nextVolume)}
+          onToggleShuffle={() => {
+            toggleShuffle();
+          }}
+          onCycleRepeat={() => {
+            cycleRepeatMode();
+          }}
+          onExpand={() => nowPlayingOpen.set(true)}
+          onOpenLyrics={() => nowPlayingOpen.set(true)}
+          onOpenQueue={() => nowPlayingOpen.set(true)}
+          onStop={() => void stopMusicSession()}
+        />
+      ) : null}
+
+      {screen() !== "player" && currentTrack() && nowPlayingOpen() ? (
+        <NowPlayingOverlay
+          track={currentTrack()}
+          coverUrl={currentMusicCoverUrl()}
+          status={playbackStatus()}
+          positionSeconds={positionSeconds()}
+          durationSeconds={durationSeconds()}
+          shuffle={shuffleEnabled()}
+          repeatMode={repeatMode()}
+          qualityLabel={audioQualityLabel()}
+          lyrics={currentLyrics()}
+          lyricsLoading={lyricsLoading()}
+          queueEntries={queueEntries()}
+          activeQueueEntryId={currentTrack()?.queueEntryId ?? null}
+          sourceLabel={selectedMusicServer()?.name ?? null}
+          playlistReadOnly={Boolean(
+            playlistReadOnlyByServer()[
+              currentTrack()?.sourceId ?? selectedMusicServerId() ?? selectedMusicServer()?.id ?? ""
+            ],
+          )}
+          onCollapse={() => nowPlayingOpen.set(false)}
+          onTogglePlay={() => void togglePlayPause()}
+          onPrevious={() => void skipPrevious()}
+          onNext={() => void skipNext()}
+          onSeek={(seconds) => void seekMusic(seconds)}
+          onToggleShuffle={() => {
+            toggleShuffle();
+          }}
+          onCycleRepeat={() => {
+            cycleRepeatMode();
+          }}
+          onAddToPlaylist={() => {
+            musicOverlayPlaylistError.set(null);
+            musicOverlayPlaylistOpen.set(true);
+          }}
+          onJumpToEntry={(entry) => void jumpToQueueEntry(entry.queueEntryId)}
+          onRemoveEntry={(entry) => void removeQueueEntry(entry.queueEntryId)}
+        />
+      ) : null}
+
+      <MusicPlaylistDialog
+        open={musicOverlayPlaylistOpen()}
+        playlists={playlists()}
+        creating={musicOverlayPlaylistCreating()}
+        error={musicOverlayPlaylistError()}
+        onSelectPlaylist={(playlistId) => void addCurrentTrackToSelectedPlaylist(playlistId)}
+        onCreatePlaylist={createPlaylistForCurrentTrack}
+        onClose={closeMusicOverlayPlaylistDialog}
+      />
     </View>
   );
 }
