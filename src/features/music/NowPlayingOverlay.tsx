@@ -228,15 +228,13 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
       </View>
 
       <View
-        class="flex-1 min-h-0 w-full gap-4 px-10 py-5"
+        class="flex-1 min-h-0 w-full gap-4 px-10 py-6"
         style={{
           minHeight: 0,
-          maxWidth: uiLayout.music.nowPlaying.maxContentWidth,
           width: "100%",
-          alignSelf: "center",
         }}
       >
-        {/* Top bar */}
+        {/* Full-width top bar anchored to window edges */}
         <View class="w-full flex-row items-center justify-between gap-3">
           <Button
             class="rounded-full"
@@ -252,16 +250,17 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
           </Text>
         </View>
 
-        {/* Two balanced columns sharing the same left/right alignment axes */}
+        {/* Full-width 50/50 split: Left half album cover & controls, Right half lyrics / queue */}
         <View
-          class="flex-1 min-h-0 w-full flex-row"
+          class="flex-1 min-h-0 w-full flex-row items-stretch"
           style={{ minHeight: 0, gap: uiLayout.music.nowPlaying.columnGap }}
         >
-          {/* Left: cover, left-aligned metadata, progress, transport */}
-          <View
-            class="justify-center gap-5"
-            style={{ width: uiLayout.music.nowPlaying.leftWidth }}
-          >
+          {/* Left half: centered album art, metadata, progress, transport */}
+          <View class="flex-1 min-w-0 items-center justify-center">
+            <View
+              class="justify-center gap-5"
+              style={{ width: uiLayout.music.nowPlaying.leftWidth }}
+            >
             <View
               class="items-center justify-center overflow-hidden rounded-xl border border-border/40 bg-card shadow-2xl"
               style={{
@@ -422,40 +421,17 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                 {pills().join(" · ")}
               </Text>
             ) : null}
+            </View>
           </View>
 
-          {/* Right: shared left axis for segmented Tabs, lyrics and queue */}
+          {/* Right half: unobstructed Apple Music-style lyrics or queue */}
           <View
-            class="flex-1 min-w-0 min-h-0 flex-col gap-4"
+            class="flex-1 min-w-0 min-h-0 flex-col"
             style={{
               minHeight: 0,
               paddingHorizontal: uiLayout.music.nowPlaying.rightPaddingX,
             }}
           >
-            <Tabs
-              orientation="horizontal"
-              class="self-start flex-row items-center gap-1 rounded-full border border-border bg-card/70 p-1"
-              indicatorClass={reducedMotion() ? null : OVERLAY_TAB_INDICATOR}
-            >
-              {(["lyrics", "queue"] as const).map((tab) => {
-                const selected = () => activeTab() === tab;
-                const label = () =>
-                  tab === "lyrics"
-                    ? t("music.tabLyrics")
-                    : t("music.tabQueue", { count: props.queueEntries.length });
-                return (
-                  <Tab
-                    selected={selected()}
-                    class={tabClass(selected())}
-                    style={transition("opacity")}
-                    onPress={() => activeTab.set(tab)}
-                  >
-                    <Text class={tabTextClass(selected())}>{label()}</Text>
-                  </Tab>
-                );
-              })}
-            </Tabs>
-
             <View class="flex-1 min-h-0 w-full" style={{ minHeight: 0, ...tabContentMotion }}>
               {activeTab() === "lyrics" ? (
                 <View class="flex-1 min-h-0 w-full" style={{ minHeight: 0 }}>
@@ -491,14 +467,14 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                       }}
                       onLayout={(e) => lyricsViewport.set(e.bounds.size.height)}
                     >
-                      <View class="w-full gap-5 py-8">
+                      <View class="w-full gap-6 py-16">
                         {lyricLines().map((line, index) => {
                           const isActive = activeLyric() === index;
                           const startSeconds = line.startSeconds;
                           const seekable = typeof startSeconds === "number";
                           return (
                             <View
-                              class="w-full items-start rounded-xl px-2 py-1 hover:bg-secondary/25"
+                              class="w-full items-start rounded-xl px-2 py-1 hover:bg-secondary/20"
                               style={transition("colors, opacity, transform")}
                               role={seekable ? "button" : undefined}
                               focusable={seekable}
@@ -517,8 +493,8 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                               <Text
                                 class={
                                   isActive
-                                    ? "text-3xl font-bold leading-snug text-foreground text-left"
-                                    : "text-2xl font-semibold leading-snug text-foreground/35 hover:text-foreground/70 text-left"
+                                    ? "text-4xl font-bold leading-snug text-foreground text-left"
+                                    : "text-3xl font-semibold leading-snug text-foreground/30 hover:text-foreground/65 text-left"
                                 }
                                 style={transition("colors, opacity, transform")}
                               >
@@ -531,9 +507,9 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                     </Scroll>
                   ) : (
                     <Scroll class="flex-1" smoothWheel>
-                      <View class="w-full gap-4 py-8">
+                      <View class="w-full gap-5 py-16">
                         {lyricLines().map((line) => (
-                          <Text class="text-xl leading-snug text-foreground/80 text-left">
+                          <Text class="text-2xl font-medium leading-snug text-foreground/80 text-left">
                             {line.text}
                           </Text>
                         ))}
@@ -615,6 +591,33 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
               )}
             </View>
           </View>
+        </View>
+
+        {/* Bottom-right Lyrics / Queue switcher (out of the lyrics' way, Apple Music style) */}
+        <View class="w-full flex-row items-center justify-end">
+          <Tabs
+            orientation="horizontal"
+            class="flex-row items-center gap-1 rounded-full border border-border/70 bg-card/70 p-1"
+            indicatorClass={reducedMotion() ? null : OVERLAY_TAB_INDICATOR}
+          >
+            {(["lyrics", "queue"] as const).map((tab) => {
+              const selected = () => activeTab() === tab;
+              const label = () =>
+                tab === "lyrics"
+                  ? t("music.tabLyrics")
+                  : t("music.tabQueue", { count: props.queueEntries.length });
+              return (
+                <Tab
+                  selected={selected()}
+                  class={tabClass(selected())}
+                  style={transition("opacity")}
+                  onPress={() => activeTab.set(tab)}
+                >
+                  <Text class={tabTextClass(selected())}>{label()}</Text>
+                </Tab>
+              );
+            })}
+          </Tabs>
         </View>
       </View>
     </View>
