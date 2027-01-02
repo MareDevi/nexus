@@ -400,7 +400,7 @@ mod backend {
         HEADLESS_AUDIO_OPTIONS, LoadArgs, await_command_reply, dispatch_request, load_reply,
         sanitize_volume, update_state,
     };
-    use crate::mpv::{self, ffi::*};
+    use crate::mpv::ffi::*;
 
     const PROP_TIME_POS: u64 = 1;
     const PROP_DURATION: u64 = 2;
@@ -474,7 +474,7 @@ mod backend {
     impl AudioEngine {
         pub(super) fn new() -> Self {
             #[cfg(target_os = "linux")]
-            mpv::ensure_c_numeric_locale();
+            crate::mpv::ensure_c_numeric_locale();
 
             let state = Arc::new(Mutex::new(AudioStateSnapshot::default()));
             let alive = Arc::new(AtomicBool::new(true));

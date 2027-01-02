@@ -1638,6 +1638,7 @@ enum ChildWaitOutcome {
     Cancelled,
 }
 
+#[cfg(not(windows))]
 fn configure_isolated_command(cmd: &mut Command) {
     #[cfg(target_os = "linux")]
     {

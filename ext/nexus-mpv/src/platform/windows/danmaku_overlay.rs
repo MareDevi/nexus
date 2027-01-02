@@ -858,7 +858,6 @@ fn overlay_worker(
                             // Recover in-place from D2D target loss (e.g. display mode/HDR switch).
                             renderer = D2DRenderer::new(&device)?;
                             dirty = true;
-                            occluded = true;
                             continue;
                         }
                         Err(err) => return Err(err),
