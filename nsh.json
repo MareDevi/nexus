@@ -1,8 +1,8 @@
 {
   "name": "Nexus",
   "id": "moe.maredevi.nexus",
-  "version": "1.0.3",
-  "build": 4,
+  "version": "1.0.4",
+  "build": 5,
   "icon": "assets/nexus.png",
   "dependencies": {
     "nexus-native": {
