@@ -140,6 +140,7 @@ export const uiLayout = {
       columnGap: 64,
       rightPaddingX: 32,
       lyricAnchorRatio: 0.4,
+      lyricFadeEdge: 64,
       playButtonSize: 60,
       playButtonRadius: 999,
       timeMinWidth: 52,

@@ -462,6 +462,8 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                     <Scroll
                       class="flex-1"
                       smoothWheel
+                      scrollbar={false}
+                      fadingEdgeLength={uiLayout.music.nowPlaying.lyricFadeEdge}
                       ref={(r) => {
                         lyricsScrollRef = r;
                       }}
@@ -506,7 +508,12 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                       </View>
                     </Scroll>
                   ) : (
-                    <Scroll class="flex-1" smoothWheel>
+                    <Scroll
+                      class="flex-1"
+                      smoothWheel
+                      scrollbar={false}
+                      fadingEdgeLength={uiLayout.music.nowPlaying.lyricFadeEdge}
+                    >
                       <View class="w-full gap-5 py-16">
                         {lyricLines().map((line) => (
                           <Text class="text-2xl font-medium leading-snug text-foreground/80 text-left">
@@ -524,7 +531,12 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                       <Text class="text-sm text-foreground/60">{t("music.queueEmpty")}</Text>
                     </View>
                   ) : (
-                    <Scroll class="flex-1" smoothWheel>
+                    <Scroll
+                      class="flex-1"
+                      smoothWheel
+                      scrollbar={false}
+                      fadingEdgeLength={uiLayout.music.nowPlaying.lyricFadeEdge}
+                    >
                       <View class="gap-1 py-1 pr-1">
                         {props.queueEntries.map((entry, index) => {
                           const isCurrent = entry.queueEntryId === activeEntryId();
