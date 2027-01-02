@@ -24,7 +24,7 @@ use nsh_platform_linux::{ComponentContext, NativeComponent};
 use serde_json::{Value as JsonValue, json};
 
 use crate::playback::{
-    HandlePtr, LoadRequest, PostLoadSelection, SessionTag, apply_load_request_raw,
+    HandlePtr, LoadRequest, PendingAfterLoads, SessionTag, apply_load_request_raw,
     parse_load_request, run_mpv_event_loop,
 };
 use super::hdr_plane::HdrPlane;
@@ -398,7 +398,7 @@ struct WaylandLiveState {
     proxy: WlProxySession,
     alive: Arc<AtomicBool>,
     event_thread: Option<JoinHandle<()>>,
-    pending_after_load: Arc<Mutex<Option<PostLoadSelection>>>,
+    pending_after_load: Arc<Mutex<PendingAfterLoads>>,
     sessions: Arc<Mutex<HashMap<i64, SessionTag>>>,
 }
 
@@ -783,7 +783,7 @@ fn init_wayland_mpv_on_realize(
         }
     });
 
-    let pending_after_load = Arc::new(Mutex::new(None));
+    let pending_after_load = Arc::new(Mutex::new(PendingAfterLoads::default()));
     let sessions = Arc::new(Mutex::new(HashMap::new()));
 
     let event_handle = Arc::clone(&handle_arc);
@@ -837,6 +837,21 @@ fn init_wayland_mpv_on_realize(
     );
 }
 
+fn finish_wayland_teardown(mut live: WaylandLiveState) {
+    unsafe {
+        mpv::mpv_wakeup(live.handle.raw);
+    }
+    if let Some(join) = live.event_thread.take() {
+        let _ = join.join();
+    }
+    // Shut down the Wayland proxy right before terminating mpv so any blocked
+    // Wayland roundtrip in vo=gpu-next unblocks immediately.
+    live.proxy.shutdown();
+    unsafe {
+        mpv::mpv_terminate_destroy(live.handle.raw);
+    }
+}
+
 fn teardown_wayland_mpv(
     container: &NexusVideoContainer,
     inner: &Rc<RefCell<WaylandSurfaceInner>>,
@@ -858,22 +873,35 @@ fn teardown_wayland_mpv(
     // Restore original WAYLAND_DISPLAY on the main thread before spawning background cleanup.
     live.proxy.restore_wayland_display();
 
-    let _ = thread::Builder::new()
+    let cleanup = Arc::new(Mutex::new(Some(live)));
+    let worker_cleanup = Arc::clone(&cleanup);
+    match thread::Builder::new()
         .name("nexus-mpv-teardown".to_owned())
         .spawn(move || {
-            unsafe {
-                mpv::mpv_wakeup(live.handle.raw);
+            let live = worker_cleanup
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .take();
+            if let Some(live) = live {
+                finish_wayland_teardown(live);
             }
-            if let Some(join) = live.event_thread.take() {
-                let _ = join.join();
+        }) {
+        Ok(_) => {}
+        Err(err) => {
+            record(Event::log(
+                "mpv",
+                "error",
+                format!("Wayland teardown worker failed to start: {err}"),
+            ));
+            let live = cleanup
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .take();
+            if let Some(live) = live {
+                finish_wayland_teardown(live);
             }
-            // Shut down the Wayland proxy right before terminating mpv so any blocked
-            // Wayland roundtrip in vo=gpu-next unblocks immediately.
-            live.proxy.shutdown();
-            unsafe {
-                mpv::mpv_terminate_destroy(live.handle.raw);
-            }
-        });
+        }
+    }
 }
 
 #[cfg(test)]

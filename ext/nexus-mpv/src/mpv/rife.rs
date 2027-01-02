@@ -11,10 +11,11 @@
 
 use std::fs;
 use std::future::Future;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::thread;
@@ -1480,16 +1481,58 @@ fn load_managed_vsscript(packs_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+const PREWARM_TIMEOUT_SECS: u64 = 900;
+const SELF_TEST_TIMEOUT_SECS: u64 = 30;
+const WATCHDOG_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const STDERR_TAIL_LINES: usize = 8;
+
 struct PrewarmState {
     result: Option<String>,
     waker: Option<Waker>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum PrewarmStage {
+    #[default]
+    Idle,
+    Starting,
+    CompilingTensorrt,
+    CompilingOpenvino,
+    Done,
+    Failed,
+}
+
+impl PrewarmStage {
+    /// Stable machine-readable identifier for frontend `t()` localization.
+    fn id(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Starting => "starting",
+            Self::CompilingTensorrt => "compilingTensorrt",
+            Self::CompilingOpenvino => "compilingOpenvino",
+            Self::Done => "done",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// Legacy human-readable fallback kept for backwards-compatible consumers.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "",
+            Self::Starting => "正在启动推理环境与加载模型…",
+            Self::CompilingTensorrt => "正在编译 1080p TensorRT 引擎…",
+            Self::CompilingOpenvino => "正在编译 1080p OpenVINO 计算图…",
+            Self::Done => "1080p 加速缓存构建完成",
+            Self::Failed => "预缓存失败",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 struct PrewarmProgress {
     state: String,
     backend: String,
-    stage: String,
+    stage: PrewarmStage,
     started_at: Option<Instant>,
     elapsed_secs: u64,
     logs: Vec<String>,
@@ -1501,7 +1544,7 @@ impl Default for PrewarmProgress {
         Self {
             state: "idle".to_owned(),
             backend: String::new(),
-            stage: String::new(),
+            stage: PrewarmStage::Idle,
             started_at: None,
             elapsed_secs: 0,
             logs: Vec::new(),
@@ -1512,6 +1555,7 @@ impl Default for PrewarmProgress {
 
 static PREWARM_PROGRESS: LazyLock<Mutex<PrewarmProgress>> =
     LazyLock::new(|| Mutex::new(PrewarmProgress::default()));
+static ACTIVE_PREWARM_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
 fn push_prewarm_log(line: &str) {
     let trimmed = line.trim();
@@ -1525,11 +1569,24 @@ fn push_prewarm_log(line: &str) {
         }
         guard.logs.push(trimmed.to_owned());
         if trimmed.contains("trtexec") || trimmed.contains("Building") || trimmed.contains("TensorRT") {
-            guard.stage = "正在编译 1080p TensorRT 引擎…".to_owned();
+            guard.stage = PrewarmStage::CompilingTensorrt;
         } else if trimmed.contains("OpenVINO") || trimmed.contains("OV_GPU") {
-            guard.stage = "正在编译 1080p OpenVINO 计算图…".to_owned();
+            guard.stage = PrewarmStage::CompilingOpenvino;
         }
     }
+}
+
+fn prewarm_progress_json(progress: &PrewarmProgress, elapsed_secs: u64) -> String {
+    json!({
+        "state": progress.state,
+        "backend": progress.backend,
+        "stage": progress.stage.label(),
+        "stageId": progress.stage.id(),
+        "elapsedSecs": elapsed_secs,
+        "logs": progress.logs,
+        "error": progress.error,
+    })
+    .to_string()
 }
 
 /// Returns live pre-cache state, elapsed seconds, and recent output log lines (JSON).
@@ -1545,19 +1602,12 @@ pub fn get_prewarm_status_json() -> String {
     } else {
         guard.elapsed_secs
     };
-    json!({
-        "state": guard.state,
-        "backend": guard.backend,
-        "stage": guard.stage,
-        "elapsedSecs": elapsed_secs,
-        "logs": guard.logs,
-        "error": guard.error,
-    })
-    .to_string()
+    prewarm_progress_json(&guard, elapsed_secs)
 }
 
 struct PrewarmFuture {
     state: Arc<Mutex<PrewarmState>>,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Future for PrewarmFuture {
@@ -1574,12 +1624,130 @@ impl Future for PrewarmFuture {
     }
 }
 
+impl Drop for PrewarmFuture {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChildWaitOutcome {
+    Exited(ExitStatus),
+    TimedOut,
+    Cancelled,
+}
+
+fn configure_isolated_command(cmd: &mut Command) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
+}
+
+fn terminate_and_reap_child(child: &mut Child) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let pid = child.id();
+        if pid > 0 {
+            // SAFETY: isolated children are spawned as their own process-group
+            // leaders, so a negative pid only reaches the interpreter and descendants.
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    child.wait().map(|_| ())
+}
+
+fn wait_for_child(
+    child: &mut Child,
+    deadline: Instant,
+    cancel: Option<&AtomicBool>,
+) -> std::io::Result<ChildWaitOutcome> {
+    loop {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            terminate_and_reap_child(child)?;
+            return Ok(ChildWaitOutcome::Cancelled);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(ChildWaitOutcome::Exited(status)),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    terminate_and_reap_child(child)?;
+                    return Ok(ChildWaitOutcome::TimedOut);
+                }
+                thread::sleep(WATCHDOG_POLL_INTERVAL);
+            }
+            Err(err) => {
+                let _ = terminate_and_reap_child(child);
+                return Err(err);
+            }
+        }
+    }
+}
+
+fn spawn_line_reader<R>(
+    pipe: Option<R>,
+    mut on_line: impl FnMut(String) + Send + 'static,
+) -> Option<thread::JoinHandle<()>>
+where
+    R: Read + Send + 'static,
+{
+    pipe.map(|pipe| {
+        thread::spawn(move || {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                on_line(line);
+            }
+        })
+    })
+}
+
+fn join_reader_before(handle: Option<thread::JoinHandle<()>>, deadline: Instant) -> bool {
+    let Some(handle) = handle else {
+        return true;
+    };
+    while !handle.is_finished() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    let _ = handle.join();
+    true
+}
+
+fn push_stderr_tail(tail: &Mutex<Vec<String>>, line: &str) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Ok(mut tail) = tail.lock() {
+        if tail.len() >= STDERR_TAIL_LINES {
+            tail.remove(0);
+        }
+        tail.push(trimmed.to_owned());
+    }
+}
+
 /// Pre-compiles the 1080p TensorRT engine in the isolated runtime, streaming logs live.
 pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = String> {
     let state = Arc::new(Mutex::new(PrewarmState {
         result: None,
         waker: None,
     }));
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut active) = ACTIVE_PREWARM_CANCEL.lock()
+        && let Some(previous) = active.replace(Arc::clone(&cancel))
+    {
+        previous.store(true, Ordering::Release);
+    }
+    let task_cancel = Arc::clone(&cancel);
     let worker_state = Arc::clone(&state);
     thread::spawn(move || {
         let parsed: JsonValue = serde_json::from_str(&args_json).unwrap_or(JsonValue::Null);
@@ -1591,11 +1759,16 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
         let backend_ver = active_backend_version(&packs_dir, backend);
         let cache_dir = backend_cache_dir_for(&packs_dir, &gpu_fp, backend, &backend_ver, cfg.quality);
         let started = Instant::now();
+        let timeout_secs = parsed
+            .get("timeoutSecs")
+            .and_then(JsonValue::as_u64)
+            .map(|s| s.clamp(5, 3600))
+            .unwrap_or(PREWARM_TIMEOUT_SECS);
 
         if let Ok(mut p) = PREWARM_PROGRESS.lock() {
             p.state = "running".to_owned();
             p.backend = backend.as_str().to_owned();
-            p.stage = "正在启动推理环境与加载模型…".to_owned();
+            p.stage = PrewarmStage::Starting;
             p.started_at = Some(started);
             p.elapsed_secs = 0;
             p.logs.clear();
@@ -1634,17 +1807,27 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
                 p.started_at = None;
                 if ok {
                     p.state = "done".to_owned();
-                    p.stage = "1080p 加速缓存构建完成".to_owned();
+                    p.stage = PrewarmStage::Done;
                     p.error.clear();
                 } else {
                     p.state = "error".to_owned();
-                    p.stage = "预缓存失败".to_owned();
+                    p.stage = PrewarmStage::Failed;
                     p.error = detail.to_owned();
                 }
             }
         };
 
-        let outcome = if !backend.requires_cache() {
+        let outcome = if task_cancel.load(Ordering::Acquire) {
+            let detail = "prewarm cancelled";
+            finish_progress(false, detail);
+            json!({
+                "ok": false,
+                "backend": backend.as_str(),
+                "cachedEngines": 0,
+                "detail": detail,
+            })
+            .to_string()
+        } else if !backend.requires_cache() {
             push_prewarm_log("[nexus] 当前后端无需预缓存");
             finish_progress(true, "");
             json!({
@@ -1688,9 +1871,7 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
             push_prewarm_log(&format!("[nexus] cache_dir: {}", cache_dir.display()));
 
             let mut cmd = Command::new(&python_bin);
-            cmd.args(["-I", "-u", "-c", &script])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
             #[cfg(target_os = "linux")]
             {
                 let prev = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
@@ -1708,42 +1889,46 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
                 let prev = std::env::var("PATH").unwrap_or_default();
                 cmd.env("PATH", format!("{};{prev}", backend_dir.to_string_lossy()));
             }
-            match cmd.spawn() {
-                Ok(mut child) => {
-                    let stdout_thread = child.stdout.take().map(|out| {
-                        thread::spawn(move || {
-                            let mut completed = false;
-                            for line in BufReader::new(out).lines().map_while(Result::ok) {
-                                completed |= line.trim() == "PREWARM_OK";
-                                push_prewarm_log(&line);
-                            }
-                            completed
-                        })
+            match spawn_isolated_python(&mut cmd, &script) {
+                Ok((mut child, job)) => {
+                    let completed = Arc::new(AtomicBool::new(false));
+                    let completed_bg = Arc::clone(&completed);
+                    let stdout_thread = spawn_line_reader(child.stdout.take(), move |line| {
+                        if line.trim() == "PREWARM_OK" {
+                            completed_bg.store(true, Ordering::Release);
+                        }
+                        push_prewarm_log(&line);
                     });
-                    let stderr_last = Arc::new(Mutex::new(String::new()));
-                    let stderr_last_bg = Arc::clone(&stderr_last);
-                    let stderr_thread = child.stderr.take().map(|err| {
-                        thread::spawn(move || {
-                            for line in BufReader::new(err).lines().map_while(Result::ok) {
-                                let trimmed = line.trim();
-                                if !trimmed.is_empty()
-                                    && let Ok(mut last) = stderr_last_bg.lock()
-                                {
-                                    *last = trimmed.to_owned();
-                                }
-                                push_prewarm_log(&line);
-                            }
-                        })
+                    let stderr_tail = Arc::new(Mutex::new(Vec::<String>::new()));
+                    let stderr_tail_bg = Arc::clone(&stderr_tail);
+                    let stderr_thread = spawn_line_reader(child.stderr.take(), move |line| {
+                        push_stderr_tail(&stderr_tail_bg, &line);
+                        push_prewarm_log(&line);
                     });
 
-                    let status = child.wait();
-                    let completed = stdout_thread.is_some_and(|t| t.join().unwrap_or(false));
-                    if let Some(t) = stderr_thread {
-                        let _ = t.join();
+                    let wait_deadline = Instant::now() + Duration::from_secs(timeout_secs);
+                    let wait_result =
+                        wait_for_child(&mut child, wait_deadline, Some(task_cancel.as_ref()));
+                    #[cfg(windows)]
+                    drop(job);
+                    #[cfg(not(windows))]
+                    let _ = job;
+                    let reader_deadline = Instant::now() + Duration::from_secs(5);
+                    let stdout_joined = join_reader_before(stdout_thread, reader_deadline);
+                    let stderr_joined = join_reader_before(stderr_thread, reader_deadline);
+                    if !stdout_joined || !stderr_joined {
+                        push_prewarm_log(
+                            "[nexus] warning: prewarm output reader thread did not exit in time",
+                        );
                     }
+                    let completed = completed.load(Ordering::Acquire);
+                    let last_err = stderr_tail
+                        .lock()
+                        .map(|lines| lines.last().cloned().unwrap_or_default())
+                        .unwrap_or_default();
 
-                    match status {
-                        Ok(st) if st.success() => {
+                    match wait_result {
+                        Ok(ChildWaitOutcome::Exited(st)) if st.success() => {
                             let cached = count_cached_engines(&cache_dir, cfg.quality);
                             let detail = if !completed {
                                 "预热进程未确认插帧成功"
@@ -1761,11 +1946,7 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
                             })
                             .to_string()
                         }
-                        Ok(st) => {
-                            let last_err = stderr_last
-                                .lock()
-                                .map(|g| g.clone())
-                                .unwrap_or_default();
+                        Ok(ChildWaitOutcome::Exited(st)) => {
                             let detail = if last_err.is_empty() {
                                 format!("prewarm exited with status {st}")
                             } else {
@@ -1780,8 +1961,42 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
                             })
                             .to_string()
                         }
+                        Ok(ChildWaitOutcome::TimedOut) => {
+                            let detail = if last_err.is_empty() {
+                                format!("prewarm subprocess timed out after {timeout_secs}s")
+                            } else {
+                                format!(
+                                    "prewarm subprocess timed out after {timeout_secs}s: {last_err}"
+                                )
+                            };
+                            push_prewarm_log(&detail);
+                            finish_progress(false, &detail);
+                            json!({
+                                "ok": false,
+                                "backend": backend.as_str(),
+                                "cachedEngines": count_cached_engines(&cache_dir, cfg.quality),
+                                "detail": detail,
+                            })
+                            .to_string()
+                        }
+                        Ok(ChildWaitOutcome::Cancelled) => {
+                            let detail = "prewarm cancelled";
+                            push_prewarm_log(detail);
+                            finish_progress(false, detail);
+                            json!({
+                                "ok": false,
+                                "backend": backend.as_str(),
+                                "cachedEngines": 0,
+                                "detail": detail,
+                            })
+                            .to_string()
+                        }
                         Err(err) => {
-                            let detail = format!("wait failed: {err}");
+                            let detail = if last_err.is_empty() {
+                                format!("wait failed: {err}")
+                            } else {
+                                format!("wait failed: {err}: {last_err}")
+                            };
                             push_prewarm_log(&detail);
                             finish_progress(false, &detail);
                             json!({
@@ -1809,16 +2024,24 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
             }
         };
 
+        if let Ok(mut active) = ACTIVE_PREWARM_CANCEL.lock()
+            && active
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &task_cancel))
+        {
+            *active = None;
+        }
         let mut guard = worker_state.lock().unwrap_or_else(|e| e.into_inner());
         guard.result = Some(outcome);
         if let Some(waker) = guard.waker.take() {
             waker.wake();
         }
     });
-    PrewarmFuture { state }
+    PrewarmFuture {
+        state,
+        cancel: Some(cancel),
+    }
 }
-
-const SELF_TEST_TIMEOUT_SECS: u64 = 30;
 
 /// Maps raw VapourSynth / Python / inference backend errors into stable error codes and
 /// user-facing Chinese recovery messages while preserving raw traces in diagnostics logs.
@@ -1969,7 +2192,7 @@ print("SELF_TEST_OK", flush=True)
 // Deliver the script only after job assignment so even an immediately spawned
 // trtexec inherits the job. Closing it also releases inherited output pipes.
 #[cfg(windows)]
-fn spawn_self_test(
+fn spawn_isolated_python(
     cmd: &mut Command,
     script: &str,
 ) -> std::io::Result<(std::process::Child, std::os::windows::io::OwnedHandle)> {
@@ -2013,8 +2236,14 @@ fn spawn_self_test(
 }
 
 #[cfg(not(windows))]
-fn spawn_self_test(cmd: &mut Command, script: &str) -> std::io::Result<(std::process::Child, ())> {
-    cmd.args(["-I", "-u", "-c", script]).spawn().map(|child| (child, ()))
+fn spawn_isolated_python(
+    cmd: &mut Command,
+    script: &str,
+) -> std::io::Result<(std::process::Child, ())> {
+    configure_isolated_command(cmd);
+    cmd.args(["-I", "-u", "-c", script])
+        .spawn()
+        .map(|child| (child, ()))
 }
 
 /// Runs a real RIFE inference self-test inside an isolated managed Python subprocess with a
@@ -2113,56 +2342,33 @@ pub fn run_ai_self_test_async(args_json: String) -> impl Future<Output = String>
                 cmd.env("PATH", format!("{};{prev}", backend_dir.to_string_lossy()));
             }
 
-            match spawn_self_test(&mut cmd, &script) {
-                Ok((mut child, _job)) => {
+            match spawn_isolated_python(&mut cmd, &script) {
+                Ok((mut child, job)) => {
                     let stdout_lines = Arc::new(Mutex::new(Vec::<String>::new()));
                     let stderr_lines = Arc::new(Mutex::new(Vec::<String>::new()));
                     let out_bg = Arc::clone(&stdout_lines);
                     let err_bg = Arc::clone(&stderr_lines);
 
-                    let t_out = child.stdout.take().map(|out| {
-                        thread::spawn(move || {
-                            for line in BufReader::new(out).lines().map_while(Result::ok) {
-                                if let Ok(mut buf) = out_bg.lock() {
-                                    buf.push(line);
-                                }
-                            }
-                        })
+                    let t_out = spawn_line_reader(child.stdout.take(), move |line| {
+                        if let Ok(mut buf) = out_bg.lock() {
+                            buf.push(line);
+                        }
                     });
-                    let t_err = child.stderr.take().map(|err| {
-                        thread::spawn(move || {
-                            for line in BufReader::new(err).lines().map_while(Result::ok) {
-                                if let Ok(mut buf) = err_bg.lock() {
-                                    buf.push(line);
-                                }
-                            }
-                        })
+                    let t_err = spawn_line_reader(child.stderr.take(), move |line| {
+                        if let Ok(mut buf) = err_bg.lock() {
+                            buf.push(line);
+                        }
                     });
 
                     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
-                    let mut timed_out = false;
-                    let exit_status = loop {
-                        match child.try_wait() {
-                            Ok(Some(st)) => break Ok(st),
-                            Ok(None) => {
-                                if Instant::now() >= deadline {
-                                    timed_out = true;
-                                    let _ = child.kill();
-                                    break child.wait();
-                                }
-                                thread::sleep(Duration::from_millis(50));
-                            }
-                            Err(e) => break Err(e),
-                        }
-                    };
+                    let wait_result = wait_for_child(&mut child, deadline, None);
                     #[cfg(windows)]
-                    drop(_job);
-                    if let Some(t) = t_out {
-                        let _ = t.join();
-                    }
-                    if let Some(t) = t_err {
-                        let _ = t.join();
-                    }
+                    drop(job);
+                    #[cfg(not(windows))]
+                    let _ = job;
+                    let reader_deadline = Instant::now() + Duration::from_secs(5);
+                    let _ = join_reader_before(t_out, reader_deadline);
+                    let _ = join_reader_before(t_err, reader_deadline);
 
                     let out_vec = stdout_lines.lock().map(|g| g.clone()).unwrap_or_default();
                     let err_vec = stderr_lines.lock().map(|g| g.clone()).unwrap_or_default();
@@ -2172,13 +2378,18 @@ pub fn run_ai_self_test_async(args_json: String) -> impl Future<Output = String>
                         .collect();
                     let saw_ok = out_vec.iter().any(|l| l.trim() == "SELF_TEST_OK");
 
-                    if timed_out {
-                        let raw = format!("self-test subprocess timed out after {timeout_secs}s");
-                        let (code, msg) = translate_rife_error(&raw);
-                        make_err(code, msg, &raw, &steps)
-                    } else {
-                        match exit_status {
-                            Ok(st) if st.success() && saw_ok => {
+                    match wait_result {
+                        Ok(ChildWaitOutcome::TimedOut) => {
+                            let raw = format!("self-test subprocess timed out after {timeout_secs}s");
+                            let (code, msg) = translate_rife_error(&raw);
+                            make_err(code, msg, &raw, &steps)
+                        }
+                        Ok(ChildWaitOutcome::Cancelled) => {
+                            let raw = "self-test subprocess cancelled";
+                            let (code, msg) = translate_rife_error(raw);
+                            make_err(code, msg, raw, &steps)
+                        }
+                        Ok(ChildWaitOutcome::Exited(st)) if st.success() && saw_ok => {
                                 if backend == ResolvedBackend::Vsncnn {
                                     *VERIFIED_NCNN.lock().unwrap_or_else(|e| e.into_inner()) =
                                         Some(script);
@@ -2206,8 +2417,8 @@ pub fn run_ai_self_test_async(args_json: String) -> impl Future<Output = String>
                                     "elapsedMs": started.elapsed().as_millis() as u64,
                                 })
                                 .to_string()
-                            }
-                            Ok(st) => {
+                        }
+                        Ok(ChildWaitOutcome::Exited(st)) => {
                                 let raw = if st.code().is_none() {
                                     format!("subprocess crashed by signal ({st})")
                                 } else if err_vec.is_empty() {
@@ -2226,12 +2437,11 @@ pub fn run_ai_self_test_async(args_json: String) -> impl Future<Output = String>
                                 };
                                 let (code, msg) = translate_rife_error(&raw);
                                 make_err(code, msg, &raw, &steps)
-                            }
-                            Err(err) => {
-                                let raw = format!("wait self-test subprocess failed: {err}");
-                                let (code, msg) = translate_rife_error(&raw);
-                                make_err(code, msg, &raw, &steps)
-                            }
+                        }
+                        Err(err) => {
+                            let raw = format!("wait self-test subprocess failed: {err}");
+                            let (code, msg) = translate_rife_error(&raw);
+                            make_err(code, msg, &raw, &steps)
                         }
                     }
                 }
@@ -2249,7 +2459,10 @@ pub fn run_ai_self_test_async(args_json: String) -> impl Future<Output = String>
             waker.wake();
         }
     });
-    PrewarmFuture { state }
+    PrewarmFuture {
+        state,
+        cancel: None,
+    }
 }
 
 pub fn is_copy_back_hwdec(hwdec: &str) -> bool {
@@ -2405,6 +2618,140 @@ pub unsafe fn apply_rife_command(handle: *mut mpv_handle, args: &JsonValue) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prewarm_progress_exposes_stage_identifier_and_legacy_label() {
+        let progress = PrewarmProgress {
+            state: "running".to_owned(),
+            backend: "vstrt".to_owned(),
+            stage: PrewarmStage::CompilingTensorrt,
+            started_at: None,
+            elapsed_secs: 12,
+            logs: vec!["Building engine".to_owned()],
+            error: String::new(),
+        };
+        let parsed: JsonValue =
+            serde_json::from_str(&prewarm_progress_json(&progress, 12)).expect("valid json");
+        assert_eq!(parsed["stageId"], "compilingTensorrt");
+        assert_eq!(parsed["stage"], "正在编译 1080p TensorRT 引擎…");
+        assert_eq!(parsed["elapsedSecs"], 12);
+        assert_eq!(parsed["logs"][0], "Building engine");
+
+        let idle: JsonValue =
+            serde_json::from_str(&prewarm_progress_json(&PrewarmProgress::default(), 0))
+                .expect("valid json");
+        assert_eq!(idle["stageId"], "idle");
+        assert_eq!(idle["stage"], "");
+        assert_eq!(PrewarmStage::Starting.id(), "starting");
+        assert_eq!(PrewarmStage::CompilingOpenvino.id(), "compilingOpenvino");
+        assert_eq!(PrewarmStage::Done.id(), "done");
+        assert_eq!(PrewarmStage::Failed.id(), "failed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watched_prewarm_subprocess_times_out_reaps_readers_and_can_restart() {
+        use std::process::{Command, Stdio};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let spawn_silent_block = || {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "exec sleep 30"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            configure_isolated_command(&mut cmd);
+            cmd.spawn().expect("spawn silent child")
+        };
+
+        // Controlled blocking stand-in: no output, never exits by itself.
+        let mut child = spawn_silent_block();
+        let out_pipe = spawn_line_reader(child.stdout.take(), |_| {});
+        let err_pipe = spawn_line_reader(child.stderr.take(), |_| {});
+        let started = Instant::now();
+        let outcome = wait_for_child(
+            &mut child,
+            Instant::now() + Duration::from_millis(150),
+            None,
+        )
+        .expect("wait timed out child");
+        assert!(matches!(outcome, ChildWaitOutcome::TimedOut));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(join_reader_before(
+            out_pipe,
+            Instant::now() + Duration::from_secs(2)
+        ));
+        assert!(join_reader_before(
+            err_pipe,
+            Instant::now() + Duration::from_secs(2)
+        ));
+        assert!(child.try_wait().expect("try_wait after reap").is_some());
+
+        // Cancellation follows the same reaping path.
+        let mut cancel_child = spawn_silent_block();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_signal = Arc::clone(&cancel);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            cancel_signal.store(true, Ordering::Release);
+        });
+        let cancel_started = Instant::now();
+        let cancelled = wait_for_child(
+            &mut cancel_child,
+            Instant::now() + Duration::from_secs(5),
+            Some(cancel.as_ref()),
+        )
+        .expect("wait cancelled child");
+        assert!(matches!(cancelled, ChildWaitOutcome::Cancelled));
+        assert!(cancel_started.elapsed() < Duration::from_secs(2));
+        assert!(cancel_child
+            .try_wait()
+            .expect("try_wait cancelled child")
+            .is_some());
+
+        // A second run after timeout/cancel works and preserves stderr diagnostics.
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "printf 'PREWARM_OK\\n'; printf 'last diagnostic\\n' >&2",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        configure_isolated_command(&mut cmd);
+        let mut restarted = cmd.spawn().expect("spawn restarted child");
+        let stdout_lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let stderr_tail = Arc::new(Mutex::new(Vec::<String>::new()));
+        let out_bg = Arc::clone(&stdout_lines);
+        let err_bg = Arc::clone(&stderr_tail);
+        let out_pipe = spawn_line_reader(restarted.stdout.take(), move |line| {
+            out_bg.lock().expect("stdout lock").push(line);
+        });
+        let err_pipe = spawn_line_reader(restarted.stderr.take(), move |line| {
+            push_stderr_tail(&err_bg, &line);
+        });
+        let outcome = wait_for_child(
+            &mut restarted,
+            Instant::now() + Duration::from_secs(5),
+            None,
+        )
+        .expect("wait restarted child");
+        assert!(matches!(outcome, ChildWaitOutcome::Exited(st) if st.success()));
+        assert!(join_reader_before(
+            out_pipe,
+            Instant::now() + Duration::from_secs(2)
+        ));
+        assert!(join_reader_before(
+            err_pipe,
+            Instant::now() + Duration::from_secs(2)
+        ));
+        assert_eq!(
+            stdout_lines.lock().expect("stdout lock").as_slice(),
+            ["PREWARM_OK"]
+        );
+        assert_eq!(
+            stderr_tail.lock().expect("stderr lock").as_slice(),
+            ["last diagnostic"]
+        );
+    }
 
     #[test]
     fn missing_runtime_never_selects_system_python() {

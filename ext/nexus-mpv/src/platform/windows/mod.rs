@@ -321,7 +321,7 @@ fn session(
         ctx,
     )?;
     observe_playback(handle);
-    let pending = Arc::new(Mutex::new(None));
+    let pending = Arc::new(Mutex::new(PendingAfterLoads::default()));
     let sessions = Arc::new(Mutex::new(HashMap::new()));
     let mut client = HandlePtr::new(handle);
     if !external {

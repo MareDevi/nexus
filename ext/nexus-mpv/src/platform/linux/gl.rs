@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use crate::playback::{
-    DEFAULT_CACHE_MAX_MB, HandlePtr, LoadRequest, PostLoadSelection, SessionTag,
+    DEFAULT_CACHE_MAX_MB, HandlePtr, LoadRequest, PendingAfterLoads, SessionTag,
     apply_load_request_raw, demuxer_cache_limits, parse_load_request, parse_shader_list,
     run_mpv_event_loop, sanitize_cache_max_mb,
 };
@@ -64,7 +64,7 @@ struct MpvLiveState {
     update_cb_ctx: *mut UpdateCallbackCtx,
     alive: Arc<AtomicBool>,
     event_thread: Option<JoinHandle<()>>,
-    pending_after_load: Arc<Mutex<Option<PostLoadSelection>>>,
+    pending_after_load: Arc<Mutex<PendingAfterLoads>>,
     sessions: Arc<Mutex<HashMap<i64, SessionTag>>>,
 }
 
@@ -365,7 +365,7 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         client.initial_shaders = initial_shaders;
     }
     let handle_arc = Arc::new(client);
-    let pending_after_load = Arc::new(Mutex::new(None));
+    let pending_after_load = Arc::new(Mutex::new(PendingAfterLoads::default()));
 
     let event_handle = Arc::clone(&handle_arc);
     let event_alive = Arc::clone(&alive);

@@ -135,6 +135,77 @@ pub(crate) struct PostLoadSelection {
     pub external_subtitles: Vec<ExternalSubtitle>,
 }
 
+#[derive(Clone, Debug)]
+struct PendingAfterLoad {
+    tag: SessionTag,
+    selection: PostLoadSelection,
+}
+
+/// Pending post-load track/subtitle selections bound to their load identity.
+/// Unconsumed entries are discarded on replacement, failure, and END_FILE so a
+/// delayed FILE_LOADED from an older playlist entry cannot consume new choices.
+#[derive(Default, Debug)]
+pub(crate) struct PendingAfterLoads {
+    by_entry: HashMap<i64, PendingAfterLoad>,
+    fallback: Option<PendingAfterLoad>,
+}
+
+impl PendingAfterLoads {
+    fn clear_for_new_load(&mut self) {
+        self.by_entry.clear();
+        self.fallback = None;
+    }
+
+    fn stage(&mut self, entry_id: Option<i64>, tag: SessionTag, selection: PostLoadSelection) {
+        let pending = PendingAfterLoad { tag, selection };
+        match entry_id {
+            Some(entry_id) => {
+                self.fallback = None;
+                self.by_entry.insert(entry_id, pending);
+            }
+            None => {
+                self.fallback = Some(pending);
+            }
+        }
+    }
+
+    fn take(&mut self, entry_id: Option<i64>, tag: SessionTag) -> Option<PostLoadSelection> {
+        if let Some(entry_id) = entry_id {
+            if let Some(pending) = self.by_entry.get(&entry_id) {
+                if pending.tag == tag {
+                    return self.by_entry.remove(&entry_id).map(|pending| pending.selection);
+                }
+                // Entry ids can be reused after replacement; never hand a newer
+                // tag's selection to a delayed event for an older load.
+                return None;
+            }
+            if self.fallback.as_ref().is_some_and(|pending| pending.tag == tag) {
+                return self.fallback.take().map(|pending| pending.selection);
+            }
+            return None;
+        }
+        if self
+            .fallback
+            .as_ref()
+            .is_some_and(|pending| pending.tag == tag)
+        {
+            return self.fallback.take().map(|pending| pending.selection);
+        }
+        None
+    }
+
+    fn remove_entry(&mut self, entry_id: i64, tag: SessionTag) {
+        self.by_entry.remove(&entry_id);
+        if self
+            .fallback
+            .as_ref()
+            .is_some_and(|pending| pending.tag == tag)
+        {
+            self.fallback = None;
+        }
+    }
+}
+
 pub(crate) fn parse_shader_list(value: Option<&JsonValue>) -> Vec<String> {
     match value {
         Some(JsonValue::Array(arr)) => arr
@@ -517,13 +588,19 @@ fn clear_trailing_playlist(h: *mut mpv_handle) {
 }
 pub(crate) fn apply_load_request_raw(
     client: &HandlePtr,
-    pending_after_load: &Arc<Mutex<Option<PostLoadSelection>>>,
+    pending_after_load: &Arc<Mutex<PendingAfterLoads>>,
     sessions: &Arc<Mutex<HashMap<i64, SessionTag>>>,
     req: &LoadRequest,
     ctx: &ComponentContext,
 ) {
     let handle = client.raw;
     let _ = unsafe { mpv::set_http_header_fields(handle, &req.headers) };
+
+    // A new load replaces the previous one; old pending selections must not
+    // leak into the replacement even if the new load fails.
+    if let Ok(mut pending) = pending_after_load.lock() {
+        pending.clear_for_new_load();
+    }
 
     if let Some(start) = req.start_seconds
         && start > 0.5
@@ -542,16 +619,9 @@ pub(crate) fn apply_load_request_raw(
         return;
     }
 
-    if let Ok(mut slot) = pending_after_load.lock() {
-        *slot = Some(PostLoadSelection {
-            audio_track: req.audio_track,
-            subtitle_track: req.subtitle_track.clone(),
-            external_subtitles: req.external_subtitles.clone(),
-        });
-    }
-
     // START_FILE can arrive before the command returns. Associate the playlist
-    // entry while the consumer waits, so a late END_FILE keeps the old tag.
+    // entry and its post-load selection while the consumer waits, so a late
+    // END_FILE keeps the old tag and FILE_LOADED only sees its own entry.
     let mut sessions_guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
     client.gate.begin(tag, req.paused);
     record(Event::new("mpv.load", tag.diagnostic_id).with_message("mpv 开始加载媒体"));
@@ -566,10 +636,23 @@ pub(crate) fn apply_load_request_raw(
         drop(sessions_guard);
         client.gate.cancel(Some(tag));
         ctx.emit("error", error_payload("loadFailed", &err, tag));
-    } else if let Some(id) = unsafe { mpv::get_property_str(handle, "playlist/0/id") }
-        .and_then(|id| id.parse::<i64>().ok())
-    {
-        sessions_guard.insert(id, tag);
+    } else {
+        let entry_id = unsafe { mpv::get_property_str(handle, "playlist/0/id") }
+            .and_then(|id| id.parse::<i64>().ok());
+        if let Ok(mut pending) = pending_after_load.lock() {
+            pending.stage(
+                entry_id,
+                tag,
+                PostLoadSelection {
+                    audio_track: req.audio_track,
+                    subtitle_track: req.subtitle_track.clone(),
+                    external_subtitles: req.external_subtitles.clone(),
+                },
+            );
+        }
+        if let Some(id) = entry_id {
+            sessions_guard.insert(id, tag);
+        }
     }
 }
 
@@ -611,7 +694,7 @@ pub(crate) fn run_mpv_event_loop(
     handle: Arc<HandlePtr>,
     alive: Arc<AtomicBool>,
     ctx: ComponentContext,
-    pending_after_load: Arc<Mutex<Option<PostLoadSelection>>>,
+    pending_after_load: Arc<Mutex<PendingAfterLoads>>,
     sessions: Arc<Mutex<HashMap<i64, SessionTag>>>,
 ) {
     run_mpv_event_loop_inner(handle, alive, ctx, pending_after_load, sessions);
@@ -622,7 +705,7 @@ pub(crate) fn run_mpv_event_loop(
     handle: Arc<HandlePtr>,
     alive: Arc<AtomicBool>,
     ctx: ComponentContext,
-    pending_after_load: Arc<Mutex<Option<PostLoadSelection>>>,
+    pending_after_load: Arc<Mutex<PendingAfterLoads>>,
     sessions: Arc<Mutex<HashMap<i64, SessionTag>>>,
     output: OutputTracker,
 ) {
@@ -640,7 +723,7 @@ fn run_mpv_event_loop_inner(
     handle: Arc<HandlePtr>,
     alive: Arc<AtomicBool>,
     ctx: ComponentContext,
-    pending_after_load: Arc<Mutex<Option<PostLoadSelection>>>,
+    pending_after_load: Arc<Mutex<PendingAfterLoads>>,
     sessions: Arc<Mutex<HashMap<i64, SessionTag>>>,
     #[cfg(target_os = "linux")] mut output: OutputTracker,
 ) {
@@ -824,9 +907,11 @@ fn run_mpv_event_loop_inner(
                     handle.gate.arm(state.render_generation);
                 }
                 record(Event::new("mpv.loaded", current_tag.diagnostic_id));
-                if let Ok(mut slot) = pending_after_load.lock()
-                    && let Some(sel) = slot.take()
-                {
+                let selection = pending_after_load
+                    .lock()
+                    .ok()
+                    .and_then(|mut pending| pending.take(current, current_tag));
+                if let Some(sel) = selection {
                     if let Some(aid) = sel.audio_track {
                         let s = aid.to_string();
                         let _ = unsafe { mpv::set_property_str(handle.raw, "aid", &s) };
@@ -887,6 +972,9 @@ fn run_mpv_event_loop_inner(
                         .ok()
                         .and_then(|mut map| map.remove(&end.playlist_entry_id))
                         .unwrap_or_default();
+                    if let Ok(mut pending) = pending_after_load.lock() {
+                        pending.remove_entry(end.playlist_entry_id, ended);
+                    }
                     if end.error < 0 {
                         let detail = mpv::error_message(end.error);
                         record(
@@ -1335,6 +1423,84 @@ mod load_tests {
         assert_eq!(error["loadGeneration"], 3);
         assert_eq!(error["code"], "playbackInterrupted");
         assert_eq!(error["detail"], "eof");
+    }
+
+    #[test]
+    fn delayed_old_file_loaded_cannot_take_new_selection() {
+        let old_tag = SessionTag {
+            diagnostic_id: 1,
+            load_generation: 1,
+            ..SessionTag::default()
+        };
+        let new_tag = SessionTag {
+            diagnostic_id: 2,
+            load_generation: 2,
+            ..SessionTag::default()
+        };
+        let old_selection = PostLoadSelection {
+            audio_track: Some(1),
+            subtitle_track: Some("old-sub".to_owned()),
+            external_subtitles: Vec::new(),
+        };
+        let new_selection = PostLoadSelection {
+            audio_track: Some(2),
+            subtitle_track: Some("new-sub".to_owned()),
+            external_subtitles: vec![ExternalSubtitle {
+                url: "new.srt".to_owned(),
+                title: Some("New".to_owned()),
+                lang: Some("eng".to_owned()),
+                select: true,
+            }],
+        };
+        let mut pending = PendingAfterLoads::default();
+        pending.stage(Some(101), old_tag, old_selection);
+        pending.clear_for_new_load();
+        pending.stage(Some(102), new_tag, new_selection.clone());
+
+        // Delayed FILE_LOADED for the replaced entry has no selection and must
+        // leave the new entry's choices untouched.
+        assert!(pending.take(Some(101), old_tag).is_none());
+        let applied = pending
+            .take(Some(102), new_tag)
+            .expect("new selection must remain");
+        assert_eq!(applied.audio_track, Some(2));
+        assert_eq!(applied.subtitle_track.as_deref(), Some("new-sub"));
+        assert_eq!(applied.external_subtitles.len(), 1);
+        assert_eq!(applied.external_subtitles[0].url, "new.srt");
+        assert!(pending.take(Some(102), new_tag).is_none());
+
+        // Same entry id with an older tag also cannot steal the new selection.
+        let mut pending = PendingAfterLoads::default();
+        pending.stage(Some(7), new_tag, new_selection);
+        assert!(pending.take(Some(7), old_tag).is_none());
+        assert!(pending.take(Some(7), new_tag).is_some());
+    }
+
+    #[test]
+    fn pending_selection_is_cleared_on_replace_and_end_file() {
+        let tag = SessionTag {
+            diagnostic_id: 5,
+            load_generation: 9,
+            ..SessionTag::default()
+        };
+        let selection = PostLoadSelection {
+            audio_track: Some(4),
+            subtitle_track: None,
+            external_subtitles: Vec::new(),
+        };
+        let mut pending = PendingAfterLoads::default();
+        pending.stage(Some(11), tag, selection.clone());
+        pending.clear_for_new_load();
+        assert!(pending.take(Some(11), tag).is_none());
+
+        pending.stage(Some(12), tag, selection.clone());
+        pending.remove_entry(12, tag);
+        assert!(pending.take(Some(12), tag).is_none());
+
+        // Unbound fallback is also cleaned up by tag on END_FILE.
+        pending.stage(None, tag, selection);
+        pending.remove_entry(12, tag);
+        assert!(pending.take(None, tag).is_none());
     }
 
     #[test]
