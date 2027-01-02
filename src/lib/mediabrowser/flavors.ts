@@ -34,6 +34,7 @@ export interface MediaBrowserFlavor {
   readonly pathPrefix: string;
   readonly supportsHideFromResume: boolean;
   readonly supportsMediaSegments: boolean;
+  readonly supportsNativeLyrics: boolean;
   buildAuthHeaders(deviceId: string, deviceName: string, token?: string): Record<string, string>;
   verifyProductName(productName?: string): void;
   buildDirectPlayUrl(
@@ -41,6 +42,16 @@ export interface MediaBrowserFlavor {
     params: {
       itemId: string;
       mediaSourceId: string;
+      deviceId: string;
+      token: string;
+      playSessionId?: string;
+    },
+  ): string;
+  buildAudioDirectPlayUrl(
+    baseUrl: string,
+    params: {
+      itemId: string;
+      mediaSourceId?: string;
       deviceId: string;
       token: string;
       playSessionId?: string;
@@ -102,6 +113,7 @@ const EMBY_FLAVOR: MediaBrowserFlavor = {
   pathPrefix: "/emby",
   supportsHideFromResume: true,
   supportsMediaSegments: false,
+  supportsNativeLyrics: false,
   buildAuthHeaders(deviceId, deviceName, token) {
     const headers: Record<string, string> = {
       "X-Emby-Authorization": buildMediaBrowserAuthValue(deviceId, deviceName, token),
@@ -128,6 +140,20 @@ const EMBY_FLAVOR: MediaBrowserFlavor = {
     }
     return `${baseUrl}/emby/Videos/${encodeURIComponent(itemId)}/stream?${params.toString()}`;
   },
+  buildAudioDirectPlayUrl(baseUrl, { itemId, mediaSourceId, deviceId, token, playSessionId }) {
+    const params = new URLSearchParams({
+      Static: "true",
+      DeviceId: deviceId,
+      api_key: token,
+    });
+    if (mediaSourceId) {
+      params.set("MediaSourceId", mediaSourceId);
+    }
+    if (playSessionId) {
+      params.set("PlaySessionId", playSessionId);
+    }
+    return `${baseUrl}/emby/Audio/${encodeURIComponent(itemId)}/stream?${params.toString()}`;
+  },
   buildExternalSubtitleUrl(baseUrl, { itemId, mediaSourceId, streamIndex, codec, token }) {
     const ext = sanitizeSubExt(codec);
     const params = new URLSearchParams({ api_key: token });
@@ -140,6 +166,7 @@ const JELLYFIN_FLAVOR: MediaBrowserFlavor = {
   pathPrefix: "",
   supportsHideFromResume: false,
   supportsMediaSegments: true,
+  supportsNativeLyrics: true,
   buildAuthHeaders(deviceId, deviceName, token) {
     return {
       Authorization: buildMediaBrowserAuthValue(deviceId, deviceName, token),
@@ -161,6 +188,20 @@ const JELLYFIN_FLAVOR: MediaBrowserFlavor = {
       params.set("playSessionId", playSessionId);
     }
     return `${baseUrl}/Videos/${encodeURIComponent(itemId)}/stream?${params.toString()}`;
+  },
+  buildAudioDirectPlayUrl(baseUrl, { itemId, mediaSourceId, deviceId, token, playSessionId }) {
+    const params = new URLSearchParams({
+      static: "true",
+      deviceId,
+      api_key: token,
+    });
+    if (mediaSourceId) {
+      params.set("mediaSourceId", mediaSourceId);
+    }
+    if (playSessionId) {
+      params.set("playSessionId", playSessionId);
+    }
+    return `${baseUrl}/Audio/${encodeURIComponent(itemId)}/stream?${params.toString()}`;
   },
   buildExternalSubtitleUrl(baseUrl, { itemId, mediaSourceId, streamIndex, codec, deliveryUrl, token }) {
     const cleanDelivery = deliveryUrl?.trim();

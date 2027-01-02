@@ -6,6 +6,7 @@
 //! - `platform::linux`: Wayland DMA-BUF/HDR subsurface (`gpu-next` + `wl-proxy`) and GTK4 GL fallback
 //! - `platform::windows`: D3D11 + DirectComposition surface with HDR10 and Dolby Vision mapping
 
+mod audio;
 pub(crate) mod danmaku;
 mod mpv;
 #[cfg(any(target_os = "linux", windows))]
@@ -19,6 +20,7 @@ use nsh_core::prelude::*;
 #[native_module("nexus-mpv")]
 fn native(registry: &mut Registry) {
     registry.module::<MpvInfo>();
+    registry.module::<audio::MpvAudio>();
 }
 
 /// Runtime probe for the linked `libmpv` playback engine.
