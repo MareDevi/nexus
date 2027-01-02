@@ -120,6 +120,11 @@ function App() {
   const musicOverlayPlaylistError = signal<string | null>(null);
   const musicOverlayPlaylistCreating = signal(false);
 
+  const showMiniDock = computed(() => screen() !== "player" && Boolean(currentTrack()));
+  const showNowPlaying = computed(
+    () => screen() !== "player" && Boolean(currentTrack()) && nowPlayingOpen(),
+  );
+
   function openSettingsScreen() {
     const current = screen();
     if (current === "settings") {
@@ -642,7 +647,7 @@ function App() {
         </View>
       ) : null}
 
-      {screen() !== "player" && Boolean(currentTrack()) ? (
+      {showMiniDock() ? (
         <MusicMiniDock
           track={currentTrack()}
           coverUrl={currentMusicCoverUrl()}
@@ -671,7 +676,7 @@ function App() {
         />
       ) : null}
 
-      {screen() !== "player" && Boolean(currentTrack()) && nowPlayingOpen() ? (
+      {showNowPlaying() ? (
         <NowPlayingOverlay
           track={currentTrack()}
           coverUrl={currentMusicCoverUrl()}
