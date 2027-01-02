@@ -8,6 +8,7 @@ import { transition } from "../../theme/motion";
 interface DiscGroup {
   disc: number;
   tracks: MusicTrack[];
+  startIndex: number;
 }
 
 function groupTracksByDisc(tracks: MusicTrack[]): DiscGroup[] {
@@ -21,9 +22,14 @@ function groupTracksByDisc(tracks: MusicTrack[]): DiscGroup[] {
     if (bucket) bucket.push(track);
     else buckets.set(disc, [track]);
   }
+  let startIndex = 0;
   return Array.from(buckets.entries())
     .sort((a, b) => a[0] - b[0])
-    .map(([disc, groupTracks]) => ({ disc, tracks: groupTracks }));
+    .map(([disc, groupTracks]) => {
+      const group: DiscGroup = { disc, tracks: groupTracks, startIndex };
+      startIndex += groupTracks.length;
+      return group;
+    });
 }
 
 function trackArtistLine(track: MusicTrack): string {
@@ -35,19 +41,36 @@ function trackArtistLine(track: MusicTrack): string {
   return track.AlbumArtist ?? "";
 }
 
+function trackAlbumArtistLine(track: MusicTrack): string {
+  const albumArtists = track.AlbumArtists?.map((artist) => artist?.Name).filter(Boolean) ?? [];
+  if (albumArtists.length > 0) return albumArtists.join(", ");
+  return (track.AlbumArtist ?? "").trim();
+}
+
+function uniformArtistLine(tracks: MusicTrack[]): string {
+  const names = new Set<string>();
+  for (const track of tracks) {
+    const line = trackArtistLine(track).trim();
+    if (line) names.add(line);
+    if (names.size > 1) return "";
+  }
+  return names.size === 1 ? Array.from(names)[0]! : "";
+}
+
 function formatTrackDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return "00:00";
+  if (!Number.isFinite(seconds) || seconds <= 0) return "0:00";
   const total = Math.floor(seconds);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
   const pad = (n: number) => String(n).padStart(2, "0");
-  return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
 }
 
 export interface MusicTrackListProps {
   tracks: MusicTrack[];
   currentTrackId?: string | null;
+  albumArtist?: string;
   onPlay: (track: MusicTrack) => void;
   onToggleFavorite?: (track: MusicTrack, favorite: boolean) => void;
   onPlayNext?: (track: MusicTrack) => void;
@@ -59,35 +82,34 @@ export interface MusicTrackListProps {
 export function MusicTrackList(props: MusicTrackListProps) {
   const groups = () => groupTracksByDisc(props.tracks);
 
-  const isCompilation = () => {
-    const names = new Set<string>();
+  const albumArtistLine = () => {
+    const provided = props.albumArtist?.trim();
+    if (provided) return provided;
     for (const track of props.tracks) {
-      const artist = trackArtistLine(track);
-      if (artist) names.add(artist);
-      if (names.size > 1) return true;
+      const line = trackAlbumArtistLine(track);
+      if (line) return line;
     }
-    return false;
+    return uniformArtistLine(props.tracks);
   };
 
-  const renderTrackRow = (track: MusicTrack) => {
+  const renderTrackRow = (track: MusicTrack, rowIndex: number) => {
     const trackId = track.Id;
     const isCurrent = () => props.currentTrackId === trackId;
     const isFavorite = Boolean(track.UserData?.IsFavorite);
-    const artistLine = trackArtistLine(track);
+    const artistLine = trackArtistLine(track).trim();
+    const showArtist = Boolean(artistLine) && artistLine !== albumArtistLine();
     const trackNumber =
       typeof track.IndexNumber === "number" && Number.isFinite(track.IndexNumber)
-        ? String(track.IndexNumber).padStart(2, "0")
-        : "—";
+        ? String(track.IndexNumber)
+        : String(rowIndex + 1);
+    const rowClass = isCurrent()
+      ? "flex-row items-center gap-2 rounded-lg bg-secondary/70 px-3 py-2 hover:bg-secondary/70"
+      : `flex-row items-center gap-2 rounded-lg px-3 py-2 hover:bg-secondary/50 ${
+          rowIndex % 2 === 0 ? "bg-secondary/25" : "bg-transparent"
+        }`;
 
     return (
-      <View
-        class={
-          isCurrent()
-            ? "flex-row items-center gap-2 rounded-lg border border-primary/40 bg-secondary/70 px-3 py-2"
-            : "flex-row items-center gap-2 rounded-lg border border-transparent px-3 py-2 hover:bg-secondary/50"
-        }
-        style={transition("colors, opacity")}
-      >
+      <View class={rowClass} style={transition("colors, opacity")}>
         <View
           class={
             isCurrent()
@@ -103,7 +125,7 @@ export function MusicTrackList(props: MusicTrackListProps) {
           accessibilityLabel={t("music.playTrack", { title: track.Name })}
           onPress={() => props.onPlay(track)}
         >
-          <Text class="w-8 shrink-0 text-right tabular-nums text-xs text-muted-foreground">
+          <Text class="w-6 shrink-0 text-right tabular-nums text-xs text-muted-foreground">
             {trackNumber}
           </Text>
           <View class="flex-1 min-w-0 gap-0.5">
@@ -117,18 +139,16 @@ export function MusicTrackList(props: MusicTrackListProps) {
             >
               {track.Name}
             </Text>
-            {isCompilation() && artistLine ? (
+            {showArtist ? (
               <Text class="text-xs text-muted-foreground line-clamp-1">{artistLine}</Text>
             ) : null}
           </View>
-          <Text class="w-12 shrink-0 text-right tabular-nums text-xs text-muted-foreground">
-            {formatTrackDuration(ticksToSeconds(track.RunTimeTicks))}
-          </Text>
         </View>
 
         <View class="shrink-0 flex-row items-center gap-0.5">
           {props.onToggleFavorite ? (
             <Button
+              class="rounded-full"
               style={transition("colors, opacity, transform")}
               icon="heart"
               variant={isFavorite ? "secondary" : "ghost"}
@@ -140,6 +160,7 @@ export function MusicTrackList(props: MusicTrackListProps) {
           ) : null}
           {props.onPlayNext ? (
             <Button
+              class="rounded-full"
               style={transition("colors, opacity, transform")}
               icon="forward"
               variant="ghost"
@@ -150,6 +171,7 @@ export function MusicTrackList(props: MusicTrackListProps) {
           ) : null}
           {props.onAppendToQueue ? (
             <Button
+              class="rounded-full"
               style={transition("colors, opacity, transform")}
               icon="gallery-vertical-end"
               variant="ghost"
@@ -160,6 +182,7 @@ export function MusicTrackList(props: MusicTrackListProps) {
           ) : null}
           {props.onAddToPlaylist ? (
             <Button
+              class="rounded-full"
               style={transition("colors, opacity, transform")}
               icon="plus"
               variant="ghost"
@@ -170,6 +193,7 @@ export function MusicTrackList(props: MusicTrackListProps) {
           ) : null}
           {props.onRemoveFromPlaylist ? (
             <Button
+              class="rounded-full"
               style={transition("colors, opacity, transform")}
               icon="trash-2"
               variant="ghost"
@@ -179,6 +203,9 @@ export function MusicTrackList(props: MusicTrackListProps) {
             />
           ) : null}
         </View>
+        <Text class="w-12 shrink-0 text-right font-mono tabular-nums text-xs text-muted-foreground">
+          {formatTrackDuration(ticksToSeconds(track.RunTimeTicks))}
+        </Text>
       </View>
     );
   };
@@ -197,7 +224,9 @@ export function MusicTrackList(props: MusicTrackListProps) {
                 {t("music.discNumber", { number: group.disc })}
               </Text>
             ) : null}
-            {group.tracks.map(renderTrackRow)}
+            {group.tracks.map((track, localIndex) =>
+              renderTrackRow(track, group.startIndex + localIndex),
+            )}
           </View>
         ))
       )}

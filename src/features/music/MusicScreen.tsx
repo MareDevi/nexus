@@ -9,9 +9,11 @@ import type {
   MusicPlaylist,
   MusicTrack,
 } from "../../lib/mediabrowser/music";
+import { ticksToSeconds } from "../../lib/mediabrowser/playback";
 import { uiLayout } from "../../theme/layout";
 import { cardFeedback, contentMotion, reducedMotion, transition } from "../../theme/motion";
 import { musicIcons } from "./MusicMiniDock";
+import { MusicMeshBackdrop } from "./MusicMeshBackdrop";
 import { MusicPlaylistDialog } from "./MusicPlaylistDialog";
 import { MusicTrackList } from "./MusicTrackList";
 import {
@@ -67,6 +69,9 @@ const SUB_TABS: readonly MusicSubTab[] = [
   "playlists",
   "favorites",
 ];
+
+const META_PILL_CLASS =
+  "rounded-full border border-border/40 bg-secondary/50 px-2.5 py-0.5 text-xs text-foreground/80";
 
 function subTabLabel(tab: MusicSubTab): string {
   if (tab === "albums") return t("music.albums");
@@ -177,6 +182,12 @@ export function MusicScreen() {
     return musicImageUrl(itemId, tag, selectedMusicServer()?.server);
   }
 
+  function detailCoverUrl(detail: ActiveMusicDetail): string | null {
+    if (detail.kind === "album") return coverFor(detail.album.Id, detail.album.ImageTags?.Primary);
+    if (detail.kind === "artist") return coverFor(detail.artist.Id, detail.artist.ImageTags?.Primary);
+    return coverFor(detail.playlist.Id, detail.playlist.ImageTags?.Primary);
+  }
+
   function serverTriggerLabel(): string {
     const entry = selectedMusicServer();
     if (!entry) return t("music.library");
@@ -187,6 +198,13 @@ export function MusicScreen() {
 
   function openAddToPlaylist(track: MusicTrack) {
     playlistDialogTrackIds.set([track.Id]);
+    playlistDialogError.set(null);
+    playlistDialogOpen.set(true);
+  }
+
+  function openAddTracksToPlaylist(list: MusicTrack[]) {
+    if (list.length === 0) return;
+    playlistDialogTrackIds.set(list.map((track) => track.Id));
     playlistDialogError.set(null);
     playlistDialogOpen.set(true);
   }
@@ -395,10 +413,12 @@ export function MusicScreen() {
     list: MusicTrack[],
     onPlay: (track: MusicTrack) => void,
     onRemoveFromPlaylist?: (track: MusicTrack) => void,
+    albumArtist?: string,
   ) {
     return (
       <MusicTrackList
         tracks={list}
+        albumArtist={albumArtist}
         currentTrackId={currentTrack()?.itemId}
         onPlay={onPlay}
         onToggleFavorite={(track) => void toggleTrackFavorite(track, sourceServerId())}
@@ -667,24 +687,87 @@ export function MusicScreen() {
       return detail.playlist.Name;
     };
 
-    const subtitle = () => {
-      if (detail.kind === "album") return albumSubtitle(detail.album);
-      if (detail.kind === "artist") return artistSubtitle(detail.artist);
-      return playlistSubtitle(detail.playlist);
-    };
-
-    const cover = () => {
-      if (detail.kind === "album") {
-        return coverFor(detail.album.Id, detail.album.ImageTags?.Primary);
-      }
-      if (detail.kind === "artist") {
-        return coverFor(detail.artist.Id, detail.artist.ImageTags?.Primary);
-      }
-      return coverFor(detail.playlist.Id, detail.playlist.ImageTags?.Primary);
-    };
+    const detailItem =
+      detail.kind === "album"
+        ? detail.album
+        : detail.kind === "artist"
+          ? detail.artist
+          : detail.playlist;
+    const albumArtistRef =
+      detail.kind === "album"
+        ? detail.album.AlbumArtists?.[0] ?? detail.album.ArtistItems?.[0]
+        : undefined;
+    const artistName =
+      detail.kind === "album"
+        ? albumArtistRef?.Name ?? albumArtistLine(detail.album)
+        : detail.kind === "playlist"
+          ? t("music.playlists")
+          : "";
+    const artistId =
+      detail.kind === "album"
+        ? albumArtistRef?.Id ?? detail.album.AlbumArtistIds?.[0]
+        : undefined;
+    const overview = typeof detailItem.Overview === "string" ? detailItem.Overview.trim() : "";
 
     const detailTracks = () =>
       detail.kind === "artist" ? detail.topTracks : detail.tracks;
+
+    const trackCount = () => {
+      const loaded = detailTracks().length;
+      if (loaded > 0) return loaded;
+      if (detail.kind === "album") return detail.album.ChildCount ?? 0;
+      if (detail.kind === "playlist") return detail.playlist.ChildCount ?? 0;
+      return detail.artist.SongCount ?? 0;
+    };
+
+    const totalMinutes = () => {
+      let seconds = 0;
+      for (const track of detailTracks()) {
+        seconds += ticksToSeconds(track.RunTimeTicks);
+      }
+      return Math.round(seconds / 60);
+    };
+
+    const metaPills = () => {
+      const pills: string[] = [];
+      const genre = detailItem.Genres?.find((entry) => Boolean(entry && entry.trim()));
+      if (genre) pills.push(genre);
+      if (typeof detailItem.ProductionYear === "number" && detailItem.ProductionYear > 0) {
+        pills.push(String(detailItem.ProductionYear));
+      }
+      if (detail.kind === "artist") {
+        if (typeof detail.artist.AlbumCount === "number" && detail.artist.AlbumCount > 0) {
+          pills.push(t("music.albumsCount", { count: detail.artist.AlbumCount }));
+        }
+        if (typeof detail.artist.SongCount === "number" && detail.artist.SongCount > 0) {
+          pills.push(t("music.tracksCount", { count: detail.artist.SongCount }));
+        }
+        return pills;
+      }
+      const count = trackCount();
+      const minutes = totalMinutes();
+      const summary = [
+        count > 0 ? t("music.tracksCount", { count }) : "",
+        minutes > 0 ? t("library.minutes", { minutes }) : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      if (summary) pills.push(summary);
+      return pills;
+    };
+
+    const footerText = () => {
+      if (detail.kind !== "album") return "";
+      const parts: string[] = [];
+      if (typeof detail.album.ProductionYear === "number" && detail.album.ProductionYear > 0) {
+        parts.push(String(detail.album.ProductionYear));
+      }
+      const count = trackCount();
+      if (count > 0) parts.push(t("music.tracksCount", { count }));
+      const minutes = totalMinutes();
+      if (minutes > 0) parts.push(t("library.minutes", { minutes }));
+      return parts.join(" · ");
+    };
 
     const playAll = () => {
       const serverId = sourceServerId();
@@ -723,21 +806,26 @@ export function MusicScreen() {
                   <Text class="text-sm text-muted-foreground">{t("music.noTracks")}</Text>
                 </View>
               ) : (
-                renderTrackList(detail.topTracks, (track) => {
-                  const index = detail.topTracks.findIndex((item) => item.Id === track.Id);
-                  void playAlbumAt(
-                    detail.topTracks,
-                    Math.max(0, index),
-                    sourceServerId(),
-                  );
-                })
+                renderTrackList(
+                  detail.topTracks,
+                  (track) => {
+                    const index = detail.topTracks.findIndex((item) => item.Id === track.Id);
+                    void playAlbumAt(
+                      detail.topTracks,
+                      Math.max(0, index),
+                      sourceServerId(),
+                    );
+                  },
+                  undefined,
+                  detail.artist.Name,
+                )
               )}
             </View>
           </View>
         );
       }
 
-      return renderTrackList(
+      const list = renderTrackList(
         detail.tracks,
         (track) => {
           const index = detail.tracks.findIndex((item) => item.Id === track.Id);
@@ -756,61 +844,132 @@ export function MusicScreen() {
               );
             }
           : undefined,
+        detail.kind === "album" ? albumArtistLine(detail.album) : undefined,
       );
+      if (detail.kind === "album") {
+        return (
+          <View class="w-full gap-2">
+            {list}
+            {footerText() ? (
+              <View class="gap-0.5 pt-4">
+                <Text class="text-xs text-muted-foreground/70 tabular-nums">{footerText()}</Text>
+              </View>
+            ) : null}
+          </View>
+        );
+      }
+      return list;
     };
 
     return (
       <View class="w-full gap-6">
-        <View class="w-full flex-row flex-wrap items-center justify-between gap-4">
+        <View class="w-full">
           <Button
-            style={transition()}
-            label={t("common.back")}
+            class="rounded-full"
+            style={transition("colors, opacity, transform")}
             icon="chevron-left"
             variant="ghost"
-            size="sm"
+            size="icon-sm"
+            accessibilityLabel={t("common.back")}
             onPress={closeMusicDetail}
           />
-          <View class="flex-row items-center gap-2">
-            <Button
-              style={transition()}
-              label={t("music.play")}
-              icon={musicIcons.play}
-              variant="default"
-              size="sm"
-              disabled={detailTracks().length === 0}
-              onPress={playAll}
-            />
-            <Button
-              style={transition()}
-              label={t("music.shuffle")}
-              icon={musicIcons.shuffle}
-              variant="secondary"
-              size="sm"
-              disabled={detailTracks().length === 0}
-              onPress={shuffleAll}
-            />
-          </View>
         </View>
 
-        <View class="w-full flex-row flex-wrap items-end gap-6">
+        <View class="w-full flex-row flex-wrap items-end gap-8">
           <View
-            class="items-center justify-center overflow-hidden rounded-2xl border border-border bg-secondary"
+            class="shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border/40 bg-secondary shadow-2xl"
             style={{
               width: uiLayout.music.screen.detailCoverSize,
               height: uiLayout.music.screen.detailCoverSize,
             }}
           >
-            {cover() ? (
-              <Image src={cover()!} class="w-full h-full object-cover" />
+            {detailCoverUrl(detail) ? (
+              <Image src={detailCoverUrl(detail)!} class="w-full h-full object-cover" />
             ) : (
-              <Text class="text-5xl text-muted-foreground">♪</Text>
+              <Text class="text-6xl text-muted-foreground">♪</Text>
             )}
           </View>
-          <View class="flex-1 min-w-0 gap-2">
-            <Text class="text-2xl font-semibold text-foreground line-clamp-2">{title()}</Text>
-            {subtitle() ? (
-              <Text class="text-sm text-muted-foreground line-clamp-1">{subtitle()}</Text>
+
+          <View class="flex-1 min-w-0 justify-end gap-3">
+            <View class="gap-1.5">
+              <Text class="text-5xl font-bold tracking-tight text-foreground line-clamp-2">
+                {title()}
+              </Text>
+              {artistName ? (
+                artistId ? (
+                  <View class="w-full flex-row">
+                    <View
+                      class="flex-row items-center gap-1 hover:opacity-80 active:opacity-60"
+                      style={transition("opacity")}
+                      role="button"
+                      focusable
+                      accessibilityLabel={artistName}
+                      onPress={() =>
+                        void openArtistDetail(
+                          { Id: artistId, Name: artistName, Type: "MusicArtist" },
+                          sourceServerId(),
+                        )
+                      }
+                    >
+                      <Text class="text-base font-semibold text-foreground/90 line-clamp-1">
+                        {artistName}
+                      </Text>
+                    </View>
+                  </View>
+                ) : (
+                  <Text class="text-base font-semibold text-foreground/90 line-clamp-1">
+                    {artistName}
+                  </Text>
+                )
+              ) : null}
+            </View>
+
+            {metaPills().length > 0 ? (
+              <View class="flex-row flex-wrap items-center gap-2">
+                <Each of={metaPills()} key={(pill) => pill}>
+                  {(pill) => <Text class={META_PILL_CLASS}>{pill()}</Text>}
+                </Each>
+              </View>
             ) : null}
+
+            {overview ? (
+              <Text class="text-xs text-foreground/65 leading-relaxed line-clamp-2">
+                {overview}
+              </Text>
+            ) : null}
+
+            <View class="flex-row flex-wrap items-center gap-2 pt-1">
+              <Button
+                class="rounded-full px-6"
+                style={transition("colors, opacity, transform")}
+                label={t("music.play")}
+                icon={musicIcons.play}
+                variant="default"
+                disabled={detailTracks().length === 0}
+                onPress={playAll}
+              />
+              <Button
+                class="rounded-full px-5"
+                style={transition("colors, opacity, transform")}
+                label={t("music.shuffle")}
+                icon={musicIcons.shuffle}
+                variant="secondary"
+                disabled={detailTracks().length === 0}
+                onPress={shuffleAll}
+              />
+              {!isPlaylistReadOnly() ? (
+                <Button
+                  class="ml-auto rounded-full"
+                  style={transition("colors, opacity, transform")}
+                  icon="plus"
+                  variant="ghost"
+                  size="icon-sm"
+                  accessibilityLabel={t("music.addToPlaylist")}
+                  disabled={detailTracks().length === 0}
+                  onPress={() => openAddTracksToPlaylist(detailTracks())}
+                />
+              ) : null}
+            </View>
           </View>
         </View>
 
@@ -821,6 +980,18 @@ export function MusicScreen() {
 
   return (
     <View class="flex-1 bg-background" style={{ flex: 1 }}>
+      {activeMusicDetail() ? (
+        <View
+          class="absolute inset-0 overflow-hidden"
+          style={{
+            position: "absolute",
+            pointerEvents: "none",
+            maskImage: uiLayout.music.screen.detailBackdropMask,
+          }}
+        >
+          <MusicMeshBackdrop coverUrl={detailCoverUrl(activeMusicDetail()!)} />
+        </View>
+      ) : null}
       <Scroll
         class="flex-1"
         smoothWheel

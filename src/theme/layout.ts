@@ -157,7 +157,9 @@ export const uiLayout = {
       cardMinWidth: 152,
       contentBottom: 32,
       dockClearance: 132,
-      detailCoverSize: 176,
+      detailCoverSize: 240,
+      detailBackdropMask:
+        "linear-gradient(to bottom, rgba(0,0,0,1) 0%, rgba(0,0,0,1) 46%, rgba(0,0,0,0) 86%, rgba(0,0,0,0) 100%)",
       searchWidth: 224,
       sortWidth: 144,
       serverMenuWidth: 260,
