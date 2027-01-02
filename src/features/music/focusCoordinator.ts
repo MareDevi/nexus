@@ -1,7 +1,7 @@
 import type { MediaFocusOwner } from "./types";
 
 export interface MediaFocusCallbacks {
-  pauseMusic(): Promise<void> | void;
+  pauseMusic(): Promise<boolean> | boolean;
   pauseVideo?: () => Promise<void> | void;
   onFocusChanged(owner: MediaFocusOwner): void;
 }
@@ -9,6 +9,7 @@ export interface MediaFocusCallbacks {
 export interface AcquireVideoFocusResult {
   owner: MediaFocusOwner;
   pausedMusic: boolean;
+  pauseFailed: boolean;
 }
 
 export interface ReleaseVideoFocusResult {
@@ -73,19 +74,32 @@ export class MediaFocusCoordinator {
 
   async acquireVideoFocus(): Promise<AcquireVideoFocusResult> {
     if (this.owner === "video") {
-      return { owner: "video", pausedMusic: false };
+      return { owner: "video", pausedMusic: false, pauseFailed: false };
     }
 
     let pausedMusic = false;
     if (this.owner === "music") {
-      await this.callbacks.pauseMusic();
+      let paused = false;
+      try {
+        paused = (await this.callbacks.pauseMusic()) === true;
+      } catch {
+        paused = false;
+      }
+      if (!paused) {
+        // Do not commit focus or mark music suspended when pause was not confirmed.
+        return { owner: this.owner, pausedMusic: false, pauseFailed: true };
+      }
       this.musicSuspended = true;
       pausedMusic = true;
     }
 
     this.owner = "video";
     this.callbacks.onFocusChanged("video");
-    return { owner: "video", pausedMusic };
+    return { owner: "video", pausedMusic, pauseFailed: false };
+  }
+
+  notifyMusicPauseFailed(): void {
+    this.musicSuspended = false;
   }
 
   releaseVideoFocus(): ReleaseVideoFocusResult {

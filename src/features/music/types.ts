@@ -3,6 +3,7 @@ export type RepeatMode = "off" | "all" | "one";
 export interface MusicQueueItem {
   queueEntryId: string;
   sourceId: string;
+  userId?: string;
   itemId: string;
   name: string;
   artists: string[];
