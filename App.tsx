@@ -2,6 +2,7 @@ import { watchWindowsUpdates } from "./src/features/settings/WindowsUpdate";
 import {
   activeLibraryViews,
   hasAnyVideoLibrary,
+  isMusicLibraryView,
   registerSourceTeardown,
 } from "./src/lib/emby/store";
 import { featuredItem } from "./src/features/media/catalog";
@@ -114,10 +115,18 @@ function App() {
   const searchBackScreen = signal<"shell" | "detail">("shell");
   const settingsBackScreen = signal<Exclude<AppScreen, "player" | "settings">>("shell");
   const route = signal<TopRoute>("home");
+  const activeServerHasMusic = computed(() =>
+    activeLibraryViews().some((view) => isMusicLibraryView(view)),
+  );
+  const showMusicTab = computed(() =>
+    effectiveBrowseScope().mode === "all"
+      ? hasAnyMusicLibrary()
+      : activeServerHasMusic(),
+  );
   const pureMusicOnly = computed(
     () =>
       effectiveBrowseScope().mode !== "all" &&
-      hasAnyMusicLibrary() &&
+      activeServerHasMusic() &&
       activeLibraryViews().length > 0 &&
       !hasAnyVideoLibrary(),
   );
@@ -544,7 +553,7 @@ function App() {
             showBack
             onBack={() => screen.set(searchBackScreen())}
             serverName={activeServer()?.name ?? null}
-            showMusic={hasAnyMusicLibrary()}
+            showMusic={showMusicTab()}
             pureMusicOnly={pureMusicOnly()}
             onNavigate={handleNavigate}
             onServerSwitched={handleServerActivated}
@@ -576,7 +585,7 @@ function App() {
               screen.set(detailBackScreen());
             }}
             serverName={activeServer()?.name ?? null}
-            showMusic={hasAnyMusicLibrary()}
+            showMusic={showMusicTab()}
             pureMusicOnly={pureMusicOnly()}
             onNavigate={handleNavigate}
             onServerSwitched={handleServerActivated}
@@ -606,7 +615,7 @@ function App() {
             scrollY={route() === "home" ? homeScrollY : libraryScrollY}
             settingsOpen={false}
             serverName={activeServer()?.name ?? null}
-            showMusic={hasAnyMusicLibrary()}
+            showMusic={showMusicTab()}
             pureMusicOnly={pureMusicOnly()}
             onNavigate={handleNavigate}
             onServerSwitched={handleServerActivated}
