@@ -428,6 +428,18 @@ export function changeTrackerSource(sourceId?: string | null): void {
   hydrateTrackerSourceState(sourceId ?? currentServer?.()?.id ?? null);
 }
 
+/** Clears persisted tracker bindings and retry jobs belonging to one source. */
+export function clearTrackerSourceData(sourceId: string): void {
+  if (!sourceId) return;
+  for (const id of TRACKER_ORDER) {
+    trackerPersistence.clearBindingsForTracker(sourceId, id);
+  }
+  trackerPersistence.replaceRetries(sourceId, "[]");
+  if (activeTrackerSourceId === sourceId) {
+    changeTrackerSource(null);
+  }
+}
+
 /** Live tracker entries for the currently viewed DetailScreen item. */
 export const detailTrackerEntries = signal<Partial<Record<TrackerId, TrackerEntryStatus>>>({});
 export const detailTrackerLoading = signal<boolean>(false);

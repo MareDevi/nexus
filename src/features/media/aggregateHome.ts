@@ -467,8 +467,8 @@ export async function runPerServerBudgeted<T>(
     ? new Set(options.onlySourceIds)
     : null;
 
-  const results: Record<string, T> = { ...(options.previousResults ?? {}) };
-  const statuses: Record<string, ServerFetchStatus> = { ...(options.previousStatuses ?? {}) };
+  const results: Record<string, T> = { ...options.previousResults };
+  const statuses: Record<string, ServerFetchStatus> = { ...options.previousStatuses };
 
   const targetsToRun = onlySet
     ? targets.filter((t) => onlySet.has(t.sourceId))

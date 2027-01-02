@@ -53,7 +53,6 @@ export function ServersSection(props: ServersSectionProps) {
           onSwitched={() => props.onServerSwitched()}
           onEditServer={(srv) => props.onEditServer(srv)}
           onAddServer={() => props.onAddServer()}
-          onRemovedActive={() => props.onDisconnected()}
         />
       </View>
     </View>

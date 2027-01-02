@@ -28,6 +28,7 @@ import {
 import {
   bindTrackerRemoteId,
   hydrateTrackerPreferences,
+  hydrateTrackerSourceState,
   saveTrackerTokens,
   updateTrackerAccountConfig,
 } from "../../lib/trackers/store";
@@ -69,7 +70,6 @@ import {
   playerRecoveryState,
   playerSelectedAudioId,
   playerSelectedSubId,
-  playerSeriesEpisodes,
   playerSkipSegments,
   playerSourceUnavailable,
   playerStats,
@@ -830,19 +830,26 @@ test("playback diagnostics emit anonymized sourceId/serverKind/step context with
     expect(stopFailedEv).toBeDefined();
     expect(unavailableEv).toBeDefined();
     expect(resolveFailedEv).toBeDefined();
+    if (!infoEv || !routeSwitchEv || !unavailableEv || !resolveFailedEv) {
+      throw new Error("missing playback diagnostic event");
+    }
 
-    expect((infoEv?.context as Record<string, unknown>).sourceId).toBe(srvId);
-    expect((infoEv?.context as Record<string, unknown>).serverKind).toBe("jellyfin");
-    expect((infoEv?.context as Record<string, unknown>).mediaSourceId).toBe("ms-diag-1");
-    expect((infoEv?.context as Record<string, unknown>).loadGeneration).toBe(1);
+    const infoCtx = infoEv.context as Record<string, unknown>;
+    expect(infoCtx.sourceId).toBe(srvId);
+    expect(infoCtx.serverKind).toBe("jellyfin");
+    expect(infoCtx.mediaSourceId).toBe("ms-diag-1");
+    expect(infoCtx.loadGeneration).toBe(1);
 
-    expect((routeSwitchEv?.context as Record<string, unknown>).sourceId).toBe(srvId);
-    expect((routeSwitchEv?.context as Record<string, unknown>).serverKind).toBe("jellyfin");
-    expect((routeSwitchEv?.context as Record<string, unknown>).loadGeneration).toBe(2);
+    const routeSwitchCtx = routeSwitchEv.context as Record<string, unknown>;
+    expect(routeSwitchCtx.sourceId).toBe(srvId);
+    expect(routeSwitchCtx.serverKind).toBe("jellyfin");
+    expect(routeSwitchCtx.loadGeneration).toBe(2);
 
-    expect((unavailableEv?.context as Record<string, unknown>).mediaSourceId).toBe("ms-missing");
-    expect((resolveFailedEv?.context as Record<string, unknown>).sourceId).toBe("missing-src");
-    expect((resolveFailedEv?.context as Record<string, unknown>).serverKind).toBe("emby");
+    const unavailableCtx = unavailableEv.context as Record<string, unknown>;
+    const resolveFailedCtx = resolveFailedEv.context as Record<string, unknown>;
+    expect(unavailableCtx.mediaSourceId).toBe("ms-missing");
+    expect(resolveFailedCtx.sourceId).toBe("missing-src");
+    expect(resolveFailedCtx.serverKind).toBe("emby");
 
     // Verify no diagnostic payload leaks tokens, signed URLs, streamUrl, headers, or raw URLs
     for (const ev of events) {
@@ -2339,9 +2346,15 @@ test("V15 confirmed pause also routes tracker scrobble through the active task s
       bindings: {},
       retryQueue: [],
     });
+    hydrateTrackerSourceState(srvId);
     updateTrackerAccountConfig("trakt", { enabled: true, clientId: "trakt-cid" });
     saveTrackerTokens("trakt", { accessToken: "{{SECRET_v15trakt}}" });
-    expect(bindTrackerRemoteId("m-v15t", "trakt", "movie:991")).toBe(true);
+    expect(
+      bindTrackerRemoteId("m-v15t", "trakt", "movie:991", {
+        sourceId: srvId,
+        userId: "u-v15t",
+      }),
+    ).toBe(true);
 
     globalThis.fetch = (async (url: string | URL | Request) => {
       scrobbleUrls.push(String(url));
@@ -2397,6 +2410,7 @@ test("V15 confirmed pause also routes tracker scrobble through the active task s
     await stopPlaybackSession();
     resetPlaybackStoreDepsForTest();
     persistActiveSourceRef(null);
+    hydrateTrackerSourceState(null);
     hydrateTrackerPreferences(null);
     if (prevTrakt) SecretStore.setSecret("tracker:trakt:access", prevTrakt);
     else SecretStore.deleteSecret("tracker:trakt:access");

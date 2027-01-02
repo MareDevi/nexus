@@ -18,7 +18,6 @@ import {
   activeMusicDetail,
   addTrackToPlaylistAction,
   albums,
-  artists,
   audioQualityLabel,
   closeMusicPlaylistPicker,
   createPlaylistAction,
@@ -36,13 +35,10 @@ import {
   localizeMusicError,
   musicBrowseError,
   musicBrowseHasMore,
-  musicBrowseLoadingMore,
-  musicBrowseMoreError,
   musicBrowseSnapshot,
   musicBrowseStale,
   musicDetailError,
   musicDiscoveryStates,
-  musicFilterQuery,
   musicFilteredPlaylists,
   musicPlaylistPicker,
   musicServers,
@@ -999,8 +995,9 @@ test("video focus pause failure leaves playback, polling, reporting, and suspens
             },
       );
 
-      await notifyVideoPlaybackStarting();
+      const focus = await notifyVideoPlaybackStarting();
 
+      expect(focus.pauseFailed).toBe(true);
       expect(playbackStatus()).toBe("playing");
       expect(pauseReports).toBe(0);
       engine.setState({ status: "playing", positionSeconds: 12, generationId: generation });
@@ -1037,7 +1034,8 @@ test("video focus pause success and readback confirmation commit paused state", 
       engine.setState({ status: "paused" });
       return false;
     });
-    await notifyVideoPlaybackStarting();
+    const focus = await notifyVideoPlaybackStarting();
+    expect(focus.pauseFailed).toBe(false);
     expect(playbackStatus()).toBe("paused");
     expect(pauseReports).toBe(1);
     notifyVideoPlaybackStopped();

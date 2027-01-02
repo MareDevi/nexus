@@ -317,7 +317,7 @@ function readManualBindingsMap(sourceId: string): Record<string, DanmakuManualBi
       // Fall through to fallback map.
     }
   }
-  return { ...(fallbackBindingsBySource.get(sourceId) ?? {}) };
+  return { ...fallbackBindingsBySource.get(sourceId) };
 }
 
 function writeManualBindingsMap(
@@ -350,7 +350,7 @@ function readOffsetsMap(sourceId: string): Record<string, number> {
       // Fall through to fallback map.
     }
   }
-  return { ...(fallbackOffsetsBySource.get(sourceId) ?? {}) };
+  return { ...fallbackOffsetsBySource.get(sourceId) };
 }
 
 function writeOffsetsMap(sourceId: string, map: Record<string, number>): void {

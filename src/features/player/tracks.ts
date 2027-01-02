@@ -293,10 +293,10 @@ const FORCED_SUB_RE =
   /\b(forced|signs?\s*(?:&|and|\/)\s*songs?|signs?\s*only)\b|强制|強制|仅标牌|僅標牌|标牌字幕|標牌字幕|特效标牌/i;
 
 const SDH_SUB_RE =
-  /\b(sdh|cc|closed\s*captions?|hearing\s*impaired)\b|[\[(]\s*hi\s*[\])]|听障|聽障|隐藏字幕|隱藏字幕/i;
+  /\b(sdh|cc|closed\s*captions?|hearing\s*impaired)\b|[[(]\s*hi\s*[\])]|听障|聽障|隐藏字幕|隱藏字幕/i;
 
 const BILINGUAL_SUB_RE =
-  /双语|雙語|双字|雙字|简英|簡英|繁英|简日|簡日|繁日|中日|中英|简中英|繁中英|简双|繁双|bilingual|dual|\b(?:chs|cht|sc|tc|zh)\s*[+&/\-]\s*(?:eng|en|jpn|ja|jp)\b|\b(?:eng|en|jpn|ja|jp)\s*[+&/\-]\s*(?:chs|cht|sc|tc|zh)\b/i;
+  /双语|雙語|双字|雙字|简英|簡英|繁英|简日|簡日|繁日|中日|中英|简中英|繁中英|简双|繁双|bilingual|dual|\b(?:chs|cht|sc|tc|zh)\s*[+&/-]\s*(?:eng|en|jpn|ja|jp)\b|\b(?:eng|en|jpn|ja|jp)\s*[+&/-]\s*(?:chs|cht|sc|tc|zh)\b/i;
 
 const ZH_HANS_RE =
   /zh[-_]hans|zh[-_]cn|zh[-_]sg|\b(?:chs|gb|sc|hans|simplified)\b|简体|簡體|简中|簡中|简字/i;

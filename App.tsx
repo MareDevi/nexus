@@ -5,6 +5,7 @@ import {
   isMusicLibraryView,
   registerSourceTeardown,
 } from "./src/lib/emby/store";
+import { installDeletedSourceCleanup } from "./src/features/servers/sourceDeletionCleanup";
 
 import { Diagnostics } from "nexus-native";
 import { record } from "./src/lib/diagnostics";
@@ -25,31 +26,32 @@ import { MusicPlaylistDialog } from "./src/features/music/MusicPlaylistDialog";
 import { MusicScreen } from "./src/features/music/MusicScreen";
 import { NowPlayingOverlay } from "./src/features/music/NowPlayingOverlay";
 import {
-  addTrackToPlaylistAction,
   audioQualityLabel,
-  createPlaylistAction,
+  closeMusicPlaylistPicker,
   currentLyrics,
   currentMusicCoverUrl,
   currentTrack,
   cycleRepeatMode,
   durationSeconds,
-  ensurePlaylistsLoaded,
   hasAnyMusicLibrary,
   jumpToQueueEntry,
+  localizeMusicError,
   lyricsLoading,
   musicFocusOwner,
+  musicPlaylistPicker,
   musicServerForSource,
   nowPlayingOpen,
+  openMusicPlaylistPicker,
   playbackError,
   playbackStatus,
   playlistReadOnlyByServer,
-  playlists,
   positionSeconds,
   queueEntries,
   refreshMusicBrowse,
-  refreshMusicDiscovery,
+  refreshMusicDiscoveryAndSync,
   removeQueueEntry,
   repeatMode,
+  retryMusicPlaylistPicker,
   seekMusic,
   selectedMusicServer,
   selectedMusicServerId,
@@ -58,7 +60,8 @@ import {
   skipNext,
   skipPrevious,
   stopMusicSession,
-  syncMusicToActiveServer,
+  submitAddToMusicPlaylist,
+  submitCreateMusicPlaylist,
   togglePlayPause,
   toggleShuffle,
   volume,
@@ -108,10 +111,18 @@ bootstrapAppState();
 hydrateDanmakuPreferences();
 if (activeServer()) {
   void loadHomeFeed();
-  void refreshMusicDiscovery();
+  void refreshMusicDiscoveryAndSync(
+    effectiveBrowseScope().mode !== "all" ? activeServer()?.id ?? null : null,
+  );
 }
 
 type AppScreen = "connect" | "shell" | "search" | "detail" | "player" | "settings";
+
+interface PlaybackRefreshSnapshot {
+  detailId: string | null;
+  detailSource: SourceIdentity | null;
+  detailGeneration: number;
+}
 
 function App() {
   watchWindowsUpdates();
@@ -136,9 +147,6 @@ function App() {
       activeLibraryViews().length > 0 &&
       !hasAnyVideoLibrary(),
   );
-  const musicOverlayPlaylistOpen = signal(false);
-  const musicOverlayPlaylistError = signal<string | null>(null);
-  const musicOverlayPlaylistCreating = signal(false);
   const nowPlayingTab = signal<"lyrics" | "queue">("lyrics");
 
   const showMiniDock = computed(
@@ -201,11 +209,9 @@ function App() {
     route.set("home");
     screen.set("shell");
     void loadHomeFeed(true);
-    void refreshMusicDiscovery().then(() => {
-      if (effectiveBrowseScope().mode !== "all") {
-        syncMusicToActiveServer(activeServer()?.id);
-      }
-    });
+    void refreshMusicDiscoveryAndSync(
+      effectiveBrowseScope().mode !== "all" ? activeServer()?.id ?? null : null,
+    );
   }
 
   effect(() => {
@@ -281,6 +287,7 @@ function App() {
   let detailEntry: "open" | "replace" | "resume" = "open";
   const posterSession = signal(0);
   const playIntent = new PlayIntentGate();
+  let playbackRefreshSeq = 0;
 
   let detachedPlayer: WindowRef | null = null;
   effect(() => Window.get("main")?.on("close", () => {
@@ -289,16 +296,28 @@ function App() {
     void stopPlaybackSession();
   }));
 
-  registerSourceTeardown(() => {
+  function resetSourceUiState() {
     playIntent.invalidate();
+    playbackRefreshSeq++;
     posterSession.update(session => session + 1);
     detailPoster.set(undefined);
     origin = undefined;
     returning = undefined;
     closeDetachedPlayer();
+    resetMediaCaches();
+  }
+
+  registerSourceTeardown(() => {
+    resetSourceUiState();
     void stopPlaybackSession();
     void stopMusicSession();
-    resetMediaCaches();
+  });
+
+  installDeletedSourceCleanup({
+    onActiveRemoved: () => {
+      resetSourceUiState();
+      screen.set("connect");
+    },
   });
 
   function restorePoster(posterRoute: PosterRoute, section: string, itemId: string) {
@@ -319,6 +338,7 @@ function App() {
     targetSource?: SourceIdentity,
     mergedSources?: MergedWorkSource[],
   ) {
+    playbackRefreshSeq++;
     detailEntry = screen() === "detail" ? "replace" : "open";
     if (detailEntry === "open") {
       detailBackScreen.set(screen() === "search" ? "search" : "shell");
@@ -372,6 +392,7 @@ function App() {
 
   function handleNavigate(next: TopRoute) {
     playIntent.invalidate();
+    playbackRefreshSeq++;
     returning = undefined;
     if (next === "settings") {
       openSettingsScreen();
@@ -384,7 +405,11 @@ function App() {
     if (next === "library") void loadLibraryFeed();
     if (next === "favorites") void loadFavoritesFeed();
     if (next === "music") {
-      void (hasAnyMusicLibrary() ? refreshMusicBrowse() : refreshMusicDiscovery());
+      void (hasAnyMusicLibrary()
+        ? refreshMusicBrowse()
+        : refreshMusicDiscoveryAndSync(
+            effectiveBrowseScope().mode !== "all" ? activeServer()?.id ?? null : null,
+          ));
     }
   }
 
@@ -409,8 +434,9 @@ function App() {
     win.on("close", () => {
       if (detachedPlayer !== win) return;
       detachedPlayer = null;
-      void stopPlaybackSession();
-      refreshAfterPlayback(screen());
+      const back = screen();
+      const snapshot = capturePlaybackRefresh(back);
+      scheduleRefreshAfterPlayback(back, snapshot);
     });
   }
 
@@ -418,6 +444,7 @@ function App() {
     item: EmbyMediaItem,
     selection?: PlaybackSelection,
   ) {
+    playbackRefreshSeq++;
     const current = screen();
     if (current !== "player" && desktopAvailable && (detachedPlayer || playbackSeparateWindow())) {
       openDetachedPlayer();
@@ -432,13 +459,49 @@ function App() {
     void startPlaybackSession(item, selection);
   }
 
+  function capturePlaybackRefresh(back: AppScreen): PlaybackRefreshSnapshot {
+    const src = back === "detail" ? detailSource() : null;
+    return {
+      detailId: back === "detail" ? detailItem()?.Id ?? null : null,
+      detailSource: src,
+      detailGeneration: src ? getAccountGeneration(src.sourceId, src.userId) : 0,
+    };
+  }
+
+  function scheduleRefreshAfterPlayback(
+    back: AppScreen,
+    snapshot: PlaybackRefreshSnapshot,
+  ) {
+    const seq = ++playbackRefreshSeq;
+    void stopPlaybackSession().then(() => {
+      if (seq !== playbackRefreshSeq || screen() !== back) return;
+      if (back === "detail") {
+        if (!snapshot.detailId || detailItem()?.Id !== snapshot.detailId) return;
+        if (snapshot.detailSource) {
+          const current = detailSource();
+          if (
+            !current ||
+            current.sourceId !== snapshot.detailSource.sourceId ||
+            current.userId !== snapshot.detailSource.userId ||
+            !isSourceSessionAlive(snapshot.detailSource, snapshot.detailGeneration)
+          ) {
+            return;
+          }
+        }
+      } else if (back === "shell" && route() !== "home") {
+        return;
+      }
+      refreshAfterPlayback(back);
+    });
+  }
+
   function handleExitPlayer() {
     playIntent.invalidate();
-    void stopPlaybackSession();
     const back = returnScreen();
     if (back === "detail") detailEntry = "resume";
+    const snapshot = capturePlaybackRefresh(back);
     screen.set(back);
-    refreshAfterPlayback(back);
+    scheduleRefreshAfterPlayback(back, snapshot);
   }
 
   function refreshAfterPlayback(back: AppScreen) {
@@ -447,43 +510,6 @@ function App() {
       if (currentDetail) void loadMediaDetail(currentDetail.Id, true, detailSource() ?? undefined);
     } else if (back === "shell" && route() === "home") {
       void loadHomeFeed(true);
-    }
-  }
-
-  function closeMusicOverlayPlaylistDialog() {
-    musicOverlayPlaylistOpen.set(false);
-    musicOverlayPlaylistError.set(null);
-  }
-
-  async function addCurrentTrackToSelectedPlaylist(playlistId: string) {
-    const track = currentTrack();
-    if (!track) {
-      closeMusicOverlayPlaylistDialog();
-      return;
-    }
-    await ensurePlaylistsLoaded(track.sourceId);
-    const result = await addTrackToPlaylistAction(playlistId, [track.itemId], track.sourceId);
-    if (result.ok || result.readOnly) {
-      closeMusicOverlayPlaylistDialog();
-    } else {
-      musicOverlayPlaylistError.set(result.error ?? null);
-    }
-  }
-
-  async function createPlaylistForCurrentTrack(name: string) {
-    const track = currentTrack();
-    if (track) await ensurePlaylistsLoaded(track.sourceId);
-    musicOverlayPlaylistCreating.set(true);
-    const result = await createPlaylistAction(
-      name,
-      track ? [track.itemId] : [],
-      track?.sourceId,
-    );
-    musicOverlayPlaylistCreating.set(false);
-    if (result.ok || result.readOnly) {
-      closeMusicOverlayPlaylistDialog();
-    } else {
-      musicOverlayPlaylistError.set(result.error ?? null);
     }
   }
 
@@ -802,9 +828,12 @@ function App() {
             cycleRepeatMode();
           }}
           onAddToPlaylist={() => {
-            musicOverlayPlaylistError.set(null);
-            void ensurePlaylistsLoaded(currentTrack()?.sourceId);
-            musicOverlayPlaylistOpen.set(true);
+            const track = currentTrack();
+            if (!track) return;
+            void openMusicPlaylistPicker(
+              { sourceId: track.sourceId, userId: track.userId },
+              track,
+            );
           }}
           onJumpToEntry={(entry) => void jumpToQueueEntry(entry.queueEntryId)}
           onRemoveEntry={(entry) => void removeQueueEntry(entry.queueEntryId)}
@@ -812,13 +841,15 @@ function App() {
       ) : null}
 
       <MusicPlaylistDialog
-        open={musicOverlayPlaylistOpen()}
-        playlists={playlists()}
-        creating={musicOverlayPlaylistCreating()}
-        error={musicOverlayPlaylistError()}
-        onSelectPlaylist={(playlistId) => void addCurrentTrackToSelectedPlaylist(playlistId)}
-        onCreatePlaylist={createPlaylistForCurrentTrack}
-        onClose={closeMusicOverlayPlaylistDialog}
+        open={musicPlaylistPicker().open}
+        playlists={musicPlaylistPicker().playlists}
+        loading={musicPlaylistPicker().loading}
+        creating={musicPlaylistPicker().submitting}
+        error={localizeMusicError(musicPlaylistPicker().error)}
+        onRetry={() => void retryMusicPlaylistPicker()}
+        onSelectPlaylist={(playlistId) => void submitAddToMusicPlaylist(playlistId)}
+        onCreatePlaylist={(name) => void submitCreateMusicPlaylist(name)}
+        onClose={closeMusicPlaylistPicker}
       />
     </View>
   );

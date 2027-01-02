@@ -1,4 +1,4 @@
-import { normalizeServerUrl } from "../../lib/emby/client";
+import { normalizeServerUrl } from "./client";
 
 export function shouldReauthenticateOnEdit(
   existing: { url: string; username: string },

@@ -19,7 +19,7 @@ import {
   libraryCategoryMappings,
   libraryMappingKey,
   manualCategoryOverrides,
-} from "../media/catalogIndex";
+} from "../media/catalogPreferences";
 import {
   browsePosition,
   libraryServerStatuses,

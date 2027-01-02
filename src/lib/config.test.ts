@@ -1,6 +1,7 @@
 import { expect, test } from "nsh/test";
 import { StateStore } from "nexus-native";
 import {
+  SETTINGS_NS,
   activeHiddenHomeLibraryIds,
   bootstrapAppState,
   exportConfigSnapshot,
@@ -14,8 +15,10 @@ import {
   savedSources,
   saveMediaServer,
   saveSourceRecord,
+  setConfigSettingsWriterForTest,
   setHomeLibraryVisible,
 } from "./config";
+import { reduceAppMotion } from "../theme/store";
 import { deleteCredential, readCredential, readTokenCredential, saveCredential } from "./credentials";
 import { sources } from "../sources";
 import {
@@ -245,6 +248,67 @@ test("playback cache limit sanitizes bounds and persists across app bootstrap", 
     expect(playbackCacheMaxMb()).toBe(512);
   } finally {
     playbackCacheMaxMb.set(DEFAULT_PLAYBACK_CACHE_MAX_MB);
+    persistAppConfig();
+  }
+});
+
+test("StateStore.setSettingsBatch rejects a batch when any entry is invalid without partial writes", () => {
+  const nsA = `test.batch-a-${crypto.randomUUID()}`;
+  const nsB = `test.batch-b-${crypto.randomUUID()}`;
+  try {
+    const ok = StateStore.setSettingsBatch(
+      JSON.stringify([
+        { scope: "global", namespace: nsA, valueJson: JSON.stringify(1) },
+        { scope: "global", namespace: nsB, valueJson: "{invalid" },
+      ]),
+    );
+    expect(ok).toBe(false);
+    expect(StateStore.getSetting("global", nsA)).toBe("");
+    expect(StateStore.getSetting("global", nsB)).toBe("");
+  } finally {
+    StateStore.deleteSetting("global", nsA);
+    StateStore.deleteSetting("global", nsB);
+  }
+});
+
+test("persistAppConfig writes only changed namespaces in one batch and retries after failure", () => {
+  bootstrapAppState();
+  const prevHwdec = playbackHwdec();
+  const prevCache = playbackCacheMaxMb();
+  const prevMotion = reduceAppMotion();
+  const batches: string[][] = [];
+  let fail = false;
+  try {
+    setConfigSettingsWriterForTest((entries) => {
+      batches.push(entries.map((entry) => `${entry.scope}:${entry.namespace}`));
+      if (fail) return false;
+      return StateStore.setSettingsBatch(JSON.stringify(entries));
+    });
+
+    playbackHwdec.set(prevHwdec === "no" ? "auto-safe" : "no");
+    expect(persistAppConfig()).toBe(true);
+    expect(batches).toEqual([[`device:${SETTINGS_NS.playbackLocal}`]]);
+
+    const storedLocal = StateStore.getSetting("device", SETTINGS_NS.playbackLocal);
+    const storedTheme = StateStore.getSetting("global", SETTINGS_NS.theme);
+    playbackCacheMaxMb.set(prevCache + 64);
+    reduceAppMotion.set(!prevMotion);
+    fail = true;
+    expect(persistAppConfig()).toBe(false);
+    expect([...(batches[batches.length - 1] ?? [])].sort()).toEqual(
+      [`device:${SETTINGS_NS.playbackLocal}`, `global:${SETTINGS_NS.theme}`].sort(),
+    );
+    expect(StateStore.getSetting("device", SETTINGS_NS.playbackLocal)).toBe(storedLocal);
+    expect(StateStore.getSetting("global", SETTINGS_NS.theme)).toBe(storedTheme);
+
+    fail = false;
+    expect(persistAppConfig()).toBe(true);
+    expect(batches[batches.length - 1]?.length).toBe(2);
+  } finally {
+    setConfigSettingsWriterForTest(null);
+    playbackHwdec.set(prevHwdec);
+    playbackCacheMaxMb.set(prevCache);
+    reduceAppMotion.set(prevMotion);
     persistAppConfig();
   }
 });

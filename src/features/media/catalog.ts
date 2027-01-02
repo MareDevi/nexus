@@ -13,7 +13,7 @@ import { resolveActiveRouteUrl } from "../../lib/mediabrowser/routes";
 import { sources } from "../../sources";
 import type { SourceIdentity } from "../../sources/catalog";
 import { buildSmartCategoryShelves, type SmartCategoryShelf } from "./aggregateHome";
-import { manualCategoryOverrides } from "./catalogIndex";
+import { manualCategoryOverrides } from "./catalogPreferences";
 import {
   aggregatedHomeCards,
   aggregatedLibraryCards,

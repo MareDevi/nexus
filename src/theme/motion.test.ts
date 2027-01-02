@@ -3,7 +3,6 @@ import { expect, test } from "nsh/test";
 import {
   animateLocalLayout,
   dialogPanelMotion,
-  duration,
   heroDotFillStyle,
   heroDotStyle,
   motionOffset,

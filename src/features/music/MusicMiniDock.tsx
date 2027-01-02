@@ -83,7 +83,7 @@ export interface MusicMiniDockProps {
 export function MusicMiniDock(props: MusicMiniDockProps) {
   const dockEntrance = musicViewTransition();
   const scrubPreview = linkedSignal<number | null>(() => {
-    props.track?.queueEntryId;
+    void props.track?.queueEntryId;
     return null;
   });
 

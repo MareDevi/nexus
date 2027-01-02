@@ -1,7 +1,6 @@
 import { expect, test } from "nsh/test";
 import { StateStore } from "nexus-native";
 import {
-  activeServer,
   multiServerBrowseEnabled,
   persistActiveSourceRef,
   reloadSourcesFromStore,
@@ -221,12 +220,14 @@ test("V02 aggregated home remove-resume and card favorite/played updates merge o
 
   try {
     setMediaCatalogOpenerForTest((resolved) => {
-      const isA = resolved.identity.sourceId === srvAId;
+      const sourceId = resolved.identity.sourceId;
+      const isA = sourceId === srvAId;
+      const isB = sourceId === srvBId;
       return makeCatalog({
         home: async () => ({
-          resume: [isA ? aResume : bResume],
+          resume: isA ? [aResume] : isB ? [bResume] : [],
           nextUp: [],
-          latest: [isA ? aLatest : bLatest],
+          latest: isA ? [aLatest] : isB ? [bLatest] : [],
           shelves: [],
         }),
         list: async () => ({ items: [], nextCursor: null }),
@@ -469,7 +470,6 @@ test("V09 direct play resolves containers to an explicit episode or detail picke
     Type: "Movie",
     MediaSources: [{ Id: "ms-1" }],
   };
-  const series: EmbyMediaItem = { Id: "series-1", Name: "Show", Type: "Series" };
   const ep1: EmbyMediaItem = {
     Id: "ep-1",
     Name: "Ep 1",

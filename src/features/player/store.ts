@@ -3,7 +3,7 @@ import {
   notifyVideoPlaybackStarting,
   notifyVideoPlaybackStopped,
 } from "../music/store";
-import { extractErrorInfo } from "../../lib/logger";
+import { extractErrorInfo, logger } from "../../lib/logger";
 import { StreamTransport } from "nexus-native";
 import { t } from "nsh/i18n";
 import { signal } from "nsh";
@@ -655,6 +655,7 @@ export function setActivePlayerPopover(popover: PlayerPopoverId | null): void {
 
 type PlaybackDiagStep =
   | "resolve-account"
+  | "audio-focus"
   | "playback-info"
   | "resolve-plan"
   | "source-unavailable"
@@ -1585,7 +1586,18 @@ export async function startPlaybackSession(
       return null;
     }
 
-    await notifyVideoPlaybackStarting();
+    const audioFocus = await notifyVideoPlaybackStarting();
+    if (audioFocus.pauseFailed) {
+      logger.warn("playback", "视频抢占时音频暂停未确认，音乐可能仍在播放", {
+        code: "playback.music_pause_failed",
+        context: playbackDiagContext({
+          sourceId: diagSourceId,
+          serverKind: diagServerKind,
+          step: "audio-focus",
+          mediaSourceId: selection?.sourceId,
+        }),
+      });
+    }
     if (generation !== playbackGeneration) return null;
 
     const { session, identity, accountGeneration } = resolved;
@@ -1912,7 +1924,7 @@ export async function retryPreparedPlayback(): Promise<boolean> {
     const unavailable = playerSourceUnavailable();
     const available = unavailable?.availableSourceIds ?? [];
     if (available.length > 0) {
-      selection = { ...(selection ?? {}), sourceId: available[0] };
+      selection = { ...selection, sourceId: available[0] };
     } else {
       return false;
     }

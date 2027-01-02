@@ -6,7 +6,6 @@ import { Button } from "nsh-shadcn";
 import { NexusBrand } from "./NexusBrand";
 import { ServerMenu } from "./ServerMenu";
 
-const sections = ["home", "library", "favorites"] as const;
 export type TopRoute = "home" | "library" | "music" | "favorites" | "settings";
 
 export interface FloatingNavProps {

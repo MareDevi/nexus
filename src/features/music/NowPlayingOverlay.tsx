@@ -151,7 +151,7 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
   const sheet = musicSheetMotion(isOpen);
   const tabContentMotion = musicViewTransition(activeTab);
   const scrubPreview = linkedSignal<number | null>(() => {
-    props.track?.queueEntryId;
+    void props.track?.queueEntryId;
     return null;
   });
 

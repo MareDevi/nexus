@@ -72,7 +72,7 @@ import {
   runPerServerBudgeted,
   type SmartCategoryShelf,
 } from "./aggregateHome";
-import { manualCategoryOverrides } from "./catalogIndex";
+import { manualCategoryOverrides } from "./catalogPreferences";
 import type { SmartCategory } from "./classification";
 import {
   createPaginatorState,
@@ -1283,6 +1283,7 @@ export async function loadMediaDetail(
   }
 
   const { identity, accountGeneration } = resolved;
+  const trackerSource = { sourceId: identity.sourceId, userId: identity.userId };
   const current = () =>
     request === detailRequest && isSourceSessionAlive(identity, accountGeneration);
   detailSource.set(identity);
@@ -1304,7 +1305,7 @@ export async function loadMediaDetail(
   if (mem) {
     detailItem.set(mem.data.item);
     detailFocusEpisodeId.set(focusEpisodeId);
-    void loadDetailTrackerStatuses(mem.data.item);
+    void loadDetailTrackerStatuses(mem.data.item, undefined, trackerSource);
     detailEpisodes.set(mem.data.episodes);
     detailSimilar.set(mem.data.similar);
     hasFullCache = isDetailSnapshotComplete(mem.data);
@@ -1363,7 +1364,7 @@ export async function loadMediaDetail(
         similarLoaded: false,
       });
       loaded = true;
-      void loadDetailTrackerStatuses(item);
+      void loadDetailTrackerStatuses(item, undefined, trackerSource);
       void loadDetailPeerVersions(identity, item, current);
       await Promise.allSettled([
         fetchDetailEpisodes(request, identity, accountGeneration, catalog, item),
@@ -2227,7 +2228,9 @@ export async function toggleDetailPlayed(): Promise<void> {
     if (!ownsFieldWrite(write)) return;
     toast(nextPlayed ? t("library.markedPlayed") : t("library.markedUnplayed"));
     if (nextPlayed) {
-      void syncPlaybackProgressToTrackers(current, 1);
+      void syncPlaybackProgressToTrackers(current, 1, {
+        source: { sourceId: identity.sourceId, userId: identity.userId },
+      });
     }
   } catch (err) {
     if (!isSourceSessionAlive(identity, accountGeneration) || !ownsFieldWrite(write)) return;
@@ -2262,7 +2265,9 @@ export async function markResumeItemPlayed(
     if (!ownsFieldWrite(write)) return;
     toast(t("library.markedPlayed"));
     if (trackerTarget) {
-      void syncPlaybackProgressToTrackers(trackerTarget, 1);
+      void syncPlaybackProgressToTrackers(trackerTarget, 1, {
+        source: { sourceId: identity.sourceId, userId: identity.userId },
+      });
     }
   } catch (err) {
     if (!isSourceSessionAlive(identity, accountGeneration) || !ownsFieldWrite(write)) return;
@@ -2322,7 +2327,9 @@ export async function toggleCardPlayed(
     if (!ownsFieldWrite(write)) return;
     toast(played ? t("library.markedPlayed") : t("library.markedUnplayed"));
     if (played && trackerTarget) {
-      void syncPlaybackProgressToTrackers(trackerTarget, 1);
+      void syncPlaybackProgressToTrackers(trackerTarget, 1, {
+        source: { sourceId: identity.sourceId, userId: identity.userId },
+      });
     }
   } catch (err) {
     if (!isSourceSessionAlive(identity, accountGeneration) || !ownsFieldWrite(write)) return;

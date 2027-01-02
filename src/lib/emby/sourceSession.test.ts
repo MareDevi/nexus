@@ -18,7 +18,7 @@ import {
 } from "../../sources/catalog";
 import { toMediaCard } from "../../sources/emby/catalog";
 import { toJellyfinMediaCard } from "../../sources/jellyfin/catalog";
-import { removeSavedServer } from "./store";
+import { deleteMediaServer } from "./store";
 import {
   getAccountGeneration,
   invalidateAccountGeneration,
@@ -160,7 +160,7 @@ test("resolveSourceSession resolves per-server active route URL and never falls 
   }
 });
 
-test("invalidateAccountGeneration and removeSavedServer mark prior sessions not alive", () => {
+test("invalidateAccountGeneration and deleteMediaServer mark prior sessions not alive", () => {
   const srvId = `test-gen-${crypto.randomUUID()}`;
   const credId = crypto.randomUUID();
 
@@ -199,7 +199,7 @@ test("invalidateAccountGeneration and removeSavedServer mark prior sessions not 
     const gen2 = getAccountGeneration(srvId, "u-gen");
     expect(isSourceSessionAlive({ sourceId: srvId, userId: "u-gen" }, gen2)).toBe(true);
 
-    removeSavedServer(srvId, "emby");
+    deleteMediaServer(srvId, "emby");
     expect(isSourceSessionAlive({ sourceId: srvId, userId: "u-gen" }, gen2)).toBe(false);
     expect(resolveSourceSession({ sourceId: srvId, userId: "u-gen" })).toBeNull();
   } finally {

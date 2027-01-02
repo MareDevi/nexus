@@ -80,6 +80,7 @@ import {
   detailTrackerSaving,
   trackerBindingKey,
   resolveItemTrackerRemoteId,
+  type TrackerSourceIdentity,
 } from "../../lib/trackers/store";
 import {
   detailActions,
@@ -158,16 +159,24 @@ export function DetailScreen(props: DetailScreenProps) {
   const bindSearching = signal<boolean>(false);
   let lastScrolled = false;
 
+  const detailTrackerSource = (): TrackerSourceIdentity | undefined => {
+    const src = detailSource();
+    return src ? { sourceId: src.sourceId, userId: src.userId } : undefined;
+  };
+
   async function handleTrackerSearch(trackerId: TrackerId) {
     const q = bindSearchQuery().trim();
     const target = binding();
-    if (!q || !target || target.id !== trackerId) return;
+    const source = detailTrackerSource();
+    if (!q || !target || target.id !== trackerId || !source) return;
     const version = ++searchVersion;
     const current = () => searchVersion === version && target === binding() &&
-      target.context === detailTrackerContext();
+      target.context === detailTrackerContext() &&
+      detailTrackerSource()?.sourceId === source.sourceId &&
+      detailTrackerSource()?.userId === source.userId;
     bindSearching.set(true);
     try {
-      const results = await searchTrackerForItem(trackerId, q);
+      const results = await searchTrackerForItem(trackerId, q, undefined, source);
       if (!current()) return;
       bindSearchResults.set(results);
       if (results.length === 0) {
@@ -604,7 +613,7 @@ export function DetailScreen(props: DetailScreenProps) {
                 overflow: "hidden",
               }}
             >
-              {Boolean(backdropUrl()) ? (
+              {backdropUrl() ? (
                 <View
                   class="inset-0"
                   style={{
@@ -648,7 +657,7 @@ export function DetailScreen(props: DetailScreenProps) {
                     style={{ width: uiLayout.detail.posterWidth, height: uiLayout.detail.posterHeight }}
                     {...posterTransition(matchingPoster(posterUrl()), "enter")}
                   >
-                    {Boolean(posterUrl()) ? (
+                    {posterUrl() ? (
                       <Image
                         src={posterUrl()!}
                         class="object-cover"
@@ -684,7 +693,7 @@ export function DetailScreen(props: DetailScreenProps) {
                         </Text>
                       ) : null}
 
-                      {Boolean(detailItem()?.Overview) ? (
+                      {detailItem()?.Overview ? (
                         <Text
                           class="text-foreground/75 line-clamp-3"
                           style={{
@@ -734,9 +743,9 @@ export function DetailScreen(props: DetailScreenProps) {
                         <View style={{ position: "relative", ...favAccent.buttonStyle }}>
                           <View style={favAccent.sparkleStyle} />
                           <Button
-                            label={Boolean(detailItem()?.UserData?.IsFavorite) ? t("detail.favorited") : t("detail.favorite")}
+                            label={detailItem()?.UserData?.IsFavorite ? t("detail.favorited") : t("detail.favorite")}
                             icon="heart"
-                            variant={Boolean(detailItem()?.UserData?.IsFavorite) ? "secondary" : "ghost"}
+                            variant={detailItem()?.UserData?.IsFavorite ? "secondary" : "ghost"}
                             size="sm"
                             onPress={() => void handleToggleFavorite()}
                           />
@@ -744,9 +753,9 @@ export function DetailScreen(props: DetailScreenProps) {
                       ) : null}
                       {detailActions().played ? (
                         <Button
-                          label={Boolean(detailItem()?.UserData?.Played) ? t("detail.played") : t("detail.markPlayed")}
+                          label={detailItem()?.UserData?.Played ? t("detail.played") : t("detail.markPlayed")}
                           icon="check"
-                          variant={Boolean(detailItem()?.UserData?.Played) ? "secondary" : "ghost"}
+                          variant={detailItem()?.UserData?.Played ? "secondary" : "ghost"}
                           size="sm"
                           onPress={() => void toggleDetailPlayed()}
                         />
@@ -812,7 +821,7 @@ export function DetailScreen(props: DetailScreenProps) {
                     ) : null}
 
                     <View class="flex-row items-center justify-between gap-3">
-                      {Boolean(episodeSelection().activeEpisode) ? (
+                      {episodeSelection().activeEpisode ? (
                         <Text class="text-xs text-foreground/75">
                           {t("detail.currentEpisode", {
                             episode: activeEpTag() ? `${activeEpTag()} · ` : "",
@@ -823,7 +832,7 @@ export function DetailScreen(props: DetailScreenProps) {
                         <View />
                       )}
                       <View class="flex-row items-center gap-2">
-                        {Boolean(versionEval().decision.selected) ? (
+                        {versionEval().decision.selected ? (
                           <Text class="text-xs text-foreground/70">
                             {[
                               originLabel(versionEval().decision.selectionOrigin),
@@ -1102,7 +1111,7 @@ export function DetailScreen(props: DetailScreenProps) {
                     }
                   >
                     <>
-                    <If when={Boolean(detailEpisodesError())}>
+                    <If when={detailEpisodesError()}>
                       <View class="flex-row items-center gap-3 px-2">
                         <Text class="text-destructive text-xs">{detailEpisodesError()}</Text>
                         <Button
@@ -1174,7 +1183,7 @@ export function DetailScreen(props: DetailScreenProps) {
                               }
                               style={{ width: mediaLayout.poster.episode, height: uiLayout.detail.episodeHeight, position: "relative" }}
                             >
-                              {Boolean(epThumbUrl()) ? (
+                              {epThumbUrl() ? (
                                 <Image
                                   src={epThumbUrl()!}
                                   class="object-cover"
@@ -1284,7 +1293,7 @@ export function DetailScreen(props: DetailScreenProps) {
                               class="rounded-md bg-card overflow-hidden"
                               style={{ width: mediaLayout.poster.person, height: uiLayout.detail.castHeight }}
                             >
-                              {Boolean(portraitUrl()) ? (
+                              {portraitUrl() ? (
                                 <Image
                                   src={portraitUrl()!}
                                   class="object-cover"
@@ -1315,7 +1324,7 @@ export function DetailScreen(props: DetailScreenProps) {
                               >
                                 {person().Name}
                               </Text>
-                              {Boolean(person().Role) ? (
+                              {person().Role ? (
                                 <Text
                                   class="text-muted-foreground line-clamp-1"
                                   style={{ fontSize: uiLayout.detail.castRoleSize }}
@@ -1369,7 +1378,7 @@ export function DetailScreen(props: DetailScreenProps) {
                 class="border-l border-border pl-8 gap-6"
                 style={{ width: 300 }}
               >
-                {Boolean(mediaStreams().activeSource) ? (
+                {mediaStreams().activeSource ? (
                   <View class="gap-3">
                     <Text class="text-muted-foreground font-semibold text-xs">
                       {t("detail.mediaSpecs")}
@@ -1449,13 +1458,13 @@ export function DetailScreen(props: DetailScreenProps) {
                   </View>
                 ) : null}
 
-                {Boolean(mediaStreams().activeSource) ? <Separator /> : null}
+                {mediaStreams().activeSource ? <Separator /> : null}
 
                 <View class="gap-3">
                   <Text class="text-muted-foreground font-semibold" style={{ fontSize: 12 }}>
                     {t("detail.productionInfo")}
                   </Text>
-                  {Boolean(credits().directors) ? (
+                  {credits().directors ? (
                     <View style={{ gap: uiLayout.detail.infoRowGap }}>
                       <Text class="text-muted-foreground" style={{ fontSize: uiLayout.detail.infoLabelSize }}>
                         {t("detail.director")}
@@ -1475,7 +1484,7 @@ export function DetailScreen(props: DetailScreenProps) {
                       </Text>
                     </View>
                   ) : null}
-                  {Boolean(detailItem()?.Genres && detailItem()!.Genres!.length > 0) ? (
+                  {detailItem()?.Genres && detailItem()!.Genres!.length > 0 ? (
                     <View style={{ gap: uiLayout.detail.infoRowGap }}>
                       <Text class="text-muted-foreground" style={{ fontSize: uiLayout.detail.infoLabelSize }}>
                         {t("detail.genres")}
@@ -1534,15 +1543,16 @@ export function DetailScreen(props: DetailScreenProps) {
                       };
                       const boundId = () => {
                         const item = detailItem();
-                        return item ? resolveItemTrackerRemoteId(item, id) : null;
+                        return item ? resolveItemTrackerRemoteId(item, id, detailTrackerSource()) : null;
                       };
                       const openEditor = () => {
                         const item = detailItem();
-                        if (item) edit.set(beginTrackerEdit(item, id));
+                        const source = detailTrackerSource();
+                        if (item && source) edit.set(beginTrackerEdit(item, id, source));
                       };
                       const openBinding = () => {
                         const item = detailItem();
-                        if (!item) return;
+                        if (!item || !detailTrackerSource()) return;
                         batch(() => {
                           binding.set({ id, context: detailTrackerContext() });
                           bindSearching.set(false);
@@ -1723,9 +1733,15 @@ export function DetailScreen(props: DetailScreenProps) {
                                                 return;
                                               }
                                               binding.set(null);
-                                              if (!bindTrackerRemoteId(bKey(), id, c.remoteId)) return;
+                                              const source = detailTrackerSource();
+                                              if (
+                                                !source ||
+                                                !bindTrackerRemoteId(bKey(), id, c.remoteId, source)
+                                              ) {
+                                                return;
+                                              }
                                               toast(t("detail.boundToast", { tracker: adapter.displayName, title: c.title }));
-                                              void loadDetailTrackerStatuses(item);
+                                              void loadDetailTrackerStatuses(item, undefined, source);
                                             }}
                                           />
                                         )}

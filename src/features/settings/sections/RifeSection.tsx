@@ -16,6 +16,7 @@ import {
   isRifePackReady,
   packInstallStatus,
   prewarmRifeEngine,
+  prewarmStageLabel,
   prewarmStatus,
   refreshPackInstallStatus,
   refreshPrewarmStatus,
@@ -330,7 +331,7 @@ export function RifeSection() {
                 </Text>
                 <Text class="text-xs text-muted-foreground">
                   {rifePrewarming() || prewarmStatus().state === "running"
-                    ? prewarmStatus().stage || t("rife.precaching")
+                    ? prewarmStageLabel(prewarmStatus()) || t("rife.precaching")
                     : t("rife.precachePromptDesc", {
                         backend: backendDisplayName(activeBackend()),
                       })}

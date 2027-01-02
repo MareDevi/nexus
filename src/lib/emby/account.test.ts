@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { shouldReauthenticateOnEdit } from "./serverEdit";
+import { shouldReauthenticateOnEdit } from "./account";
 
 test("shouldReauthenticateOnEdit skips re-auth when only renaming without changing credentials", () => {
   const existing = {

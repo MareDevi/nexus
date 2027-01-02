@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 import { saveMediaServer } from "../../lib/config";
 import { deleteCredential, saveCredential } from "../../lib/credentials";
-import { removeSavedServer } from "../../lib/emby/store";
+import { deleteMediaServer } from "../../lib/emby/store";
 import { resetAccountGenerations } from "../../lib/emby/sourceSession";
 import { resetRouteRuntimeState } from "../../lib/mediabrowser/routes";
 import { detailEpisodes, detailSource } from "../media/store";
@@ -172,7 +172,7 @@ test("playerSeriesEpisodes loads once per series, switches via playEpisodeFromLi
     await stopPlaybackSession();
     resetPlaybackStoreDepsForTest();
     deleteCredential(credId);
-    removeSavedServer(srvId);
+    deleteMediaServer(srvId);
     resetRouteRuntimeState();
     resetAccountGenerations();
   }

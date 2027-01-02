@@ -1,4 +1,5 @@
 import { signal } from "nsh";
+import { t, type TranslationKey } from "nsh/i18n";
 import { MpvInfo } from "nexus-mpv";
 import { AiPackManager } from "nexus-native";
 import { logger } from "../../lib/logger";
@@ -86,6 +87,7 @@ export interface PrewarmStatus {
   state: PrewarmPhase;
   backend: string;
   stage: string;
+  stageId: string;
   elapsedSecs: number;
   logs: string[];
   error: string;
@@ -95,10 +97,25 @@ const DEFAULT_PREWARM_STATUS: PrewarmStatus = {
   state: "idle",
   backend: "",
   stage: "",
+  stageId: "",
   elapsedSecs: 0,
   logs: [],
   error: "",
 };
+
+const PREWARM_STAGE_LABEL_KEYS: Record<string, TranslationKey> = {
+  idle: "rife.prewarmStageIdle",
+  starting: "rife.prewarmStageStarting",
+  compilingTensorrt: "rife.prewarmStageCompilingTensorrt",
+  compilingOpenvino: "rife.prewarmStageCompilingOpenvino",
+  done: "rife.prewarmStageDone",
+  failed: "rife.prewarmStageFailed",
+};
+
+export function prewarmStageLabel(status: Pick<PrewarmStatus, "stage" | "stageId">): string {
+  const key = status.stageId ? PREWARM_STAGE_LABEL_KEYS[status.stageId] : undefined;
+  return key ? t(key) : status.stage;
+}
 
 export type TaskRifeOverrideReason = "sustained-frame-drops" | "backend-unavailable";
 
@@ -531,6 +548,7 @@ export function parsePrewarmStatus(rawJson: string): PrewarmStatus {
       state,
       backend: typeof obj.backend === "string" ? obj.backend : "",
       stage: typeof obj.stage === "string" ? obj.stage : "",
+      stageId: typeof obj.stageId === "string" ? obj.stageId : "",
       elapsedSecs:
         typeof obj.elapsedSecs === "number" && Number.isFinite(obj.elapsedSecs)
           ? Math.max(0, Math.floor(obj.elapsedSecs))

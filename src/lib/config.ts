@@ -43,7 +43,7 @@ import {
   hydrateClassificationOverrides,
   snapshotClassificationOverrides,
   type ClassificationOverridesSnapshot,
-} from "../features/media/catalogIndex";
+} from "../features/media/catalogPreferences";
 import {
   hydrateVersionSelections,
   snapshotVersionSelections,
@@ -123,6 +123,27 @@ export function setTmdbEnrichmentEnabled(enabled: boolean): boolean {
   return true;
 }
 
+export interface SettingBatchWriteEntry {
+  scope: SyncScope;
+  namespace: string;
+  valueJson: string;
+}
+
+type SettingsBatchWriter = (entries: readonly SettingBatchWriteEntry[]) => boolean;
+
+let settingsBatchWriter: SettingsBatchWriter = (entries) =>
+  StateStore.setSettingsBatch(JSON.stringify(entries));
+const persistedSettings = new Map<string, string>();
+
+function settingStorageKey(scope: SyncScope, namespace: string): string {
+  return `${scope}\u0000${namespace}`;
+}
+
+export function setConfigSettingsWriterForTest(writer: SettingsBatchWriter | null): void {
+  settingsBatchWriter =
+    writer ?? ((entries) => StateStore.setSettingsBatch(JSON.stringify(entries)));
+}
+
 function readJsonSetting<T>(scope: SyncScope, namespace: string): T | null {
   const raw = StateStore.getSetting(scope, namespace);
   if (!raw) return null;
@@ -134,7 +155,10 @@ function readJsonSetting<T>(scope: SyncScope, namespace: string): T | null {
 }
 
 function writeJsonSetting(scope: SyncScope, namespace: string, value: unknown): boolean {
-  return StateStore.setSetting(scope, namespace, JSON.stringify(value));
+  const json = JSON.stringify(value);
+  const ok = StateStore.setSetting(scope, namespace, json);
+  if (ok) persistedSettings.set(settingStorageKey(scope, namespace), json);
+  return ok;
 }
 
 function readJsonSourceSetting<T>(sourceId: string, namespace: string): T | null {
@@ -297,29 +321,63 @@ export function reloadSourcesFromStore(): SourceRecord[] {
   return records;
 }
 
-export function persistAppConfig(): boolean {
+function buildAppConfigEntries(): SettingBatchWriteEntry[] {
   const deviceId = deviceIdSignal() || DeviceInfo.generateDeviceId();
   if (!deviceIdSignal()) deviceIdSignal.set(deviceId);
-  const ok =
-    writeJsonSetting("global", SETTINGS_NS.locale, language()) &&
-    writeJsonSetting("global", SETTINGS_NS.theme, snapshotThemePreferences()) &&
-    writeJsonSetting("global", SETTINGS_NS.playbackCommon, snapshotCommonPlaybackPreferences()) &&
-    writeJsonSetting("device", SETTINGS_NS.playbackLocal, snapshotLocalPlaybackPreferences()) &&
-    writeJsonSetting("device", SETTINGS_NS.playbackRife, snapshotRifePreferences()) &&
-    writeJsonSetting("global", SETTINGS_NS.trackersConfig, snapshotTrackerSettings()) &&
-    writeJsonSetting("global", SETTINGS_NS.multiServerBrowse, multiServerBrowseEnabled()) &&
-    writeJsonSetting("global", SETTINGS_NS.tmdbEnrichment, tmdbEnrichmentEnabled()) &&
-    writeJsonSetting(
-      "global",
-      SETTINGS_NS.classificationOverrides,
-      snapshotClassificationOverrides(),
-    ) &&
-    writeJsonSetting(
-      "global",
-      SETTINGS_NS.versionSelections,
-      snapshotVersionSelections(),
-    ) &&
-    writeJsonSetting("device", SETTINGS_NS.deviceIdentity, { deviceId });
+  const entry = (scope: SyncScope, namespace: string, value: unknown): SettingBatchWriteEntry => ({
+    scope,
+    namespace,
+    valueJson: JSON.stringify(value),
+  });
+  return [
+    entry("global", SETTINGS_NS.locale, language()),
+    entry("global", SETTINGS_NS.theme, snapshotThemePreferences()),
+    entry("global", SETTINGS_NS.playbackCommon, snapshotCommonPlaybackPreferences()),
+    entry("device", SETTINGS_NS.playbackLocal, snapshotLocalPlaybackPreferences()),
+    entry("device", SETTINGS_NS.playbackRife, snapshotRifePreferences()),
+    entry("global", SETTINGS_NS.trackersConfig, snapshotTrackerSettings()),
+    entry("global", SETTINGS_NS.multiServerBrowse, multiServerBrowseEnabled()),
+    entry("global", SETTINGS_NS.tmdbEnrichment, tmdbEnrichmentEnabled()),
+    entry("global", SETTINGS_NS.classificationOverrides, snapshotClassificationOverrides()),
+    entry("global", SETTINGS_NS.versionSelections, snapshotVersionSelections()),
+    entry("device", SETTINGS_NS.deviceIdentity, { deviceId }),
+  ];
+}
+
+function markCurrentSettingsPersisted(): void {
+  persistedSettings.clear();
+  for (const entry of buildAppConfigEntries()) {
+    persistedSettings.set(settingStorageKey(entry.scope, entry.namespace), entry.valueJson);
+  }
+}
+
+function persistSettingEntries(entries: readonly SettingBatchWriteEntry[]): boolean {
+  const changed: SettingBatchWriteEntry[] = [];
+  for (const entry of entries) {
+    const key = settingStorageKey(entry.scope, entry.namespace);
+    if (persistedSettings.get(key) === entry.valueJson) continue;
+    if (StateStore.getSetting(entry.scope, entry.namespace) === entry.valueJson) {
+      persistedSettings.set(key, entry.valueJson);
+      continue;
+    }
+    changed.push(entry);
+  }
+  if (changed.length === 0) return true;
+  let ok = false;
+  try {
+    ok = settingsBatchWriter(changed);
+  } catch {
+    ok = false;
+  }
+  if (!ok) return false;
+  for (const entry of changed) {
+    persistedSettings.set(settingStorageKey(entry.scope, entry.namespace), entry.valueJson);
+  }
+  return true;
+}
+
+export function persistAppConfig(): boolean {
+  const ok = persistSettingEntries(buildAppConfigEntries());
   if (!ok) {
     toast(t("config.saveFailed"));
   }
@@ -411,7 +469,9 @@ export function bootstrapAppState(): void {
       SETTINGS_NS.versionSelections,
     );
     hydrateVersionSelections(savedVersionSelections);
+    markCurrentSettingsPersisted();
   } catch {
+    persistedSettings.clear();
     savedSources.set([]);
     savedServers.set([]);
     setActiveServerRef(null);

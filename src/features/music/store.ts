@@ -49,7 +49,10 @@ import type { MediaLibraryView } from "../../lib/mediabrowser/types";
 import { buildImageUrl, setItemFavorite } from "../../lib/emby/media";
 import { resolveActiveRouteUrl } from "../../lib/mediabrowser/routes";
 import { createDefaultAudioEngine } from "./audioEngine";
-import { MediaFocusCoordinator } from "./focusCoordinator";
+import {
+  MediaFocusCoordinator,
+  type AcquireVideoFocusResult,
+} from "./focusCoordinator";
 import {
   MusicQueueEngine,
   type MusicQueueNextResult,
@@ -758,8 +761,15 @@ async function pauseMusicForVideoFocus(): Promise<boolean> {
   return true;
 }
 
-export async function notifyVideoPlaybackStarting(): Promise<void> {
-  await focusCoordinator.acquireVideoFocus();
+export async function notifyVideoPlaybackStarting(): Promise<AcquireVideoFocusResult> {
+  const result = await focusCoordinator.acquireVideoFocus();
+  if (result.pauseFailed) {
+    logger.warn("library", "视频播放抢占前暂停音乐未确认", {
+      code: "music.video_focus_pause_failed",
+      context: { owner: result.owner },
+    });
+  }
+  return result;
 }
 
 export function notifyVideoPlaybackStopped(): void {
@@ -2180,7 +2190,7 @@ function patchTracksFavorite(
     changed = true;
     return {
       ...item,
-      UserData: { ...(item.UserData ?? {}), IsFavorite: favorite },
+      UserData: { ...item.UserData, IsFavorite: favorite },
     };
   });
   return changed ? patched : list;
@@ -2215,7 +2225,7 @@ function applyFavoriteState(
       if (snapshot.tab !== "favorites") return list;
       const favored: MusicTrack = {
         ...track,
-        UserData: { ...(track.UserData ?? {}), IsFavorite: true },
+        UserData: { ...track.UserData, IsFavorite: true },
       };
       return [favored, ...list];
     });

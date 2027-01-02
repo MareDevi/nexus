@@ -54,9 +54,7 @@ import {
   resolveActiveRouteUrl,
   setActiveRouteForServer,
 } from "../mediabrowser/routes";
-import { shouldReauthenticateOnEdit } from "../../features/servers/serverEdit";
-import { purgeVersionSelectionsForAccount } from "../../features/detail/versionPreferences";
-import { clearDanmakuSourceData } from "../../features/player/danmaku/store";
+import { shouldReauthenticateOnEdit } from "./account";
 import { isMusicLibraryView } from "../mediabrowser/music";
 
 export { isMusicLibraryView };
@@ -72,6 +70,27 @@ let endSourceSession: (() => void) | undefined;
 
 export function registerSourceTeardown(teardown: () => void): void {
   endSourceSession = teardown;
+}
+
+export interface DeletedMediaServer {
+  server: EmbyServerConfig;
+  wasActive: boolean;
+}
+
+let sourceDeletedHandler: ((event: DeletedMediaServer) => void) | undefined;
+
+export function registerSourceDeletedHandler(
+  handler: ((event: DeletedMediaServer) => void) | undefined,
+): void {
+  sourceDeletedHandler = handler;
+}
+
+let mediaServerDeletePersister: (sourceId: string) => boolean = removeSourceRecord;
+
+export function setMediaServerDeletionDepsForTest(
+  overrides: { persistDelete?: ((sourceId: string) => boolean) | null } | null = {},
+): void {
+  mediaServerDeletePersister = overrides?.persistDelete ?? removeSourceRecord;
 }
 
 function sameServer(
@@ -375,24 +394,27 @@ export function updateServerRoutes(
   return updated;
 }
 
-export function removeSavedServer(serverId: string, kind?: MediaServerKind): void {
+export function deleteMediaServer(
+  serverId: string,
+  kind?: MediaServerKind,
+): DeletedMediaServer | null {
   const removed = savedServers().find((s) => sameServer(s, serverId, kind));
-  if (!removed) return;
+  if (!removed) return null;
   const wasActive = isServerActive(removed);
-  if (!removeSourceRecord(removed.id)) {
+  if (!mediaServerDeletePersister(removed.id)) {
     toast(t("emby.saveConfigFailed"));
-    return;
+    return null;
   }
   invalidateAccountGeneration(removed.id, removed.userId);
-  purgeVersionSelectionsForAccount(removed.id, removed.userId);
-  clearDanmakuSourceData(removed.id);
-  if (wasActive) {
-    endSourceSession?.();
-    changeTrackerSource(null);
-    activeLibraryViews.set([]);
-  }
   invalidateSnapshots(removed, true);
   clearCredential(removed);
+  if (wasActive) {
+    endSourceSession?.();
+    activeLibraryViews.set([]);
+  }
+  const event = { server: removed, wasActive };
+  sourceDeletedHandler?.(event);
+  return event;
 }
 
 export function disconnectActiveServer(): boolean {

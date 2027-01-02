@@ -4,9 +4,8 @@ import { signal, Text, View } from "nsh";
 import { Badge, Button, toast } from "nsh-shadcn";
 import {
   activateSavedServer,
-  activeServerRef,
+  deleteMediaServer,
   isServerActive,
-  removeSavedServer,
   savedServers,
 } from "../../lib/emby/store";
 import {
@@ -19,7 +18,6 @@ export interface ServerCardListProps {
   onSwitched: () => void;
   onEditServer: (server: EmbyServerConfig) => void;
   onAddServer?: () => void;
-  onRemovedActive?: () => void;
 }
 
 export function ServerCardList(props: ServerCardListProps) {
@@ -148,12 +146,8 @@ export function ServerCardList(props: ServerCardListProps) {
                     size="sm"
                     variant="destructive"
                     onPress={() => {
-                      const wasCurrent = isServerActive(srv);
                       confirmRemoveKey.set(null);
-                      removeSavedServer(srv.id, srvKind);
-                      if (wasCurrent && !activeServerRef()) {
-                        props.onRemovedActive?.();
-                      }
+                      deleteMediaServer(srv.id, srvKind);
                     }}
                   />
                 </View>

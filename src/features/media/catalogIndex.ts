@@ -1,5 +1,4 @@
-import { signal } from "nsh";
-import { CacheStore, StateStore } from "nexus-native";
+import { CacheStore } from "nexus-native";
 import { snapshotKey } from "../../lib/emby/snapshots";
 import { isSourceSessionAlive } from "../../lib/emby/sourceSession";
 import type { MediaServerConfig, MediaServerKind } from "../../lib/mediabrowser/types";
@@ -7,15 +6,29 @@ import { sourceItemKey } from "../../sources/catalog";
 import { parseJsonSafe } from "./cache";
 import {
   classifyWork,
-  dedupeCategories,
-  isSmartCategory,
   type ClassificationResult,
   type SmartCategory,
 } from "./classification";
+import {
+  libraryCategoryMappings,
+  libraryMappingKey,
+  manualCategoryOverrides,
+} from "./catalogPreferences";
+export {
+  CLASSIFICATION_OVERRIDES_SETTING_KEY,
+  clearManualWorkCategories,
+  hydrateClassificationOverrides,
+  libraryCategoryMappings,
+  libraryMappingKey,
+  manualCategoryOverrides,
+  setLibraryCategoryMapping,
+  setManualWorkCategories,
+  snapshotClassificationOverrides,
+  type ClassificationOverridesSnapshot,
+} from "./catalogPreferences";
 
 export const CATALOG_INDEX_SCHEMA_VERSION = 1;
 export const DEFAULT_SHARD_CHUNK_SIZE = 256;
-export const CLASSIFICATION_OVERRIDES_SETTING_KEY = "library.classification_overrides";
 
 export interface IndexCacheAdapter {
   readCache(key: string): string;
@@ -60,117 +73,6 @@ export interface LibraryIndexShard {
   batchId: string;
   bucket: number;
   items: IndexedWorkEntry[];
-}
-
-export interface ClassificationOverridesSnapshot {
-  manual: Record<string, SmartCategory[]>;
-  libraryMappings: Record<string, SmartCategory[]>;
-}
-
-export const manualCategoryOverrides = signal<Record<string, SmartCategory[]>>({});
-export const libraryCategoryMappings = signal<Record<string, SmartCategory[]>>({});
-
-function sanitizeCategoryMap(raw: unknown): Record<string, SmartCategory[]> {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  const out: Record<string, SmartCategory[]> = {};
-  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (!key || !Array.isArray(value)) continue;
-    const valid = dedupeCategories(value.filter(isSmartCategory));
-    if (valid.length > 0) {
-      out[key] = valid;
-    }
-  }
-  return out;
-}
-
-export function snapshotClassificationOverrides(): ClassificationOverridesSnapshot {
-  return {
-    manual: { ...manualCategoryOverrides() },
-    libraryMappings: { ...libraryCategoryMappings() },
-  };
-}
-
-export function hydrateClassificationOverrides(
-  raw?: Partial<ClassificationOverridesSnapshot> | null,
-): void {
-  if (!raw || typeof raw !== "object") {
-    manualCategoryOverrides.set({});
-    libraryCategoryMappings.set({});
-    return;
-  }
-  manualCategoryOverrides.set(sanitizeCategoryMap(raw.manual));
-  libraryCategoryMappings.set(sanitizeCategoryMap(raw.libraryMappings));
-}
-
-function persistClassificationOverrides(): boolean {
-  return StateStore.setSetting(
-    "global",
-    CLASSIFICATION_OVERRIDES_SETTING_KEY,
-    JSON.stringify(snapshotClassificationOverrides()),
-  );
-}
-
-export function libraryMappingKey(sourceId: string, libraryId: string): string {
-  return `${sourceId}:${libraryId}`;
-}
-
-export function setManualWorkCategories(
-  workKey: string,
-  categories: readonly SmartCategory[],
-): boolean {
-  const cleanKey = workKey.trim();
-  if (!cleanKey) return false;
-  const cleaned = dedupeCategories(categories);
-  const prev = manualCategoryOverrides();
-  const next = { ...prev };
-  if (cleaned.length === 0) {
-    delete next[cleanKey];
-  } else {
-    next[cleanKey] = cleaned;
-  }
-  manualCategoryOverrides.set(next);
-  if (!persistClassificationOverrides()) {
-    manualCategoryOverrides.set(prev);
-    return false;
-  }
-  return true;
-}
-
-export function clearManualWorkCategories(workKey: string): boolean {
-  const cleanKey = workKey.trim();
-  if (!cleanKey) return false;
-  const prev = manualCategoryOverrides();
-  if (!(cleanKey in prev)) return true;
-  const next = { ...prev };
-  delete next[cleanKey];
-  manualCategoryOverrides.set(next);
-  if (!persistClassificationOverrides()) {
-    manualCategoryOverrides.set(prev);
-    return false;
-  }
-  return true;
-}
-
-export function setLibraryCategoryMapping(
-  sourceId: string,
-  libraryId: string,
-  categories: readonly SmartCategory[],
-): boolean {
-  const key = libraryMappingKey(sourceId, libraryId);
-  const cleaned = dedupeCategories(categories);
-  const prev = libraryCategoryMappings();
-  const next = { ...prev };
-  if (cleaned.length === 0) {
-    delete next[key];
-  } else {
-    next[key] = cleaned;
-  }
-  libraryCategoryMappings.set(next);
-  if (!persistClassificationOverrides()) {
-    libraryCategoryMappings.set(prev);
-    return false;
-  }
-  return true;
 }
 
 export function computeBucketCount(

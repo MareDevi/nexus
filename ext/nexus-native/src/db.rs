@@ -175,6 +175,14 @@ struct SourceSettingSnapshotEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SettingBatchWrite {
+    scope: String,
+    namespace: String,
+    value_json: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SyncSnapshot {
     format_version: u32,
     exported_at: i64,
@@ -349,6 +357,26 @@ impl StateStore {
             Ok(())
         })
         .is_ok()
+    }
+
+    /// Writes multiple settings in a single SQLite transaction. Any failure rolls back
+    /// the whole batch and returns `false`.
+    pub fn set_settings_batch(entries_json: String) -> bool {
+        let Ok(entries) = serde_json::from_str::<Vec<SettingBatchWrite>>(&entries_json) else {
+            return false;
+        };
+        if entries.is_empty() {
+            return true;
+        }
+        for entry in &entries {
+            if !valid_scope(&entry.scope)
+                || entry.namespace.trim().is_empty()
+                || serde_json::from_str::<Value>(&entry.value_json).is_err()
+            {
+                return false;
+            }
+        }
+        with_db(|db| set_settings_batch_db(db, &entries)).is_ok()
     }
 
     /// Lists all active settings in `scope` as a JSON object `{ [namespace]: value }`.
@@ -657,6 +685,17 @@ fn set_setting_db(
         params![scope, namespace, value_json, ts],
     )?;
     Ok(())
+}
+
+fn set_settings_batch_db(
+    db: &mut Connection,
+    entries: &[SettingBatchWrite],
+) -> rusqlite::Result<()> {
+    let tx = db.transaction()?;
+    for entry in entries {
+        set_setting_db(&tx, &entry.scope, &entry.namespace, &entry.value_json)?;
+    }
+    tx.commit()
 }
 
 fn list_settings_db(db: &Connection, scope: &str) -> rusqlite::Result<Map<String, Value>> {
@@ -1155,6 +1194,64 @@ mod tests {
             updated_at: 1000,
             deleted_at: None,
         }
+    }
+
+    #[test]
+    fn set_settings_batch_rolls_back_whole_batch_on_mid_failure() {
+        let (dir, mut db) = temp_db("settings-batch");
+
+        db.execute(
+            "CREATE TRIGGER fail_mid_batch BEFORE INSERT ON settings
+             WHEN NEW.namespace = 'theme'
+             BEGIN SELECT RAISE(ABORT, 'boom'); END",
+            [],
+        )
+        .unwrap();
+
+        let entries = vec![
+            SettingBatchWrite {
+                scope: "global".to_owned(),
+                namespace: "app.locale".to_owned(),
+                value_json: r#""zh-CN""#.to_owned(),
+            },
+            SettingBatchWrite {
+                scope: "global".to_owned(),
+                namespace: "theme".to_owned(),
+                value_json: r#"{"appearance":"dark"}"#.to_owned(),
+            },
+            SettingBatchWrite {
+                scope: "device".to_owned(),
+                namespace: "playback.local".to_owned(),
+                value_json: r#"{"hwdec":"no"}"#.to_owned(),
+            },
+        ];
+
+        assert!(set_settings_batch_db(&mut db, &entries).is_err());
+        assert_eq!(get_setting_db(&db, "global", "app.locale").unwrap(), None);
+        assert_eq!(get_setting_db(&db, "global", "theme").unwrap(), None);
+        assert_eq!(
+            get_setting_db(&db, "device", "playback.local").unwrap(),
+            None
+        );
+
+        db.execute("DROP TRIGGER fail_mid_batch", []).unwrap();
+        set_settings_batch_db(&mut db, &entries).unwrap();
+        assert_eq!(
+            get_setting_db(&db, "global", "app.locale").unwrap().as_deref(),
+            Some(r#""zh-CN""#)
+        );
+        assert_eq!(
+            get_setting_db(&db, "global", "theme").unwrap().as_deref(),
+            Some(r#"{"appearance":"dark"}"#)
+        );
+        assert_eq!(
+            get_setting_db(&db, "device", "playback.local")
+                .unwrap()
+                .as_deref(),
+            Some(r#"{"hwdec":"no"}"#)
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
