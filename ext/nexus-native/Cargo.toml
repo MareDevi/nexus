@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 nexus-diagnostics = { path = "../nexus-diagnostics" }
 nsh-core = "0.12.0"
 ring = "0.17"

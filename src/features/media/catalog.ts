@@ -2,7 +2,11 @@ import { computed } from "nsh";
 import type { EmbyMediaItem } from "../../lib/emby/media";
 import type { MediaCard } from "../../sources/catalog";
 import { activeHiddenHomeLibraryIds, multiServerBrowseEnabled } from "../../lib/config";
-import { activeLibraryViews, activeServer } from "../../lib/emby/store";
+import {
+  activeServer,
+  activeVideoLibraryViews,
+  isMusicLibraryView,
+} from "../../lib/emby/store";
 import { resolveServerForSource } from "../../lib/emby/sourceSession";
 import { resolveServerKind } from "../../lib/emby/types";
 import { resolveActiveRouteUrl } from "../../lib/mediabrowser/routes";
@@ -62,7 +66,7 @@ function cards(items: ReturnType<typeof libraryItems>) {
 
 export const collections = computed(() => {
   const { url, source, identity } = activeSource();
-  return activeLibraryViews().map(view => source.collection(url, view, identity));
+  return activeVideoLibraryViews().map(view => source.collection(url, view, identity));
 });
 
 export const shelves = computed(() => {
@@ -70,11 +74,12 @@ export const shelves = computed(() => {
   const { url, source, identity } = activeSource();
   const hidden = activeHiddenHomeLibraryIds();
   return homeShelves()
-    .filter((shelf) => !hidden.has(shelf.view.Id))
+    .filter((shelf) => !isMusicLibraryView(shelf.view) && !hidden.has(shelf.view.Id))
     .map(shelf => ({
       view: source.collection(url, shelf.view, identity),
       items: cards(shelf.items),
-    }));
+    }))
+    .filter(shelf => shelf.items.length > 0);
 });
 
 function detailCardSource() {

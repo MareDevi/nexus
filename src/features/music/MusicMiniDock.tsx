@@ -2,7 +2,7 @@ import { Image, linkedSignal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Button, Slider } from "nsh-shadcn";
 import { uiLayout } from "../../theme/layout";
-import { transition } from "../../theme/motion";
+import { contentMotion, transition } from "../../theme/motion";
 import type { AudioEngineState, MusicQueueItem, RepeatMode } from "./types";
 
 function svgIcon(body: string): string {
@@ -81,6 +81,7 @@ export interface MusicMiniDockProps {
 }
 
 export function MusicMiniDock(props: MusicMiniDockProps) {
+  const dockEntrance = contentMotion();
   const scrubPreview = linkedSignal<number | null>(() => {
     props.track?.queueEntryId;
     return null;
@@ -142,6 +143,7 @@ export function MusicMiniDock(props: MusicMiniDockProps) {
           height: uiLayout.music.miniDock.height,
           maxWidth: uiLayout.music.miniDock.maxWidth,
           pointerEvents: "auto",
+          ...dockEntrance,
         }}
       >
         {/* Track summary: click to expand Now Playing */}
@@ -153,7 +155,7 @@ export function MusicMiniDock(props: MusicMiniDockProps) {
           onPress={props.onExpand}
         >
           <View
-            class="shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-secondary"
+            class="shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border bg-secondary"
             style={{
               width: uiLayout.music.miniDock.coverSize,
               height: uiLayout.music.miniDock.coverSize,
@@ -172,9 +174,7 @@ export function MusicMiniDock(props: MusicMiniDockProps) {
                 {props.track?.name ?? t("music.nothingPlaying")}
               </Text>
               {quality() ? (
-                <View class="shrink-0 rounded border border-border bg-secondary/60 px-1.5 py-0.5">
-                  <Text class="font-mono text-xs text-muted-foreground">{quality()}</Text>
-                </View>
+                <Text class="shrink-0 font-mono text-xs text-muted-foreground">{quality()}</Text>
               ) : null}
             </View>
             {subtitle() ? (
@@ -225,6 +225,7 @@ export function MusicMiniDock(props: MusicMiniDockProps) {
 
           <View class="flex-row items-center justify-center gap-1">
             <Button
+              class="rounded-full"
               style={transition()}
               icon={musicIcons.shuffle}
               variant={props.shuffle ? "secondary" : "ghost"}
@@ -235,6 +236,7 @@ export function MusicMiniDock(props: MusicMiniDockProps) {
               onPress={props.onToggleShuffle}
             />
             <Button
+              class="rounded-full"
               style={transition()}
               icon={musicIcons.previous}
               variant="ghost"
@@ -244,6 +246,7 @@ export function MusicMiniDock(props: MusicMiniDockProps) {
               onPress={props.onPrevious}
             />
             <Button
+              class="rounded-full"
               style={{
                 ...transition(),
                 width: uiLayout.music.miniDock.playButtonSize,
@@ -258,6 +261,7 @@ export function MusicMiniDock(props: MusicMiniDockProps) {
               onPress={props.onTogglePlay}
             />
             <Button
+              class="rounded-full"
               style={transition()}
               icon={musicIcons.next}
               variant="ghost"
@@ -267,6 +271,7 @@ export function MusicMiniDock(props: MusicMiniDockProps) {
               onPress={props.onNext}
             />
             <Button
+              class="rounded-full"
               style={transition()}
               icon={repeatIcon()}
               variant={props.repeatMode !== "off" ? "secondary" : "ghost"}
@@ -281,6 +286,7 @@ export function MusicMiniDock(props: MusicMiniDockProps) {
         {/* Right: quick actions */}
         <View class="shrink-0 flex-row items-center gap-1">
           <Button
+            class="rounded-full"
             style={transition()}
             icon={musicIcons.lyrics}
             variant="ghost"
@@ -290,6 +296,7 @@ export function MusicMiniDock(props: MusicMiniDockProps) {
             onPress={props.onOpenLyrics}
           />
           <Button
+            class="rounded-full"
             style={transition()}
             icon={musicIcons.queue}
             variant="ghost"
@@ -300,6 +307,7 @@ export function MusicMiniDock(props: MusicMiniDockProps) {
           />
           <View class="flex-row items-center gap-1 mx-1">
             <Button
+              class="rounded-full"
               style={transition()}
               icon={props.volume <= 0 ? musicIcons.volumeMute : musicIcons.volume}
               variant="ghost"
@@ -322,6 +330,7 @@ export function MusicMiniDock(props: MusicMiniDockProps) {
             </View>
           </View>
           <Button
+            class="rounded-full"
             style={transition()}
             icon={musicIcons.expand}
             variant="ghost"
@@ -331,6 +340,7 @@ export function MusicMiniDock(props: MusicMiniDockProps) {
           />
           {props.onStop ? (
             <Button
+              class="rounded-full"
               style={transition()}
               icon="x"
               variant="ghost"

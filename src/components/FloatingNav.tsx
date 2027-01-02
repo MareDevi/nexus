@@ -18,6 +18,7 @@ export interface FloatingNavProps {
   showBack?: boolean;
   settingsOpen?: boolean;
   showMusic?: boolean;
+  pureMusicOnly?: boolean;
   onBack?: () => void;
   serverName?: string | null;
   onNavigate: (next: TopRoute) => void;
@@ -27,10 +28,12 @@ export interface FloatingNavProps {
 }
 
 export function FloatingNav(props: FloatingNavProps) {
-  const visibleSections = () =>
-    props.showMusic
+  const visibleSections = () => {
+    if (props.pureMusicOnly) return ["music"] as const;
+    return props.showMusic
       ? (["home", "library", "music", "favorites"] as const)
       : (["home", "library", "favorites"] as const);
+  };
   const scrollDriven = computed(() => (props.scrollY ? scrollNavMotion(props.scrollY) : null));
   const useAnimatedBackdrop = () =>
     Boolean(props.overlay && !props.solidBackdrop && scrollDriven() && !reducedMotion());

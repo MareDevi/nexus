@@ -1,11 +1,15 @@
 import { watchWindowsUpdates } from "./src/features/settings/WindowsUpdate";
-import { registerSourceTeardown } from "./src/lib/emby/store";
+import {
+  activeLibraryViews,
+  hasAnyVideoLibrary,
+  registerSourceTeardown,
+} from "./src/lib/emby/store";
 import { featuredItem } from "./src/features/media/catalog";
 import { Diagnostics } from "nexus-native";
 import { record } from "./src/lib/diagnostics";
 import { installGlobalErrorCapture } from "./src/lib/logger";
 import { installGlobalFetchLogging } from "./src/lib/http";
-import { batch, createAnimatedValue, effect, keymap, mount, signal, View } from "nsh";
+import { batch, computed, createAnimatedValue, effect, keymap, mount, signal, View } from "nsh";
 import { Application, isAvailable as desktopAvailable, Window, type WindowRef } from "nsh/desktop";
 import { Toaster } from "nsh-shadcn";
 import type { PosterOrigin, PosterPair, PosterRoute } from "./src/components/media/PosterTile";
@@ -109,6 +113,9 @@ function App() {
   const searchBackScreen = signal<"shell" | "detail">("shell");
   const settingsBackScreen = signal<Exclude<AppScreen, "player" | "settings">>("shell");
   const route = signal<TopRoute>("home");
+  const pureMusicOnly = computed(
+    () => hasAnyMusicLibrary() && activeLibraryViews().length > 0 && !hasAnyVideoLibrary(),
+  );
   const musicOverlayPlaylistOpen = signal(false);
   const musicOverlayPlaylistError = signal<string | null>(null);
   const musicOverlayPlaylistCreating = signal(false);
@@ -214,6 +221,13 @@ function App() {
       unbindSettingsCtrl();
       unbindEsc();
     };
+  });
+
+  effect(() => {
+    if (!pureMusicOnly() || screen() !== "shell" || route() === "music") return;
+    route.set("music");
+    libraryScrollY.set(0);
+    void refreshMusicBrowse();
   });
 
   const detailPoster = signal<PosterPair>();
@@ -521,6 +535,7 @@ function App() {
             onBack={() => screen.set(searchBackScreen())}
             serverName={activeServer()?.name ?? null}
             showMusic={hasAnyMusicLibrary()}
+            pureMusicOnly={pureMusicOnly()}
             onNavigate={handleNavigate}
             onServerSwitched={handleServerActivated}
             onAddServer={() => openAddServerDialog()}
@@ -552,6 +567,7 @@ function App() {
             }}
             serverName={activeServer()?.name ?? null}
             showMusic={hasAnyMusicLibrary()}
+            pureMusicOnly={pureMusicOnly()}
             onNavigate={handleNavigate}
             onServerSwitched={handleServerActivated}
             onAddServer={() => openAddServerDialog()}
@@ -581,6 +597,7 @@ function App() {
             settingsOpen={false}
             serverName={activeServer()?.name ?? null}
             showMusic={hasAnyMusicLibrary()}
+            pureMusicOnly={pureMusicOnly()}
             onNavigate={handleNavigate}
             onServerSwitched={handleServerActivated}
             onAddServer={() => openAddServerDialog()}

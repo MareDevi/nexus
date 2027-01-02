@@ -1,4 +1,3 @@
-import { currentCatalog } from "../../app/catalog";
 import {
   sourceItemKey,
   type Catalog,
@@ -17,9 +16,11 @@ import { toast } from "nsh-shadcn";
 import { snapshotKey, invalidateSnapshots } from "../../lib/emby/snapshots";
 import {
   activeLibraryViews,
+  activeVideoLibraryViews,
   activeServer,
   deviceIdSignal,
   deviceNameSignal,
+  isMusicLibraryView,
   savedServers,
   serverToken,
 } from "../../lib/emby/store";
@@ -76,10 +77,32 @@ import {
 } from "./aggregateCatalog";
 
 export type { FavoriteToggleResult };
+export { activeVideoLibraryViews, hasAnyVideoLibrary } from "../../lib/emby/store";
 
 export interface LibraryShelf {
   view: EmbyLibraryView;
   items: EmbyMediaItem[];
+}
+
+const MUSIC_MEDIA_TYPES: Record<string, true> = {
+  Audio: true,
+  MusicAlbum: true,
+  MusicArtist: true,
+  MusicGenre: true,
+  AudioBook: true,
+  Playlist: true,
+  MusicVideo: true,
+};
+
+function videoMediaItems(items: EmbyMediaItem[]): EmbyMediaItem[] {
+  return items.filter((item) => MUSIC_MEDIA_TYPES[item.Type] !== true);
+}
+
+function videoHomeShelves(shelves: LibraryShelf[]): LibraryShelf[] {
+  return shelves
+    .filter((shelf) => !isMusicLibraryView(shelf.view))
+    .map((shelf) => ({ view: shelf.view, items: videoMediaItems(shelf.items) }))
+    .filter((shelf) => shelf.items.length > 0);
 }
 
 interface HomeSnapshot {
@@ -148,6 +171,13 @@ export function setMediaCatalogOpenerForTest(opener: MediaCatalogOpener): void {
 
 export function resetMediaCatalogOpenerForTest(): void {
   catalogOpener = (resolved) => openCatalogForSource(resolved.identity);
+}
+
+function activeCatalog(): MediaCatalog | null {
+  const server = activeServer();
+  if (!server) return null;
+  const resolved = resolveSourceSession({ sourceId: server.id, userId: server.userId });
+  return resolved ? catalogOpener(resolved) : null;
 }
 
 function resolveTargetSession(targetSource?: SourceIdentity): ResolvedSourceSession | null {
@@ -276,11 +306,17 @@ async function fetchServerHomeBatch(target: ServerSearchTarget): Promise<ServerH
   if (!resolved || !catalog) {
     throw new Error(t("source.failed"));
   }
-  const [home, catalogPage] = await Promise.all([
+  const [rawHome, catalogPage] = await Promise.all([
     catalog.home([]),
     catalog.list({ sortBy: "DateCreated", cursor: "0" }).catch(() => null),
   ]);
   const adapter = sourceAdapters[target.serverKind];
+  const home = {
+    resume: videoMediaItems(rawHome.resume),
+    nextUp: videoMediaItems(rawHome.nextUp),
+    latest: videoMediaItems(rawHome.latest),
+  };
+  const catalogItems = catalogPage ? videoMediaItems(catalogPage.items) : null;
   const rawItems = new Map<string, EmbyMediaItem>();
   const recordRaw = (items: EmbyMediaItem[]) => {
     for (const item of items) {
@@ -290,11 +326,11 @@ async function fetchServerHomeBatch(target: ServerSearchTarget): Promise<ServerH
   recordRaw(home.resume);
   recordRaw(home.nextUp);
   recordRaw(home.latest);
-  if (catalogPage) recordRaw(catalogPage.items);
+  if (catalogItems) recordRaw(catalogItems);
   const toCards = (items: EmbyMediaItem[]) =>
     items.map((item) => adapter.card(resolved.routeUrl, item, resolved.identity));
   const latest = toCards(home.latest);
-  const catalogSample = catalogPage ? toCards(catalogPage.items) : latest;
+  const catalogSample = catalogItems ? toCards(catalogItems) : latest;
   return {
     target,
     resume: toCards(home.resume),
@@ -363,11 +399,12 @@ async function fetchServerLibraryPage(
     cursor: cursor ?? undefined,
   });
   const adapter = sourceAdapters[target.serverKind];
-  for (const item of page.items) {
+  const items = videoMediaItems(page.items);
+  for (const item of items) {
     aggregatedLibraryRawItems.set(sourceItemKey({ ...resolved.identity, itemId: item.Id }), item);
   }
   return {
-    items: page.items.map((item) => adapter.card(resolved.routeUrl, item, resolved.identity)),
+    items: items.map((item) => adapter.card(resolved.routeUrl, item, resolved.identity)),
     totalCount: page.totalCount,
     nextCursor: page.nextCursor,
   };
@@ -466,10 +503,10 @@ async function withDelayedSkeleton<T>(
 function applyHomeSnapshot(snap: HomeSnapshot): void {
   batch(() => {
     if (snap.views.length > 0) activeLibraryViews.set(snap.views);
-    resumeItems.set(snap.resume);
-    nextUpItems.set(snap.nextUp);
-    latestItems.set(snap.latest);
-    homeShelves.set(snap.shelves);
+    resumeItems.set(videoMediaItems(snap.resume));
+    nextUpItems.set(videoMediaItems(snap.nextUp));
+    latestItems.set(videoMediaItems(snap.latest));
+    homeShelves.set(videoHomeShelves(snap.shelves));
   });
 }
 
@@ -505,6 +542,17 @@ export async function loadHomeFeed(force = false): Promise<void> {
       scopeGen === browseScopeGeneration() &&
       multiServerBrowseEnabled() &&
       effectiveBrowseScope().mode === "all";
+
+    if (activeLibraryViews().length === 0) {
+      const activeCatalogForViews = activeCatalog();
+      if (activeCatalogForViews) {
+        void activeCatalogForViews.collections()
+          .then((views) => {
+            if (current()) activeLibraryViews.set(views);
+          })
+          .catch(() => {});
+      }
+    }
 
     showHomeSkeleton.set(false);
     aggregatedHomeTargets = targets;
@@ -559,7 +607,7 @@ export async function loadHomeFeed(force = false): Promise<void> {
   const request = ++homeRequest;
   const current = () => request === homeRequest && activeServer() === srv;
   showHomeSkeleton.set(false);
-  const catalog = currentCatalog();
+  const catalog = activeCatalog();
   if (!srv || !catalog) return;
 
   const sid = nextSession();
@@ -595,14 +643,22 @@ export async function loadHomeFeed(force = false): Promise<void> {
         activeLibraryViews.set(views);
       }
 
+      const videoViews = activeVideoLibraryViews();
       const hiddenIds = activeHiddenHomeLibraryIds();
-      const batches = splitShelfBatches(views, hiddenIds, 6, 4);
+      const batches = splitShelfBatches(videoViews, hiddenIds, 6, 4);
       const firstViews = batches[0] ?? [];
       const remainingViews = batches.slice(1).flat();
 
       const hasRemaining = remainingViews.length > 0 && Boolean(catalog.shelf);
-      const firstSnap = { views, ...await catalog.home(firstViews) };
+      const rawHome = await catalog.home(firstViews);
       if (!current()) return;
+      const firstSnap: HomeSnapshot = {
+        views,
+        resume: videoMediaItems(rawHome.resume),
+        nextUp: videoMediaItems(rawHome.nextUp),
+        latest: videoMediaItems(rawHome.latest),
+        shelves: videoHomeShelves(rawHome.shelves),
+      };
       applyHomeSnapshot(firstSnap);
       homeCache.set(cacheKey, firstSnap, homeSnapshotCacheTtl(hasRemaining));
       record("library.refresh", sid, { ms: Date.now() - begin });
@@ -616,7 +672,7 @@ export async function loadHomeFeed(force = false): Promise<void> {
         const finalExtra = await loadShelvesInBatches(
           remainingViews,
           hiddenIds,
-          (view) => fetchShelf(view),
+          (view) => fetchShelf(view).then(videoMediaItems),
           {
             initialSize: 4,
             batchSize: 4,
@@ -738,8 +794,15 @@ export async function retryFailedLibraryServers(): Promise<void> {
 }
 
 export function loadLibraryFeed(parentId?: string, force = false): Promise<void> {
-  const parent = parentId ?? (selectedLibraryId() || activeLibraryViews()[0]?.Id || "");
-  if (parent !== selectedLibraryId()) selectedLibraryId.set(parent);
+  const videoViews = activeVideoLibraryViews();
+  const requested = parentId && videoViews.some((view) => view.Id === parentId) ? parentId : undefined;
+  const currentSelected = selectedLibraryId();
+  const selected =
+    currentSelected && videoViews.some((view) => view.Id === currentSelected)
+      ? currentSelected
+      : undefined;
+  const parent = requested ?? selected ?? videoViews[0]?.Id ?? "";
+  if (parent !== currentSelected) selectedLibraryId.set(parent);
   return loadPage("library", force);
 }
 
@@ -829,7 +892,7 @@ async function loadPage(feed: Feed, force: boolean, cursor: string | null = null
   const items = library ? libraryItems : favoriteItems;
   const cache = library ? libraryCache : favoritesCache;
   if (library) showLibrarySkeleton.set(false);
-  const catalog = currentCatalog();
+  const catalog = activeCatalog();
   if (!srv || !catalog) {
     state.set({ cursor, status: "failed" });
     return;
@@ -867,14 +930,15 @@ async function loadPage(feed: Feed, force: boolean, cursor: string | null = null
         cursor: cursor ?? undefined,
       });
       if (!current()) return;
+      const pageItems = library ? videoMediaItems(page.items) : page.items;
       const merged = new Map((cursor ? items() : []).map(item => [item.Id, item]));
-      for (const item of page.items) merged.set(item.Id, item);
+      for (const item of pageItems) merged.set(item.Id, item);
       const snapshot = { ...page, items: [...merged.values()] };
       items.set(snapshot.items);
       if (library) libraryTotalCount.set(page.totalCount);
       cache.set(key, snapshot);
       state.set({ cursor: page.nextCursor, status: "idle" });
-      record("library.refresh", sid, { ms: Date.now() - begin, count: page.items.length });
+      record("library.refresh", sid, { ms: Date.now() - begin, count: pageItems.length });
       if (!cursor) writeSnapshot(key, snapshot);
     });
   } catch {
@@ -1342,7 +1406,7 @@ export function runGlobalSearch(query: string): void {
         searchResults.set({ query, items: res.items });
         searchState.set(res.items.length ? "ready" : "empty");
       } else {
-        const catalog = currentCatalog();
+        const catalog = activeCatalog();
         if (!catalog) {
           searchState.set("failed");
           return;

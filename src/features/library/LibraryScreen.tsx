@@ -477,8 +477,7 @@ export function LibraryScreen(props: LibraryScreenProps) {
       estimatedItemSize={estimatedRowHeight()}
       class="flex-1 bg-background"
       style={{ flex: 1, ...gridMotion }}
-      contentClass="pt-24 pb-6 bg-background"
-      contentStyle={{ paddingHorizontal: mediaLayout.gutter, gap: mediaLayout.gap }}
+      contentClass="pt-24 pb-6 px-8 gap-4 bg-background"
       smoothWheel
       scrollValue={props.scrollY}
       onScrollEnd={(e) => {

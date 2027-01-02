@@ -4,6 +4,7 @@ mod ai_packs;
 mod blocking;
 mod cache;
 mod config;
+mod cover_palette;
 mod danmaku_client;
 mod db;
 mod device;
@@ -43,6 +44,7 @@ fn native(registry: &mut Registry) {
         .module::<ConfigStore>()
         .module::<StateStore>()
         .module::<CacheStore>()
+        .module::<cover_palette::CoverPalette>()
         .module::<SecretStore>()
         .module::<LanDiscovery>()
         .module::<SystemFonts>()

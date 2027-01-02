@@ -86,11 +86,20 @@ export function MusicTrackList(props: MusicTrackListProps) {
             ? "flex-row items-center gap-2 rounded-lg border border-primary/40 bg-secondary/70 px-3 py-2"
             : "flex-row items-center gap-2 rounded-lg border border-transparent px-3 py-2 hover:bg-secondary/50"
         }
-        style={transition()}
+        style={transition("colors, opacity")}
       >
+        <View
+          class={
+            isCurrent()
+              ? "w-1 h-4 shrink-0 rounded-full bg-primary"
+              : "w-1 h-4 shrink-0 rounded-full bg-transparent"
+          }
+          style={transition("background-color, opacity")}
+        />
         <View
           class="flex-1 min-w-0 flex-row items-center gap-3"
           role="button"
+          focusable
           accessibilityLabel={t("music.playTrack", { title: track.Name })}
           onPress={() => props.onPlay(track)}
         >
@@ -104,6 +113,7 @@ export function MusicTrackList(props: MusicTrackListProps) {
                   ? "text-sm font-semibold text-primary line-clamp-1"
                   : "text-sm font-medium text-foreground line-clamp-1"
               }
+              style={transition("colors, opacity")}
             >
               {track.Name}
             </Text>
@@ -119,7 +129,7 @@ export function MusicTrackList(props: MusicTrackListProps) {
         <View class="shrink-0 flex-row items-center gap-0.5">
           {props.onToggleFavorite ? (
             <Button
-              style={transition()}
+              style={transition("colors, opacity, transform")}
               icon="heart"
               variant={isFavorite ? "secondary" : "ghost"}
               size="icon-xs"
@@ -130,7 +140,7 @@ export function MusicTrackList(props: MusicTrackListProps) {
           ) : null}
           {props.onPlayNext ? (
             <Button
-              style={transition()}
+              style={transition("colors, opacity, transform")}
               icon="forward"
               variant="ghost"
               size="icon-xs"
@@ -140,7 +150,7 @@ export function MusicTrackList(props: MusicTrackListProps) {
           ) : null}
           {props.onAppendToQueue ? (
             <Button
-              style={transition()}
+              style={transition("colors, opacity, transform")}
               icon="gallery-vertical-end"
               variant="ghost"
               size="icon-xs"
@@ -150,7 +160,7 @@ export function MusicTrackList(props: MusicTrackListProps) {
           ) : null}
           {props.onAddToPlaylist ? (
             <Button
-              style={transition()}
+              style={transition("colors, opacity, transform")}
               icon="plus"
               variant="ghost"
               size="icon-xs"
@@ -160,7 +170,7 @@ export function MusicTrackList(props: MusicTrackListProps) {
           ) : null}
           {props.onRemoveFromPlaylist ? (
             <Button
-              style={transition()}
+              style={transition("colors, opacity, transform")}
               icon="trash-2"
               variant="ghost"
               size="icon-xs"

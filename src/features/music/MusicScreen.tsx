@@ -1,6 +1,7 @@
 import { computed, Image, Scroll, signal, Text, View, windowSize } from "nsh";
 import { t } from "nsh/i18n";
-import { Badge, Button, Input, PopoverContent, Select, Separator, Spinner } from "nsh-shadcn";
+import { Tab, Tabs } from "nsh/base";
+import { Button, Input, PopoverContent, Select, Separator, Spinner } from "nsh-shadcn";
 import { MotionPopover } from "../../components/MotionPopover";
 import type {
   MusicAlbum,
@@ -9,7 +10,7 @@ import type {
   MusicTrack,
 } from "../../lib/mediabrowser/music";
 import { uiLayout } from "../../theme/layout";
-import { transition } from "../../theme/motion";
+import { cardFeedback, contentMotion, reducedMotion, transition } from "../../theme/motion";
 import { musicIcons } from "./MusicMiniDock";
 import { MusicPlaylistDialog } from "./MusicPlaylistDialog";
 import { MusicTrackList } from "./MusicTrackList";
@@ -98,7 +99,11 @@ function albumSubtitle(album: MusicAlbum): string {
     typeof album.ProductionYear === "number" && album.ProductionYear > 0
       ? String(album.ProductionYear)
       : "";
-  return [artist, year].filter(Boolean).join(" · ");
+  const count =
+    typeof album.ChildCount === "number" && album.ChildCount > 0
+      ? t("music.tracksCount", { count: album.ChildCount })
+      : "";
+  return [artist, year, count].filter(Boolean).join(" · ");
 }
 
 function artistSubtitle(artist: MusicArtist): string {
@@ -127,6 +132,9 @@ function sortOptions() {
 }
 
 export function MusicScreen() {
+  const screenMotion = contentMotion(
+    () => `${musicSubTab()}-${activeMusicDetail()?.kind ?? "root"}`,
+  );
   const playlistDialogOpen = signal(false);
   const playlistDialogTrackIds = signal<string[]>([]);
   const playlistDialogError = signal<string | null>(null);
@@ -258,14 +266,18 @@ export function MusicScreen() {
             return (
               <View
                 class="gap-2"
-                style={{ width: cardWidth() }}
+                style={{ width: cardWidth(), ...transition("opacity") }}
                 role="button"
+                focusable
+                hoverStyle={cardFeedback.hover}
+                activeStyle={cardFeedback.pressed}
+                focusVisibleStyle={cardFeedback.focus}
                 accessibilityLabel={album().Name}
                 onPress={() => void openAlbumDetail(album(), sourceServerId())}
               >
                 <View
                   class="w-full items-center justify-center overflow-hidden rounded-xl border border-border bg-secondary"
-                  style={{ height: cardWidth(), ...transition() }}
+                  style={{ height: cardWidth(), ...transition("border-color, background-color") }}
                 >
                   {cover() ? (
                     <Image src={cover()!} class="w-full h-full object-cover" />
@@ -279,13 +291,6 @@ export function MusicScreen() {
                   </Text>
                   {subtitle() ? (
                     <Text class="text-xs text-muted-foreground line-clamp-1">{subtitle()}</Text>
-                  ) : null}
-                  {typeof album().ChildCount === "number" && album().ChildCount! > 0 ? (
-                    <Badge
-                      class="self-start font-mono"
-                      label={t("music.tracksCount", { count: album().ChildCount! })}
-                      variant="outline"
-                    />
                   ) : null}
                 </View>
               </View>
@@ -306,14 +311,18 @@ export function MusicScreen() {
             return (
               <View
                 class="gap-2"
-                style={{ width: cardWidth() }}
+                style={{ width: cardWidth(), ...transition("opacity") }}
                 role="button"
+                focusable
+                hoverStyle={cardFeedback.hover}
+                activeStyle={cardFeedback.pressed}
+                focusVisibleStyle={cardFeedback.focus}
                 accessibilityLabel={artist().Name}
                 onPress={() => void openArtistDetail(artist(), sourceServerId())}
               >
                 <View
                   class="w-full items-center justify-center overflow-hidden rounded-xl border border-border bg-secondary"
-                  style={{ height: cardWidth(), ...transition() }}
+                  style={{ height: cardWidth(), ...transition("border-color, background-color") }}
                 >
                   {cover() ? (
                     <Image src={cover()!} class="w-full h-full object-cover" />
@@ -347,14 +356,18 @@ export function MusicScreen() {
             return (
               <View
                 class="gap-2"
-                style={{ width: cardWidth() }}
+                style={{ width: cardWidth(), ...transition("opacity") }}
                 role="button"
+                focusable
+                hoverStyle={cardFeedback.hover}
+                activeStyle={cardFeedback.pressed}
+                focusVisibleStyle={cardFeedback.focus}
                 accessibilityLabel={playlist().Name}
                 onPress={() => void openPlaylistDetail(playlist(), sourceServerId())}
               >
                 <View
                   class="w-full items-center justify-center overflow-hidden rounded-xl border border-border bg-secondary"
-                  style={{ height: cardWidth(), ...transition() }}
+                  style={{ height: cardWidth(), ...transition("border-color, background-color") }}
                 >
                   {cover() ? (
                     <Image src={cover()!} class="w-full h-full object-cover" />
@@ -567,27 +580,39 @@ export function MusicScreen() {
     return (
       <View class="w-full gap-4">
         <View class="w-full flex-row flex-wrap items-center justify-between gap-4">
-          <View class="flex-row items-center gap-1 rounded-full border border-border bg-card/85 p-1">
-            <Each of={SUB_TABS} key={(tab) => tab}>
-              {(tab) => {
-                const selected = () => musicSubTab() === tab();
-                return (
-                  <Button
-                    style={transition()}
-                    label={subTabLabel(tab())}
-                    variant={selected() ? "secondary" : "ghost"}
-                    size="sm"
-                    accessibilityState={{ selected: selected() }}
-                    onPress={() => void setMusicSubTab(tab())}
-                  />
-                );
-              }}
-            </Each>
-          </View>
+          <Tabs
+            orientation="horizontal"
+            class="flex-row items-center gap-1 rounded-full border border-border bg-card/85 p-1"
+            indicatorClass={reducedMotion() ? null : "inset-y-1 rounded-full bg-secondary"}
+          >
+            {SUB_TABS.map((tab) => {
+              const selected = () => musicSubTab() === tab;
+              return (
+                <Tab
+                  selected={selected()}
+                  class={`h-8 px-3.5 items-center justify-center rounded-full focus-visible:ring-2 focus-visible:ring-ring active:opacity-70 ${
+                    selected() ? (reducedMotion() ? "bg-secondary" : "") : "hover:bg-accent/40"
+                  }`}
+                  style={transition("opacity")}
+                  onPress={() => void setMusicSubTab(tab)}
+                >
+                  <Text
+                    class={
+                      selected()
+                        ? "text-sm font-semibold text-secondary-foreground"
+                        : "text-sm font-normal text-foreground/80"
+                    }
+                  >
+                    {subTabLabel(tab)}
+                  </Text>
+                </Tab>
+              );
+            })}
+          </Tabs>
 
           <View class="flex-row flex-wrap items-center gap-2">
             {renderServerSwitcher()}
-            <View class="w-56">
+            <View style={{ width: uiLayout.music.screen.searchWidth }}>
               <Input
                 value={musicFilterQuery()}
                 placeholder={t("music.searchPlaceholder")}
@@ -595,7 +620,7 @@ export function MusicScreen() {
                 onChange={(event) => void setMusicFilterQuery(event.value)}
               />
             </View>
-            <View class="w-36">
+            <View style={{ width: uiLayout.music.screen.sortWidth }}>
               <Select
                 items={sortOptions()}
                 value={musicSortBy()}
@@ -807,7 +832,9 @@ export function MusicScreen() {
             : uiLayout.music.screen.contentBottom,
         }}
       >
-        {activeMusicDetail() ? renderDetail(activeMusicDetail()!) : renderBrowse()}
+        <View class="w-full" style={screenMotion}>
+          {activeMusicDetail() ? renderDetail(activeMusicDetail()!) : renderBrowse()}
+        </View>
       </Scroll>
       <MusicPlaylistDialog
         open={playlistDialogOpen()}

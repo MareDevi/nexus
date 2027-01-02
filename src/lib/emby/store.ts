@@ -3,7 +3,7 @@ import { invalidateAccountGeneration } from "./sourceSession";
 import { traceConnection } from "../diagnostics";
 import { t } from "nsh/i18n";
 import { toast } from "nsh-shadcn";
-import { signal } from "nsh";
+import { computed, signal } from "nsh";
 import { LanDiscovery } from "nexus-native";
 import {
   activeServer,
@@ -57,8 +57,15 @@ import {
 import { shouldReauthenticateOnEdit } from "../../features/servers/serverEdit";
 import { purgeVersionSelectionsForAccount } from "../../features/detail/versionPreferences";
 import { clearDanmakuSourceData } from "../../features/player/danmaku/store";
+import { isMusicLibraryView } from "../mediabrowser/music";
+
+export { isMusicLibraryView };
 
 export const activeLibraryViews = signal<EmbyLibraryView[]>([]);
+export const activeVideoLibraryViews = computed(() =>
+  activeLibraryViews().filter((view) => !isMusicLibraryView(view)),
+);
+export const hasAnyVideoLibrary = computed(() => activeVideoLibraryViews().length > 0);
 export const discoveredServers = signal<DiscoveredEmbyServer[]>([]);
 
 let endSourceSession: (() => void) | undefined;
