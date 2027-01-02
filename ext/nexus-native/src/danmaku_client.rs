@@ -1,3 +1,4 @@
+use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nsh_core::prelude::*;
@@ -17,6 +18,7 @@ const MAX_API_HOSTS: usize = 10;
 const MAX_REDIRECTS: usize = 5;
 const CONNECT_TIMEOUT_SECS: u64 = 10;
 const GLOBAL_TIMEOUT_SECS: u64 = 15;
+const TOTAL_FALLBACK_BUDGET_SECS: u64 = 25;
 const MAX_RESPONSE_BYTES: u64 = 32 * 1024 * 1024;
 
 const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -120,6 +122,7 @@ impl ClientEnvelope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RedirectDecision {
     next_url: String,
+    next_path: String,
     strip_auth_headers: bool,
     switch_to_get: bool,
 }
@@ -412,31 +415,57 @@ fn evaluate_redirect(
     }
     let switch_to_get = status == 303
         || (matches!(status, 301 | 302) && !current_method.eq_ignore_ascii_case("GET"));
+    let next_path = next_uri.path().to_owned();
 
     Ok(RedirectDecision {
         next_url,
+        next_path,
         strip_auth_headers: !is_same_origin,
         switch_to_get,
     })
 }
 
-fn apply_redirect_headers(headers: &mut Vec<(String, String)>, decision: &RedirectDecision) {
+fn apply_redirect_headers(
+    headers: &mut Vec<(String, String)>,
+    decision: &RedirectDecision,
+    creds: Option<&ResolvedCredentials>,
+    signed_path: &mut String,
+    timestamp_sec: i64,
+) {
     if decision.strip_auth_headers {
         headers.retain(|(k, _)| !is_auth_header(k));
+    } else if let Some(c) = creds
+        && decision.next_path != *signed_path
+    {
+        // Re-sign when a same-origin redirect changes the request path so DanDanPlay accepts it.
+        let signature =
+            compute_signature(&c.app_id, timestamp_sec, &decision.next_path, &c.app_secret);
+        headers.retain(|(k, _)| !is_auth_header(k));
+        headers.push(("X-AppId".to_owned(), c.app_id.clone()));
+        headers.push(("X-Timestamp".to_owned(), timestamp_sec.to_string()));
+        headers.push(("X-Signature".to_owned(), signature));
+        *signed_path = decision.next_path.clone();
     }
     if decision.switch_to_get {
         headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
     }
 }
 
-fn build_http_agent() -> ureq::Agent {
-    let config = ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(CONNECT_TIMEOUT_SECS)))
-        .timeout_global(Some(Duration::from_secs(GLOBAL_TIMEOUT_SECS)))
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .build();
-    ureq::Agent::new_with_config(config)
+fn shared_http_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        let config = ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(CONNECT_TIMEOUT_SECS)))
+            .timeout_global(Some(Duration::from_secs(GLOBAL_TIMEOUT_SECS)))
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build();
+        ureq::Agent::new_with_config(config)
+    })
+}
+
+fn looks_like_json_payload(body: &str) -> bool {
+    matches!(body.trim_start().as_bytes().first(), Some(b'{' | b'['))
 }
 
 fn current_unix_timestamp_secs() -> i64 {
@@ -472,15 +501,25 @@ fn record_danmaku_log(
     let _ = nexus_diagnostics::record_json(&event.to_string());
 }
 
-fn execute_signed_request_on_base(
-    origin_base: &str,
+struct HostTarget<'a> {
+    origin_base: &'a str,
     host_index: usize,
     host_count: usize,
+}
+
+fn execute_signed_request_on_base(
+    host: HostTarget<'_>,
     endpoint: &'static str,
     path_without_query: &str,
     query: Option<&str>,
     mut post_body: Option<&str>,
+    request_timeout: Duration,
 ) -> ClientEnvelope {
+    let HostTarget {
+        origin_base,
+        host_index,
+        host_count,
+    } = host;
     let started = Instant::now();
     let is_official = is_official_dandanplay_base(origin_base);
     let creds = is_official.then(resolve_active_credentials).flatten();
@@ -515,10 +554,11 @@ fn execute_signed_request_on_base(
         Some(q) if !q.is_empty() => format!("{origin_base}{path_without_query}?{q}"),
         _ => format!("{origin_base}{path_without_query}"),
     };
+    let mut signed_path = path_without_query.to_owned();
     let mut headers = vec![("Accept".to_owned(), "application/json".to_owned())];
-    if let Some(c) = creds {
+    if let Some(c) = &creds {
         let timestamp = current_unix_timestamp_secs();
-        let signature = compute_signature(&c.app_id, timestamp, path_without_query, &c.app_secret);
+        let signature = compute_signature(&c.app_id, timestamp, &signed_path, &c.app_secret);
         headers.push(("X-AppId".to_owned(), c.app_id.clone()));
         headers.push(("X-Timestamp".to_owned(), timestamp.to_string()));
         headers.push(("X-Signature".to_owned(), signature));
@@ -527,17 +567,35 @@ fn execute_signed_request_on_base(
         headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
     }
 
-    let agent = build_http_agent();
+    let agent = shared_http_agent();
 
     for hop in 0..=MAX_REDIRECTS {
+        let Some(remaining) = request_timeout.checked_sub(started.elapsed()) else {
+            let elapsed = started.elapsed().as_millis() as u64;
+            return ClientEnvelope::err(
+                0,
+                "timeout",
+                None,
+                format!("DanDanPlay request timed out after {elapsed}ms"),
+            );
+        };
+        let hop_timeout = remaining.min(Duration::from_secs(GLOBAL_TIMEOUT_SECS));
         let result = if let Some(body) = post_body {
-            let mut req = agent.post(&current_url);
+            let mut req = agent
+                .post(&current_url)
+                .config()
+                .timeout_global(Some(hop_timeout))
+                .build();
             for (k, v) in &headers {
                 req = req.header(k, v);
             }
             req.send(body)
         } else {
-            let mut req = agent.get(&current_url);
+            let mut req = agent
+                .get(&current_url)
+                .config()
+                .timeout_global(Some(hop_timeout))
+                .build();
             for (k, v) in &headers {
                 req = req.header(k, v);
             }
@@ -632,7 +690,13 @@ fn execute_signed_request_on_base(
                     return ClientEnvelope::err(status, "network", None, reason);
                 }
             };
-            apply_redirect_headers(&mut headers, &decision);
+            apply_redirect_headers(
+                &mut headers,
+                &decision,
+                creds.as_ref(),
+                &mut signed_path,
+                current_unix_timestamp_secs(),
+            );
             if decision.switch_to_get {
                 post_body = None;
             }
@@ -716,6 +780,29 @@ fn execute_signed_request_on_base(
             .read_to_string()
         {
             Ok(text) => {
+                if !looks_like_json_payload(&text) {
+                    record_danmaku_log(
+                        "warn",
+                        "danmaku.request_failed",
+                        "DanDanPlay endpoint returned non-JSON 2xx payload",
+                        Some(status),
+                        Some(elapsed),
+                        json!({
+                            "endpoint": endpoint,
+                            "kind": "invalid_response",
+                            "credentialSource": cred_source,
+                            "hostIndex": host_index,
+                            "hostCount": host_count,
+                            "redirects": hop,
+                        }),
+                    );
+                    return ClientEnvelope::err(
+                        status,
+                        "invalid_response",
+                        None,
+                        "DanDanPlay endpoint returned non-JSON response",
+                    );
+                }
                 record_danmaku_log(
                     "debug",
                     "danmaku.request_ok",
@@ -774,8 +861,10 @@ fn should_try_next_host(env: &ClientEnvelope) -> bool {
     if env.ok {
         return false;
     }
-    matches!(env.kind, "network" | "timeout" | "unconfigured")
-        || (env.kind == "http_error" && (env.status >= 500 || env.status == 404))
+    matches!(
+        env.kind,
+        "network" | "timeout" | "unconfigured" | "rate_limited" | "invalid_response"
+    ) || (env.kind == "http_error" && (env.status >= 500 || env.status == 404))
 }
 
 fn execute_signed_request(
@@ -786,17 +875,29 @@ fn execute_signed_request(
 ) -> ClientEnvelope {
     let hosts = resolve_active_api_hosts();
     let host_count = hosts.len();
+    let deadline = Instant::now() + Duration::from_secs(TOTAL_FALLBACK_BUDGET_SECS);
     for (idx, base) in hosts.iter().enumerate() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining < Duration::from_secs(1) {
+            return ClientEnvelope::err(0, "timeout", None, "DanDanPlay host fallback timed out");
+        }
+        let host_timeout = remaining.min(Duration::from_secs(GLOBAL_TIMEOUT_SECS));
         let env = execute_signed_request_on_base(
-            base,
-            idx,
-            host_count,
+            HostTarget {
+                origin_base: base,
+                host_index: idx,
+                host_count,
+            },
             endpoint,
             path_without_query,
             query,
             post_body.as_deref(),
+            host_timeout,
         );
         if env.ok || idx + 1 >= host_count || !should_try_next_host(&env) {
+            return env;
+        }
+        if deadline.saturating_duration_since(Instant::now()) < Duration::from_secs(1) {
             return env;
         }
         record_danmaku_log(
@@ -1228,13 +1329,25 @@ mod tests {
             ("Authorization".to_owned(), "Bearer tok".to_owned()),
             ("Accept".to_owned(), "application/json".to_owned()),
         ];
-        apply_redirect_headers(&mut headers, &cross);
+        let mut signed_path = "/api/v2/comment/10001".to_owned();
+        let test_creds = ResolvedCredentials {
+            source: CredentialSource::User,
+            app_id: "id".to_owned(),
+            app_secret: "secret".to_owned(),
+        };
+        apply_redirect_headers(
+            &mut headers,
+            &cross,
+            Some(&test_creds),
+            &mut signed_path,
+            1700000005,
+        );
         assert_eq!(
             headers,
             vec![("Accept".to_owned(), "application/json".to_owned())]
         );
 
-        // Keeps auth headers on same-host HTTPS redirect.
+        // Keeps auth headers on same-host HTTPS redirect with identical path.
         let same = evaluate_redirect(
             origin,
             base,
@@ -1255,8 +1368,46 @@ mod tests {
             ("X-Signature".to_owned(), "sig".to_owned()),
             ("Accept".to_owned(), "application/json".to_owned()),
         ];
-        apply_redirect_headers(&mut same_headers, &same);
+        let mut same_signed_path = "/api/v2/comment/10001".to_owned();
+        apply_redirect_headers(
+            &mut same_headers,
+            &same,
+            Some(&test_creds),
+            &mut same_signed_path,
+            1700000005,
+        );
         assert_eq!(same_headers.len(), 4);
+        assert!(
+            same_headers
+                .iter()
+                .any(|(k, v)| k == "X-Signature" && v == "sig")
+        );
+
+        // Re-signs auth headers when same-origin redirect changes the URL path.
+        let same_new_path = evaluate_redirect(
+            origin,
+            base,
+            "/api/v2/comment/10001/v2?withRelated=true",
+            302,
+            "GET",
+            0,
+        )
+        .expect("same-host path change redirect should be allowed");
+        apply_redirect_headers(
+            &mut same_headers,
+            &same_new_path,
+            Some(&test_creds),
+            &mut same_signed_path,
+            1700000010,
+        );
+        let expected_sig =
+            compute_signature("id", 1700000010, "/api/v2/comment/10001/v2", "secret");
+        assert_eq!(same_signed_path, "/api/v2/comment/10001/v2");
+        assert!(
+            same_headers
+                .iter()
+                .any(|(k, v)| k == "X-Signature" && v == &expected_sig)
+        );
 
         // Custom compatible origin keeps auth on same custom host and strips on cross-host.
         let custom_origin = "https://danmu.example.com/proxy";
@@ -1333,6 +1484,8 @@ mod tests {
             (0, "unconfigured"),
             (0, "timeout"),
             (0, "network"),
+            (429, "rate_limited"),
+            (200, "invalid_response"),
             (503, "http_error"),
             (404, "http_error"),
         ] {
@@ -1340,11 +1493,7 @@ mod tests {
                 status, kind, None, "test"
             )));
         }
-        for (status, kind) in [
-            (401, "auth_failed"),
-            (429, "rate_limited"),
-            (400, "http_error"),
-        ] {
+        for (status, kind) in [(401, "auth_failed"), (400, "http_error")] {
             assert!(!should_try_next_host(&ClientEnvelope::err(
                 status, kind, None, "test"
             )));
@@ -1353,6 +1502,9 @@ mod tests {
             200,
             String::new()
         )));
+        assert!(looks_like_json_payload("  {\"ok\":true}"));
+        assert!(looks_like_json_payload("\n[]"));
+        assert!(!looks_like_json_payload("<html>502 Bad Gateway</html>"));
     }
 
     #[test]
