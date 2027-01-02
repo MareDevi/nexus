@@ -35,6 +35,7 @@ import { collections, homeSmartShelves, shelves, latestCards, resumeCards, nextU
 import type { SmartCategory } from "../media/classification";
 import {
   browsePosition,
+  homeColumnErrors,
   homeServerStatuses,
   homeShelves,
   loadHomeFeed,
@@ -178,10 +179,14 @@ export function HomeScreen(props: HomeScreenProps) {
   });
 
   const failedHomeServerNames = computed(() =>
-    homeServerStatuses()
-      .filter((s) => s.status === "failed" || s.status === "timeout")
-      .map((s) => s.sourceName)
-      .join(", "),
+    Array.from(
+      new Set([
+        ...homeServerStatuses()
+          .filter((s) => s.status === "failed" || s.status === "timeout")
+          .map((s) => s.sourceName),
+        ...homeColumnErrors().map((entry) => entry.sourceName),
+      ]),
+    ).join(", "),
   );
 
   effect(() => {

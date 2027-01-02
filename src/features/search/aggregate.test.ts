@@ -5,6 +5,8 @@ import {
   hasConflictingProviderIds,
   isWeakMergeKey,
   mergeAggregatedCards,
+  resolveCardPrimaryItemId,
+  resolveCardPrimarySource,
   runAggregatedSearch,
   type ServerSearchTarget,
 } from "./aggregate";
@@ -197,6 +199,63 @@ test("hasConflictingProviderIds prevents merging cards that disagree on same-kin
   expect(merged.length).toBe(2);
   expect(merged[0]?.id).toBe("a-1");
   expect(merged[1]?.id).toBe("b-1");
+});
+
+test("mergeAggregatedCards breaks primary-source ties stably and keeps sourceRef aligned with mergedSources[0]", () => {
+  const srvC: ServerSearchTarget = {
+    sourceId: "srv-c",
+    sourceName: "Server C",
+    serverKind: "emby",
+    userId: "u-c",
+  };
+  const srvA: ServerSearchTarget = {
+    sourceId: "srv-a",
+    sourceName: "Server A",
+    serverKind: "jellyfin",
+    userId: "u-a",
+  };
+  const merged = mergeAggregatedCards(
+    [
+      {
+        target: srvC,
+        items: [
+          makeCard({
+            id: "c-item",
+            title: "Same",
+            year: 2024,
+            providerIds: { Tmdb: "900" },
+          }),
+        ],
+      },
+      {
+        target: srvA,
+        items: [
+          makeCard({
+            id: "a-item",
+            title: "Same",
+            year: 2024,
+            providerIds: { Tmdb: "900" },
+          }),
+        ],
+      },
+    ],
+    null,
+  );
+  expect(merged).toHaveLength(1);
+  const card = merged[0]!;
+  expect(card.mergedSources?.map((s) => `${s.sourceId}:${s.userId}:${s.itemId}`)).toEqual([
+    "srv-a:u-a:a-item",
+    "srv-c:u-c:c-item",
+  ]);
+  expect(card.sourceRef).toEqual({
+    sourceId: "srv-a",
+    sourceName: "Server A",
+    serverKind: "jellyfin",
+    userId: "u-a",
+    itemId: "a-item",
+  });
+  expect(resolveCardPrimarySource(card)?.sourceId).toBe("srv-a");
+  expect(resolveCardPrimaryItemId(card)).toBe("a-item");
 });
 
 test("missing season/episode never collides with Special (S00E00) and isWeakMergeKey flags weak keys", () => {

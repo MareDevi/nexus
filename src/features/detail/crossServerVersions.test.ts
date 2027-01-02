@@ -5,6 +5,7 @@ import { evaluateVersionDecision } from "./versionDecision";
 import {
   collectCrossServerCandidates,
   matchPeerEpisode,
+  resolveSelectedPlaybackTarget,
   type DetailPeerEntry,
 } from "./crossServerVersions";
 
@@ -161,4 +162,73 @@ test("collectCrossServerCandidates merges matching episode versions across serve
   });
   expect(withoutMatch.candidates.length).toBe(1);
   expect(withoutMatch.hasMultipleServers).toBe(false);
+});
+
+test("resolveSelectedPlaybackTarget keeps resume ticks on the selected version rather than the primary server", () => {
+  const movieA = makeMediaItem("m-a", "Dune", 12_000_000, 1080, {
+    UserData: { PlaybackPositionTicks: 60 * 10_000_000 },
+  });
+  const movieB = makeMediaItem("m-b", "Dune", 42_000_000, 2160, {
+    UserData: { PlaybackPositionTicks: 600 * 10_000_000 },
+  });
+  const result = collectCrossServerCandidates({
+    primarySource: sourceA,
+    primaryItem: movieA,
+    activeEpisode: null,
+    peers: [{ source: sourceB, item: movieB, episodes: [] }],
+  });
+  const decision = evaluateVersionDecision(result.candidates, {
+    mode: "quality",
+    intent: "resume",
+    sourceOrder: ["srv-a", "srv-b"],
+  });
+  expect(decision.selected?.candidate.source.sourceId).toBe("srv-b");
+  const playback = resolveSelectedPlaybackTarget(result, decision, movieA);
+  expect(playback.source?.sourceId).toBe("srv-b");
+  expect(playback.item?.Id).toBe("m-b");
+  expect(playback.resumeTicks).toBe(600 * 10_000_000);
+});
+
+test("collectCrossServerCandidates surfaces peer-only episodes and keeps primary candidates from the union", () => {
+  const seriesA: EmbyMediaItem = { Id: "s-a", Name: "Show", Type: "Series" };
+  const seriesB: EmbyMediaItem = { Id: "s-b", Name: "Show", Type: "Series" };
+  const epA2 = makeMediaItem("ep-a2", "Episode 2", 2_800_000, 1080, {
+    Type: "Episode",
+    ParentIndexNumber: 1,
+    IndexNumber: 2,
+  });
+  const epB7 = makeMediaItem("ep-b7", "Episode 7", 6_500_000, 2160, {
+    Type: "Episode",
+    ParentIndexNumber: 1,
+    IndexNumber: 7,
+  });
+  const peers: DetailPeerEntry[] = [
+    { source: sourceB, item: seriesB, episodes: [epB7] },
+  ];
+
+  // Peer-only episode selected: primary server has no matching episode and must not be submitted as the item
+  const peerOnly = collectCrossServerCandidates({
+    primarySource: sourceA,
+    primaryItem: seriesA,
+    activeEpisode: epB7,
+    activeEpisodeSource: sourceB,
+    primaryEpisodes: [epA2],
+    peers,
+  });
+  expect(peerOnly.candidates.map((c) => c.source.sourceId)).toEqual(["srv-b"]);
+  expect(peerOnly.targetByKey.get(peerOnly.candidates[0]!.key)?.item.Id).toBe("ep-b7");
+
+  // Union targets keep both primary and peer candidates for the same episode
+  const unionSelection = collectCrossServerCandidates({
+    primarySource: sourceA,
+    primaryItem: seriesA,
+    activeEpisode: epA2,
+    activeEpisodeTargets: [
+      { source: sourceA, item: epA2 },
+      { source: sourceB, item: epB7 },
+    ],
+    peers,
+  });
+  expect(unionSelection.candidates.map((c) => c.source.sourceId)).toEqual(["srv-a", "srv-b"]);
+  expect(unionSelection.hasMultipleServers).toBe(true);
 });

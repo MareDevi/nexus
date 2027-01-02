@@ -5,6 +5,8 @@ import { ContextMenu, MenuItem, MenuSeparator } from "nsh/base";
 import type { MediaCard, MergedWorkSource, SourceIdentity } from "../../sources/catalog";
 import type { PosterPair, PosterRoute } from "./posterMotion";
 import { formatPlaybackClock } from "../../features/player/store";
+import { getMediaBrowserFlavor } from "../../lib/mediabrowser/flavors";
+import { resolveCardPrimaryItemId, resolveCardPrimarySource } from "../../features/search/aggregate";
 import {
   removeResumeItem,
   toggleCardFavorite,
@@ -27,26 +29,6 @@ export interface PosterContextMenuProps {
   children: JSX.Element;
 }
 
-function resolveCardSource(item: MediaCard): SourceIdentity | undefined {
-  if (item.sourceRef) {
-    return {
-      sourceId: item.sourceRef.sourceId,
-      sourceName: item.sourceRef.sourceName,
-      serverKind: item.sourceRef.serverKind,
-      userId: item.sourceRef.userId,
-    };
-  }
-  if (item.sourceId && item.userId && item.serverKind) {
-    return {
-      sourceId: item.sourceId,
-      sourceName: item.sourceName ?? "",
-      serverKind: item.serverKind,
-      userId: item.userId,
-    };
-  }
-  return undefined;
-}
-
 const menuItemClass =
   "px-2 py-1.5 rounded-sm text-sm text-popover-foreground hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground";
 const destructiveItemClass =
@@ -54,7 +36,9 @@ const destructiveItemClass =
 
 export function PosterContextMenu(props: PosterContextMenuProps) {
   const getItem = (): MediaCard => (typeof props.item === "function" ? props.item() : props.item);
-  const source = () => resolveCardSource(getItem());
+  const source = () => resolveCardPrimarySource(getItem());
+  const canHideFromResume = () =>
+    getMediaBrowserFlavor(source()?.serverKind ?? "emby").supportsHideFromResume;
   return (
     <ContextMenu
       popupClass="min-w-48 rounded-lg border border-border bg-popover p-1 shadow-md"
@@ -66,7 +50,7 @@ export function PosterContextMenu(props: PosterContextMenuProps) {
       {props.onPlayItem ? (
         <MenuItem
           class={menuItemClass}
-          onSelect={() => props.onPlayItem?.(getItem().id, source())}
+          onSelect={() => props.onPlayItem?.(resolveCardPrimaryItemId(getItem()), source())}
         >
           <Text class="text-sm text-popover-foreground">
             {(() => {
@@ -83,7 +67,7 @@ export function PosterContextMenu(props: PosterContextMenuProps) {
         onSelect={() => {
           const item = getItem();
           props.onOpenDetail(
-            item.id,
+            resolveCardPrimaryItemId(item),
             props.section,
             undefined,
             undefined,
@@ -99,7 +83,7 @@ export function PosterContextMenu(props: PosterContextMenuProps) {
         class={menuItemClass}
         onSelect={() => {
           const item = getItem();
-          void toggleCardPlayed(item.id, !item.isPlayed, source());
+          void toggleCardPlayed(resolveCardPrimaryItemId(item), !item.isPlayed, source());
         }}
       >
         <Text class="text-sm text-popover-foreground">
@@ -110,21 +94,21 @@ export function PosterContextMenu(props: PosterContextMenuProps) {
         class={menuItemClass}
         onSelect={() => {
           const item = getItem();
-          void toggleCardFavorite(item.id, !item.isFavorite, source());
+          void toggleCardFavorite(resolveCardPrimaryItemId(item), !item.isFavorite, source());
         }}
       >
         <Text class="text-sm text-popover-foreground">
           {getItem().isFavorite ? t("library.removeFromFavorites") : t("library.addToFavorites")}
         </Text>
       </MenuItem>
-      {props.showRemoveFromResume ? (
+      {props.showRemoveFromResume && canHideFromResume() ? (
         <MenuSeparator class="my-1 h-px bg-border" />
       ) : null}
-      {props.showRemoveFromResume ? (
+      {props.showRemoveFromResume && canHideFromResume() ? (
         <MenuItem
           destructive
           class={destructiveItemClass}
-          onSelect={() => void removeResumeItem(getItem().id, source())}
+          onSelect={() => void removeResumeItem(resolveCardPrimaryItemId(getItem()), source())}
         >
           <Text class="text-sm text-destructive">{t("library.removeFromResume")}</Text>
         </MenuItem>

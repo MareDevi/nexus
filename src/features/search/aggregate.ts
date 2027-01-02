@@ -3,6 +3,7 @@ import {
   sourceItemKey,
   type MediaCard,
   type MergedWorkSource,
+  type SourceIdentity,
   type SourceItemRef,
 } from "../../sources/catalog";
 
@@ -125,19 +126,67 @@ function cardRichnessScore(card: MediaCard, activeServerId?: string | null): num
   return score;
 }
 
+function compareSourcesStable(a: MergedWorkSource, b: MergedWorkSource): number {
+  if (a.sourceId !== b.sourceId) return a.sourceId < b.sourceId ? -1 : 1;
+  if (a.userId !== b.userId) return a.userId < b.userId ? -1 : 1;
+  if (a.itemId !== b.itemId) return a.itemId < b.itemId ? -1 : 1;
+  return 0;
+}
+
+function sameOrigin(a: MergedWorkSource, b: MergedWorkSource): boolean {
+  return a.sourceId === b.sourceId && a.userId === b.userId && a.itemId === b.itemId;
+}
+
+/** Stable primary source reference shared by cover, detail, context menu, and resume play. */
+export function resolveCardPrimarySource(card: MediaCard): SourceIdentity | undefined {
+  if (card.sourceRef) {
+    return {
+      sourceId: card.sourceRef.sourceId,
+      sourceName: card.sourceRef.sourceName,
+      serverKind: card.sourceRef.serverKind,
+      userId: card.sourceRef.userId,
+    };
+  }
+  const source = card.mergedSources?.[0];
+  if (source) {
+    return {
+      sourceId: source.sourceId,
+      sourceName: source.sourceName,
+      serverKind: source.serverKind,
+      userId: source.userId,
+    };
+  }
+  if (card.sourceId && card.userId && card.serverKind) {
+    return {
+      sourceId: card.sourceId,
+      sourceName: card.sourceName ?? "",
+      serverKind: card.serverKind,
+      userId: card.userId,
+    };
+  }
+  return undefined;
+}
+
+export function resolveCardPrimaryItemId(card: MediaCard): string {
+  return card.sourceRef?.itemId ?? card.mergedSources?.[0]?.itemId ?? card.id;
+}
+
 /**
  * Merges search results from multiple servers into deduplicated MediaCards,
  * attaching all matching server origins in `mergedSources`.
+ * The chosen primary card and `mergedSources[0]` always refer to the same server item.
  */
 export function mergeAggregatedCards(
   batches: ServerSearchBatch[],
   activeServerId?: string | null,
 ): MediaCard[] {
+  interface GroupEntry {
+    card: MediaCard;
+    source: MergedWorkSource;
+    score: number;
+  }
   interface Group {
-    primary: MediaCard;
-    primaryScore: number;
-    cards: MediaCard[];
-    sources: MergedWorkSource[];
+    entries: GroupEntry[];
     seenSourceItem: Set<string>;
   }
 
@@ -177,47 +226,49 @@ export function mergeAggregatedCards(
       const compatible = candidates.find(
         (g) =>
           (tagged.kind !== "episode" ||
-            Boolean(g.primary.isSpecial) === Boolean(tagged.isSpecial)) &&
-          !g.cards.some((existingCard) =>
-            hasConflictingProviderIds(existingCard.providerIds, tagged.providerIds),
+            Boolean(g.entries[0]!.card.isSpecial) === Boolean(tagged.isSpecial)) &&
+          !g.entries.some((existing) =>
+            hasConflictingProviderIds(existing.card.providerIds, tagged.providerIds),
           ),
       );
 
       if (!compatible) {
         const created: Group = {
-          primary: tagged,
-          primaryScore: score,
-          cards: [tagged],
-          sources: [sourceEntry],
+          entries: [{ card: tagged, source: sourceEntry, score }],
           seenSourceItem: new Set([dedupToken]),
         };
         candidates.push(created);
         groupsByKey.set(key, candidates);
         allGroups.push(created);
       } else {
-        compatible.cards.push(tagged);
         if (!compatible.seenSourceItem.has(dedupToken)) {
           compatible.seenSourceItem.add(dedupToken);
-          compatible.sources.push(sourceEntry);
-        }
-        if (score > compatible.primaryScore) {
-          compatible.primary = tagged;
-          compatible.primaryScore = score;
+          compatible.entries.push({ card: tagged, source: sourceEntry, score });
         }
       }
     }
   }
 
   return allGroups.map((g) => {
-    const sortedSources = [...g.sources].sort((a, b) => {
-      if (activeServerId) {
-        if (a.sourceId === activeServerId && b.sourceId !== activeServerId) return -1;
-        if (b.sourceId === activeServerId && a.sourceId !== activeServerId) return 1;
-      }
-      return 0;
-    });
+    const entries = g.entries;
+    const primaryEntry = [...entries].sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return compareSourcesStable(a.source, b.source);
+    })[0]!;
+    const sortedSources = entries
+      .map((entry) => entry.source)
+      .sort((a, b) => {
+        if (sameOrigin(a, primaryEntry.source) && !sameOrigin(b, primaryEntry.source)) return -1;
+        if (sameOrigin(b, primaryEntry.source) && !sameOrigin(a, primaryEntry.source)) return 1;
+        if (activeServerId) {
+          if (a.sourceId === activeServerId && b.sourceId !== activeServerId) return -1;
+          if (b.sourceId === activeServerId && a.sourceId !== activeServerId) return 1;
+        }
+        return compareSourcesStable(a, b);
+      });
+    const primaryCard = entries.find((e) => e.source === primaryEntry.source)?.card ?? primaryEntry.card;
     return {
-      ...g.primary,
+      ...primaryCard,
       mergedSources: sortedSources,
     };
   });

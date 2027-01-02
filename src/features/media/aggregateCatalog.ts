@@ -17,7 +17,20 @@ import {
   runPerServerBudgeted,
   type PerServerBudgetedContext,
 } from "./aggregateHome";
+import type { EmbyMediaItem } from "../../lib/emby/media";
+import type { SourceIdentity } from "../../sources/catalog";
 import type { ServerFetchStatus } from "./browseScope";
+
+export interface LibraryRawEntry {
+  key: string;
+  item: EmbyMediaItem;
+  identity: SourceIdentity;
+  accountGeneration: number;
+}
+
+export interface ServerLibraryPage extends CatalogPage<MediaCard> {
+  rawEntries?: LibraryRawEntry[];
+}
 
 export interface MultiServerPaginatorState {
   cursors: Record<string, string | null>;
@@ -25,6 +38,7 @@ export interface MultiServerPaginatorState {
   buffers: Record<string, MediaCard[]>;
   emittedKeys: Set<string>;
   emittedProviderIdsByKey: Map<string, Array<Record<string, string> | undefined>>;
+  emittedCardsByKey: Map<string, MediaCard[]>;
   emittedSourceItems: Set<string>;
   serverStatuses: Record<string, ServerFetchStatus>;
   sortBy: LibrarySortKey;
@@ -59,6 +73,7 @@ export function createPaginatorState(
     buffers,
     emittedKeys: new Set(),
     emittedProviderIdsByKey: new Map(),
+    emittedCardsByKey: new Map(),
     emittedSourceItems: new Set(),
     serverStatuses,
     sortBy,
@@ -129,7 +144,7 @@ export type FetchServerPageFn = (
   target: ServerSearchTarget,
   cursor: string | null,
   ctx: PerServerBudgetedContext,
-) => Promise<CatalogPage<MediaCard>>;
+) => Promise<ServerLibraryPage>;
 
 export interface FetchAggregatedPageOptions {
   timeoutMs?: number;
@@ -141,6 +156,8 @@ export interface AggregatedPageResult {
   items: MediaCard[];
   hasMore: boolean;
   statuses: ServerFetchStatus[];
+  rawEntries: LibraryRawEntry[];
+  updatedItems: MediaCard[];
 }
 
 function isServerBlocked(status?: ServerFetchStatus): boolean {
@@ -173,7 +190,7 @@ async function refillEmptyBuffers(
   targets: ServerSearchTarget[],
   fetchPage: FetchServerPageFn,
   options: FetchAggregatedPageOptions,
-): Promise<boolean> {
+): Promise<{ ok: boolean; rawEntries: LibraryRawEntry[] }> {
   const isCurrent = options.isCurrent ?? (() => true);
   const needRefill = targets.filter((t) => {
     const id = t.sourceId;
@@ -183,9 +200,10 @@ async function refillEmptyBuffers(
     return true;
   });
 
-  if (needRefill.length === 0) return true;
+  if (needRefill.length === 0) return { ok: true, rawEntries: [] };
 
   state.attemptId += 1;
+  const attemptId = state.attemptId;
   const res = await runPerServerBudgeted(
     targets,
     async (target, ctx) => {
@@ -194,24 +212,28 @@ async function refillEmptyBuffers(
     },
     {
       timeoutMs: options.timeoutMs ?? DEFAULT_PER_SERVER_TIMEOUT_MS,
-      attemptId: state.attemptId,
+      attemptId,
       isCurrent,
       previousStatuses: state.serverStatuses,
       onlySourceIds: needRefill.map((t) => t.sourceId),
     },
   );
 
-  if (!isCurrent()) return false;
+  if (!isCurrent() || state.attemptId !== attemptId) {
+    return { ok: false, rawEntries: [] };
+  }
 
+  const rawEntries: LibraryRawEntry[] = [];
   for (const target of needRefill) {
     const id = target.sourceId;
     const status = res.statuses[id];
     if (status) {
       state.serverStatuses[id] = status;
     }
-    if (status?.status === "ready") {
+    if (status?.status === "ready" && status.attemptId === attemptId) {
       const page = res.results[id];
       if (page) {
+        if (page.rawEntries?.length) rawEntries.push(...page.rawEntries);
         const taggedItems = page.items.map((item) => tagPageCard(item, target));
         state.buffers[id] = [...(state.buffers[id] ?? []), ...taggedItems];
         state.cursors[id] = page.nextCursor;
@@ -224,7 +246,7 @@ async function refillEmptyBuffers(
     }
   }
 
-  return true;
+  return { ok: true, rawEntries };
 }
 
 function computeHasMore(
@@ -260,12 +282,20 @@ export async function fetchNextAggregatedPage(
 ): Promise<AggregatedPageResult> {
   const isCurrent = options.isCurrent ?? (() => true);
   const collected: MediaCard[] = [];
-  const collectedByKey = new Map<string, MediaCard[]>();
+  const acceptedRawEntries: LibraryRawEntry[] = [];
+  const updatedItems: MediaCard[] = [];
 
   while (collected.length < pageSize) {
-    const ok = await refillEmptyBuffers(state, targets, fetchPage, options);
-    if (!ok || !isCurrent()) {
-      return { items: [], hasMore: false, statuses: listStatuses(state, targets) };
+    const refill = await refillEmptyBuffers(state, targets, fetchPage, options);
+    if (refill.rawEntries.length > 0) acceptedRawEntries.push(...refill.rawEntries);
+    if (!refill.ok || !isCurrent()) {
+      return {
+        items: [],
+        hasMore: false,
+        statuses: listStatuses(state, targets),
+        rawEntries: [],
+        updatedItems: [],
+      };
     }
 
     let winnerTarget: ServerSearchTarget | null = null;
@@ -299,16 +329,17 @@ export async function fetchNextAggregatedPage(
     };
 
     if (isDuplicateCard(state, winnerCard)) {
-      // Attach source origin if the original card is in the current page batch
       const key = computeWorkMergeKey(winnerCard);
-      const existingInPage = collectedByKey
-        .get(key)
-        ?.find((c) => !hasConflictingProviderIds(c.providerIds, winnerCard!.providerIds));
-      if (existingInPage) {
-        const sources = existingInPage.mergedSources ?? [];
+      const existing = (state.emittedCardsByKey.get(key) ?? []).find(
+        (card) => !hasConflictingProviderIds(card.providerIds, winnerCard!.providerIds),
+      );
+      if (existing) {
+        const sources = existing.mergedSources ?? [];
         const token = sourceItemKey(sourceEntry);
         if (!sources.some((s) => sourceItemKey(s) === token)) {
-          existingInPage.mergedSources = [...sources, sourceEntry];
+          const nextSources = [...sources, sourceEntry];
+          existing.mergedSources = nextSources;
+          updatedItems.push({ ...existing, mergedSources: nextSources });
         }
       }
       continue;
@@ -321,15 +352,17 @@ export async function fetchNextAggregatedPage(
     };
     collected.push(cardWithSources);
     const key = computeWorkMergeKey(cardWithSources);
-    const list = collectedByKey.get(key) ?? [];
-    list.push(cardWithSources);
-    collectedByKey.set(key, list);
+    const existingGroup = state.emittedCardsByKey.get(key) ?? [];
+    existingGroup.push(cardWithSources);
+    state.emittedCardsByKey.set(key, existingGroup);
   }
 
   return {
     items: collected,
     hasMore: computeHasMore(state, targets),
     statuses: listStatuses(state, targets),
+    rawEntries: acceptedRawEntries,
+    updatedItems,
   };
 }
 
@@ -361,6 +394,8 @@ export async function retryFailedServers(
       items: [],
       hasMore: computeHasMore(state, targets),
       statuses: listStatuses(state, targets),
+      rawEntries: [],
+      updatedItems: [],
     };
   }
   return fetchNextAggregatedPage(state, targets, fetchPage, pageSize, options);

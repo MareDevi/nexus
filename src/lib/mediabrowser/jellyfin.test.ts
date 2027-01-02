@@ -122,7 +122,7 @@ test("Jellyfin login and views use Authorization MediaBrowser header without /em
   expect(calls[1]?.headers["X-Emby-Token"]).toBeUndefined();
 });
 
-test("Jellyfin media endpoints omit /emby prefix and hideItemFromResume falls back to played reset", async () => {
+test("Jellyfin media endpoints omit /emby prefix and hideItemFromResume does not rewrite played state", async () => {
   const requests: Array<{ method: string; url: string; auth?: string }> = [];
   const fetcher: FetchLike = async (url, init) => {
     const headers = (init?.headers ?? {}) as Record<string, string>;
@@ -152,17 +152,40 @@ test("Jellyfin media endpoints omit /emby prefix and hideItemFromResume falls ba
   await searchMediaItems(JF_SESSION, "dune", 10, fetcher);
   await setItemFavorite(JF_SESSION, "it-1", true, fetcher);
   await setItemPlayed(JF_SESSION, "it-1", true, fetcher);
-  await hideItemFromResume(JF_SESSION, "it-1", fetcher);
 
   for (const req of requests) {
     expect(req.url).not.toContain("/emby/");
     expect(req.url.startsWith("https://media.example.com/jellyfin/")).toBe(true);
     expect(req.auth).toContain('Token="jf-tok-123"');
   }
-  // Jellyfin hideItemFromResume directly issues DELETE /Users/{uid}/PlayedItems/{id}
-  const last = requests[requests.length - 1];
-  expect(last?.method).toBe("DELETE");
-  expect(last?.url).toBe("https://media.example.com/jellyfin/Users/jf-u1/PlayedItems/it-1");
+
+  const beforeHide = requests.length;
+  await expect(hideItemFromResume(JF_SESSION, "it-1", fetcher)).rejects.toThrow();
+  // Unsupported Jellyfin hide must never issue a PlayedItems write.
+  expect(requests.length).toBe(beforeHide);
+});
+
+test("Emby hideItemFromResume reports 404/405 instead of silently marking the item unwatched", async () => {
+  const embySession: MediaSessionAuth = {
+    kind: "emby",
+    url: "https://emby.example.com/",
+    userId: "emby-u1",
+    token: "emby-token",
+    deviceId: "dev-emby",
+    deviceName: "Arch-Desktop",
+  };
+  for (const status of [404, 405]) {
+    const requests: Array<{ method: string; url: string }> = [];
+    const fetcher: FetchLike = async (url, init) => {
+      requests.push({ method: init?.method ?? "GET", url: String(url) });
+      return new Response("", { status });
+    };
+    await expect(hideItemFromResume(embySession, "it-1", fetcher)).rejects.toThrow();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe("POST");
+    expect(requests[0]?.url).toContain("/emby/Users/emby-u1/Items/it-1/HideFromResume");
+    expect(requests.some((req) => req.url.includes("PlayedItems"))).toBe(false);
+  }
 });
 
 test("Jellyfin direct stream, DeliveryUrl subtitles, and /0/Stream fallback handle sub-path reverse proxies", () => {

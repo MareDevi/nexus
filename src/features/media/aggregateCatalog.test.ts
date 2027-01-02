@@ -176,4 +176,76 @@ test("offline or timed-out server does not block remaining server pagination and
   expect(retried.items.map((c) => c.id)).toEqual(["b-only", "a-2"]);
   expect(retried.statuses.find((s) => s.sourceId === "srv-b")?.status).toBe("ready");
   expect(retried.hasMore).toBe(false);
+  // Later duplicate patches the already-emitted card's sources instead of being dropped
+  expect(page1.items[0]?.mergedSources?.map((s) => `${s.sourceId}:${s.itemId}`)).toEqual([
+    "srv-a:a-1",
+    "srv-b:b-dup-a1",
+  ]);
+  expect(retried.updatedItems[0]?.mergedSources?.length).toBe(2);
+});
+
+test("later-page duplicates patch emitted work sources while conflicting provider IDs remain separate", async () => {
+  const pagesByServer: Record<string, CatalogPage<MediaCard>> = {
+    "srv-a": {
+      items: [
+        makeCard({
+          id: "a-shared",
+          title: "Shared",
+          dateCreated: "2026-04-05T00:00:00Z",
+          providerIds: { Tmdb: "800" },
+        }),
+        makeCard({
+          id: "clash-a",
+          title: "Clash",
+          year: 2024,
+          dateCreated: "2026-04-04T00:00:00Z",
+          providerIds: { Bangumi: "111" },
+        }),
+      ],
+      nextCursor: "2",
+    },
+    "srv-b": {
+      items: [
+        makeCard({
+          id: "b-shared",
+          title: "Shared",
+          dateCreated: "2026-04-03T00:00:00Z",
+          providerIds: { Tmdb: "800" },
+        }),
+        makeCard({
+          id: "clash-b",
+          title: "Clash",
+          year: 2024,
+          dateCreated: "2026-04-02T00:00:00Z",
+          providerIds: { Bangumi: "222" },
+        }),
+      ],
+      nextCursor: null,
+    },
+  };
+  let srvAPage = 0;
+  const fetchPage = async (target: ServerSearchTarget): Promise<CatalogPage<MediaCard>> => {
+    if (target.sourceId === "srv-b") return pagesByServer["srv-b"]!;
+    srvAPage += 1;
+    return srvAPage === 1
+      ? pagesByServer["srv-a"]!
+      : { items: [], nextCursor: null };
+  };
+
+  const state = createPaginatorState([srvA, srvB], "DateCreated");
+  const page1 = await fetchNextAggregatedPage(state, [srvA, srvB], fetchPage, 1, {
+    timeoutMs: 200,
+  });
+  expect(page1.items.map((c) => c.id)).toEqual(["a-shared"]);
+
+  const page2 = await fetchNextAggregatedPage(state, [srvA, srvB], fetchPage, 10, {
+    timeoutMs: 200,
+  });
+  expect(page2.items.map((c) => c.id)).toEqual(["clash-a", "clash-b"]);
+  expect(page1.items[0]?.mergedSources?.map((s) => `${s.sourceId}:${s.itemId}`)).toEqual([
+    "srv-a:a-shared",
+    "srv-b:b-shared",
+  ]);
+  expect(page2.updatedItems.map((c) => c.id)).toEqual(["a-shared"]);
+  expect(page2.items.filter((c) => c.id === "clash-b")).toHaveLength(1);
 });

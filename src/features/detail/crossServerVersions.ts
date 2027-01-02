@@ -6,6 +6,7 @@ import {
   buildCandidatesFromItem,
   versionCandidateKey,
   type VersionCandidate,
+  type VersionDecisionResult,
 } from "./versionDecision";
 
 export interface DetailPeerEntry {
@@ -69,10 +70,20 @@ export function collectCrossServerCandidates(params: {
   primarySource: SourceIdentity;
   primaryItem: EmbyMediaItem;
   activeEpisode: EmbyMediaItem | null;
+  activeEpisodeSource?: SourceIdentity;
+  activeEpisodeTargets?: ReadonlyArray<{ source: SourceIdentity; item: EmbyMediaItem }>;
+  primaryEpisodes?: readonly EmbyMediaItem[];
   peers: readonly DetailPeerEntry[];
 }): CrossServerCandidatesResult {
-  const { primarySource, primaryItem, activeEpisode, peers } = params;
-  const primaryTarget = activeEpisode ?? primaryItem;
+  const {
+    primarySource,
+    primaryItem,
+    activeEpisode,
+    activeEpisodeSource,
+    activeEpisodeTargets,
+    primaryEpisodes,
+    peers,
+  } = params;
 
   const candidates: VersionCandidate[] = [];
   const targetByKey = new Map<string, ResolvedCandidateTarget>();
@@ -97,17 +108,51 @@ export function collectCrossServerCandidates(params: {
     }
   };
 
-  addTarget(primarySource, primaryTarget);
+  if (activeEpisodeTargets && activeEpisodeTargets.length > 0) {
+    for (const target of activeEpisodeTargets) addTarget(target.source, target.item);
+    return {
+      candidates,
+      targetByKey,
+      matchedTargets,
+      hasMultipleServers: serverAccounts.size > 1,
+    };
+  }
 
-  for (const peer of peers) {
-    if (sameSourceAccount(peer.source, primarySource) && peer.item.Id === primaryItem.Id) {
-      continue;
+  if (activeEpisode) {
+    const primaryIsActiveEpisode =
+      !activeEpisodeSource || sameSourceAccount(activeEpisodeSource, primarySource);
+    if (primaryIsActiveEpisode) {
+      addTarget(primarySource, activeEpisode);
+    } else {
+      const matchedPrimary = primaryEpisodes
+        ? matchPeerEpisode(activeEpisode, primaryEpisodes)
+        : null;
+      if (matchedPrimary) addTarget(primarySource, matchedPrimary);
     }
-    const peerTarget = activeEpisode
-      ? matchPeerEpisode(activeEpisode, peer.episodes)
-      : peer.item;
-    if (!peerTarget) continue;
-    addTarget(peer.source, peerTarget);
+    for (const peer of peers) {
+      if (sameSourceAccount(peer.source, primarySource) && peer.item.Id === primaryItem.Id) {
+        continue;
+      }
+      if (
+        activeEpisodeSource &&
+        sameSourceAccount(peer.source, activeEpisodeSource) &&
+        (peer.episodes.length === 0 || peer.episodes.some((episode) => episode.Id === activeEpisode.Id))
+      ) {
+        addTarget(peer.source, activeEpisode);
+      } else {
+        const peerTarget = matchPeerEpisode(activeEpisode, peer.episodes);
+        if (peerTarget) addTarget(peer.source, peerTarget);
+      }
+    }
+  } else {
+    addTarget(primarySource, primaryItem);
+    for (const peer of peers) {
+      if (sameSourceAccount(peer.source, primarySource) && peer.item.Id === primaryItem.Id) {
+        continue;
+      }
+      if (peer.item.Type === "Series") continue;
+      addTarget(peer.source, peer.item);
+    }
   }
 
   return {
@@ -115,5 +160,30 @@ export function collectCrossServerCandidates(params: {
     targetByKey,
     matchedTargets,
     hasMultipleServers: serverAccounts.size > 1,
+  };
+}
+
+/**
+ * Resolves the single displayed/played target for a version decision so resume ticks,
+ * source, item, and tracks all come from the same selected candidate.
+ */
+export function resolveSelectedPlaybackTarget(
+  cross: CrossServerCandidatesResult,
+  decision: VersionDecisionResult,
+  fallback: EmbyMediaItem | null,
+): {
+  source: SourceIdentity | null;
+  item: EmbyMediaItem | null;
+  resumeTicks: number;
+} {
+  const selected = decision.selected
+    ? (cross.targetByKey.get(decision.selected.candidate.key) ?? null)
+    : null;
+  const item = selected?.item ?? fallback;
+  const ticks = item?.UserData?.PlaybackPositionTicks;
+  return {
+    source: selected?.source ?? null,
+    item,
+    resumeTicks: typeof ticks === "number" && ticks > 0 ? ticks : 0,
   };
 }
