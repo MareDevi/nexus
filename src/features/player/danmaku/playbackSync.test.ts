@@ -145,3 +145,49 @@ test("render holds freeze a late overlay, seeks and ticks until the actual frame
   expect(ticks.map(c => c.args.paused)).toEqual([true, true, true, false]);
   expect(ticks[3]?.args.position).toBe(85.1);
 });
+
+test("syncPositionIfDrifted suppresses steady 5Hz time-pos ticks and re-anchors on drift > 300ms", () => {
+  let fakeNow = 10_000;
+  const overlay = createMockOverlay();
+  const sync = new DanmakuPlaybackSync({ now: () => fakeNow });
+  sync.attach(overlay.target);
+
+  sync.loadList(1, SAMPLE_COMMENTS, {
+    position: 10.0,
+    paused: false,
+    buffering: false,
+    rate: 1.0,
+  });
+  expect(overlay.calls.filter((c) => c.name === "syncClock").length).toBe(1);
+
+  // Steady 200ms ticks with typical 40ms IPC lag must NOT re-anchor the native clock.
+  for (let i = 1; i <= 10; i++) {
+    fakeNow += 200;
+    const sent = sync.syncPositionIfDrifted({
+      position: 10.0 + i * 0.2 - 0.04,
+      paused: false,
+      buffering: false,
+      rate: 1.0,
+    });
+    expect(sent).toBe(false);
+  }
+  expect(overlay.calls.filter((c) => c.name === "syncClock").length).toBe(1);
+
+  // Sudden 0.8s jump (e.g. post-buffer resume or external seek) triggers a re-anchor.
+  fakeNow += 200;
+  const drifted = sync.syncPositionIfDrifted({
+    position: 13.0,
+    paused: false,
+    buffering: false,
+    rate: 1.0,
+  });
+  expect(drifted).toBe(true);
+  const syncCalls = overlay.calls.filter((c) => c.name === "syncClock");
+  expect(syncCalls.length).toBe(2);
+  expect(syncCalls[1]?.args).toEqual({
+    position: 13.0,
+    paused: false,
+    rate: 1.0,
+    seek: false,
+  });
+});

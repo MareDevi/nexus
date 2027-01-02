@@ -23,6 +23,7 @@ export interface DanmakuPlaybackSyncOptions {
   now?: () => number;
   seekDedupWindowMs?: number;
   seekDedupEpsilonSec?: number;
+  driftThresholdSec?: number;
 }
 
 interface PendingListLoad {
@@ -35,16 +36,24 @@ interface SeekRecord {
   atMs: number;
 }
 
+interface ClockAnchor {
+  position: number;
+  paused: boolean;
+  rate: number;
+  atMs: number;
+}
+
 const DEFAULT_SEEK_DEDUP_WINDOW_MS = 250;
 const DEFAULT_SEEK_DEDUP_EPSILON_SEC = 0.05;
+const DEFAULT_DRIFT_THRESHOLD_SEC = 0.3;
 
 /**
  * Decouples danmaku native bridge operations into 4 explicit commands:
  * `loadList`, `syncClock`, `seek`, and `clear`.
  *
- * Prevents playback position ticks from re-uploading the full danmaku list,
- * freezes the native monotonic clock while buffering, buffers pre-mount loads,
- * and deduplicates immediate echo seeks.
+ * Prevents playback position ticks from re-uploading the full danmaku list or
+ * flooding the native clock with 5Hz re-anchors, freezes the native monotonic
+ * clock while buffering, buffers pre-mount loads, and deduplicates echo seeks.
  */
 export class DanmakuPlaybackSync {
   private target: DanmakuCommandTarget | null = null;
@@ -53,25 +62,32 @@ export class DanmakuPlaybackSync {
   private loadedListVersion: number | null = null;
   private pendingLoad: PendingListLoad | null = null;
   private lastClock: DanmakuClockState | null = null;
+  private lastSentAnchor: ClockAnchor | null = null;
   private lastSeek: SeekRecord | null = null;
   private readonly now: () => number;
   private readonly seekDedupWindowMs: number;
   private readonly seekDedupEpsilonSec: number;
+  private readonly driftThresholdSec: number;
 
   constructor(options: DanmakuPlaybackSyncOptions = {}) {
     this.now = options.now ?? Date.now;
     this.seekDedupWindowMs = options.seekDedupWindowMs ?? DEFAULT_SEEK_DEDUP_WINDOW_MS;
     this.seekDedupEpsilonSec = options.seekDedupEpsilonSec ?? DEFAULT_SEEK_DEDUP_EPSILON_SEC;
+    this.driftThresholdSec = options.driftThresholdSec ?? DEFAULT_DRIFT_THRESHOLD_SEC;
   }
 
   attach(target: DanmakuCommandTarget | null): void {
     if (target === this.target) return;
     this.target = target;
-    if (!target) return;
+    if (!target) {
+      this.lastSentAnchor = null;
+      return;
+    }
 
     this.overlayInstanceId += 1;
     this.loadedOverlayInstanceId = null;
     this.loadedListVersion = null;
+    this.lastSentAnchor = null;
     this.flushPendingLoad();
   }
 
@@ -89,6 +105,7 @@ export class DanmakuPlaybackSync {
       this.pendingLoad = null;
       this.loadedListVersion = null;
       this.loadedOverlayInstanceId = null;
+      this.lastSentAnchor = null;
       if (hadLoaded) {
         this.target?.command("clear", {});
       }
@@ -102,12 +119,46 @@ export class DanmakuPlaybackSync {
   syncClock(clock: DanmakuClockState): void {
     this.lastClock = { ...clock };
     if (!this.target) return;
+    const effectivePaused = clock.paused || clock.buffering || Boolean(clock.internalHold);
+    this.lastSentAnchor = {
+      position: clock.position,
+      paused: effectivePaused,
+      rate: clock.rate,
+      atMs: this.now(),
+    };
     this.target.command("syncClock", {
       position: clock.position,
-      paused: clock.paused || clock.buffering || Boolean(clock.internalHold),
+      paused: effectivePaused,
       rate: clock.rate,
       seek: false,
     });
+  }
+
+  /**
+   * Re-anchors the native clock on periodic `time-pos` ticks ONLY when discrete
+   * playback state changed or measured position drifted beyond `driftThresholdSec`.
+   */
+  syncPositionIfDrifted(clock: DanmakuClockState): boolean {
+    this.lastClock = { ...clock };
+    if (!this.target) return false;
+    const effectivePaused = clock.paused || clock.buffering || Boolean(clock.internalHold);
+    const nowMs = this.now();
+    const anchor = this.lastSentAnchor;
+    if (anchor) {
+      const sameState =
+        anchor.paused === effectivePaused && Math.abs(anchor.rate - clock.rate) <= 1e-4;
+      if (sameState) {
+        const expectedPos = anchor.paused
+          ? anchor.position
+          : anchor.position + Math.max(0, nowMs - anchor.atMs) / 1000 * anchor.rate;
+        const threshold = anchor.paused ? 1e-3 : this.driftThresholdSec;
+        if (Math.abs(clock.position - expectedPos) <= threshold) {
+          return false;
+        }
+      }
+    }
+    this.syncClock(clock);
+    return true;
   }
 
   seek(position: number, clock: DanmakuSeekClockState): void {
@@ -130,9 +181,16 @@ export class DanmakuPlaybackSync {
     };
 
     if (!this.target) return;
+    const effectivePaused = clock.paused || clock.buffering || Boolean(clock.internalHold);
+    this.lastSentAnchor = {
+      position,
+      paused: effectivePaused,
+      rate: clock.rate,
+      atMs: nowMs,
+    };
     this.target.command("syncClock", {
       position,
-      paused: clock.paused || clock.buffering || Boolean(clock.internalHold),
+      paused: effectivePaused,
       rate: clock.rate,
       seek: true,
     });
@@ -142,6 +200,7 @@ export class DanmakuPlaybackSync {
     this.pendingLoad = null;
     this.loadedListVersion = null;
     this.loadedOverlayInstanceId = null;
+    this.lastSentAnchor = null;
     this.lastSeek = null;
     this.target?.command("clear", {});
   }
@@ -161,9 +220,17 @@ export class DanmakuPlaybackSync {
     this.loadedListVersion = listVersion;
 
     if (this.lastClock) {
+      const effectivePaused =
+        this.lastClock.paused || this.lastClock.buffering || Boolean(this.lastClock.internalHold);
+      this.lastSentAnchor = {
+        position: this.lastClock.position,
+        paused: effectivePaused,
+        rate: this.lastClock.rate,
+        atMs: this.now(),
+      };
       this.target.command("syncClock", {
         position: this.lastClock.position,
-        paused: this.lastClock.paused || this.lastClock.buffering || Boolean(this.lastClock.internalHold),
+        paused: effectivePaused,
         rate: this.lastClock.rate,
         seek: true,
       });

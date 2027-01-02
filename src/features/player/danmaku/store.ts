@@ -125,6 +125,7 @@ const fallbackOffsetsBySource = new Map<string, Record<string, number>>();
 let loadGeneration = 0;
 let searchGeneration = 0;
 let activeWork: ActiveWorkRef | null = null;
+let cachedAppIdentity: string | null = null;
 
 function formatEpisodeLabel(animeTitle: string, episodeTitle: string): string {
   return episodeTitle ? `${animeTitle} · ${episodeTitle}` : animeTitle;
@@ -146,9 +147,11 @@ function isCurrentWork(gen: number, sourceId: string, itemId: string): boolean {
 function resolveAppIdentity(opts: DanmakuLoadOptions): string {
   if (opts.appIdentity) return opts.appIdentity;
   if (opts.transport) return "custom";
+  if (cachedAppIdentity !== null) return cachedAppIdentity;
   try {
     const status = getDanmakuCredentialStatus();
-    return `${status.source}:${status.appIdPreview ?? "none"}`;
+    cachedAppIdentity = `${status.source}:${status.appIdPreview ?? "none"}`;
+    return cachedAppIdentity;
   } catch {
     return "default";
   }
@@ -811,6 +814,7 @@ export async function searchDanDanPlayForUi(
 }
 
 export function clearDanmakuContentCache(): void {
+  cachedAppIdentity = null;
   commentCache.clear();
   autoMatchCache.clear();
   inFlightDownloads.clear();

@@ -11,6 +11,18 @@ export interface DanmakuComment {
 
 function decodeXmlEntities(raw: string): string {
   return raw
+    .replace(/&#x([0-9a-fA-F]+);/g, (match, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : match;
+    })
+    .replace(/&#(\d+);/g, (match, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : match;
+    })
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
@@ -18,29 +30,34 @@ function decodeXmlEntities(raw: string): string {
     .replace(/&amp;/g, "&");
 }
 
-function mapBilibiliMode(code: number): DanmakuMode {
+function mapBilibiliMode(code: number): DanmakuMode | null {
   if (code === 5) return "top";
   if (code === 4) return "bottom";
+  // Drop advanced positioned/script comments (mode 7/8/9+) whose payloads are raw JSON/code.
+  if (Number.isFinite(code) && code >= 7) return null;
   return "scroll";
 }
 
 /** Parses Bilibili / DanDanPlay XML danmaku (`<d p="time,mode,size,color,...">text</d>`). */
 export function parseBilibiliXmlDanmaku(xml: string, offsetSeconds = 0): DanmakuComment[] {
   const out: DanmakuComment[] = [];
-  const regex = /<d\s+p="([^"]+)"[^>]*>([\s\S]*?)<\/d>/gi;
+  const regex = /<d\b[^>]*\bp=(?:"([^"]+)"|'([^']+)')[^>]*>([\s\S]*?)<\/d>/gi;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(xml)) !== null) {
-    const attr = match[1]?.split(",") ?? [];
-    const rawText = decodeXmlEntities(match[2] ?? "").replace(/[\r\n]+/g, " ").trim();
+    const pAttr = match[1] ?? match[2] ?? "";
+    const attr = pAttr.split(",");
+    const rawText = decodeXmlEntities(match[3] ?? "").replace(/[\r\n]+/g, " ").trim();
     if (!rawText) continue;
     const time = Number(attr[0]) + offsetSeconds;
     if (!Number.isFinite(time) || time < 0) continue;
     const modeCode = Number(attr[1] ?? 1);
+    const mode = mapBilibiliMode(modeCode);
+    if (!mode) continue;
     const fontSize = Number(attr[2] ?? 24);
     const color = Number(attr[3] ?? 0xffffff);
     out.push({
       time,
-      mode: mapBilibiliMode(modeCode),
+      mode,
       color: Number.isFinite(color) ? (color & 0xffffff) : 0xffffff,
       fontSize: Number.isFinite(fontSize) && fontSize >= 12 ? Math.min(64, fontSize) : 24,
       text: rawText,

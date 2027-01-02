@@ -1,6 +1,7 @@
 import { expect, test } from "nsh/test";
 import { parseAssDanmaku, parseBilibiliXmlDanmaku } from "./parser";
 import {
+  buildMatchFileName,
   DEFAULT_DANMAKU_API_HOST,
   getDanmakuApiHosts,
   setDanmakuApiHosts,
@@ -250,4 +251,49 @@ test("API host ordering persists, invalid changes preserve it, and reset restore
   } finally {
     setDanmakuApiHosts(original);
   }
+});
+
+test("filters out advanced/script danmaku (mode >= 7), decodes numeric XML entities, and preserves episode/season 0", async () => {
+  // DanDanPlay JSON comments: mode 7/8 must be dropped so raw JSON/code never scrolls on screen.
+  const transport = makeTransport({
+    fetchComments: async () =>
+      envelope({
+        body: JSON.stringify({
+          count: 3,
+          comments: [
+            { cid: 1, p: "5.0,1,16777215,u1", m: "Normal scroll" },
+            { cid: 2, p: "6.0,7,16777215,u2", m: '[0.1,0.2,"1-1",5,"Positioned"]' },
+            { cid: 3, p: "7.0,8,16777215,u3", m: "Script.run()" },
+          ],
+        }),
+      }),
+  });
+  const apiComments = await fetchDanDanPlayCommentsDetailed(10001, {}, transport);
+  expect(apiComments.ok).toBe(true);
+  if (apiComments.ok) {
+    expect(apiComments.data.map((c) => c.text)).toEqual(["Normal scroll"]);
+  }
+
+  // Bilibili XML: attribute order, single quotes, numeric entities, and mode 7 filtering.
+  const xml = `
+    <i>
+      <d id="10" p='2.0,1,24,16777215'>It&#39;s &#x1F600;!</d>
+      <d p="3.0,7,24,16777215">[0.5,0.5,"1-1",3,"raw json"]</d>
+    </i>
+  `;
+  const xmlComments = parseBilibiliXmlDanmaku(xml);
+  expect(xmlComments.length).toBe(1);
+  expect(xmlComments[0]?.text).toBe("It's 😀!");
+
+  // SP/OVA with season 0 / episode 0 must keep S00 E00 instead of dropping falsy 0.
+  expect(
+    buildMatchFileName({
+      Id: "sp-0",
+      Name: "Prologue",
+      Type: "Episode",
+      SeriesName: "Frieren",
+      ParentIndexNumber: 0,
+      IndexNumber: 0,
+    }),
+  ).toBe("Frieren S00 E00 Prologue");
 });

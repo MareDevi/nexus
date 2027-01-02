@@ -6,8 +6,18 @@ export interface DanmakuOverlayConfig extends DanmakuPreferences {
   offsetSec?: number;
 }
 
+export interface DanmakuOverlayErrorEvent {
+  code: string;
+  detail?: string;
+}
+
 export interface DanmakuOverlayProps {
   config?: DanmakuOverlayConfig;
+  scaleFactor?: number;
+}
+
+export interface DanmakuOverlayEvents {
+  error: DanmakuOverlayErrorEvent;
 }
 
 export function isDanmakuSupported(): boolean {
@@ -22,9 +32,10 @@ export function isDanmakuSupported(): boolean {
  * Transparent, pointer-transparent GPU-composited danmaku overlay.
  * Registered by `ext/nexus-mpv` under `"nexus/danmaku-overlay"`.
  */
-export const DanmakuOverlay = nativeComponent<DanmakuOverlayProps>(
+export const DanmakuOverlay = nativeComponent<DanmakuOverlayProps, DanmakuOverlayEvents>(
   "nexus/danmaku-overlay",
   {
-    props: ["config"],
+    props: ["config", "scaleFactor"],
+    events: ["error"],
   },
 );

@@ -7,6 +7,7 @@ import {
   cleanup,
   computed,
   effect,
+  pixelRatio,
   Scroll,
   signal,
   Text,
@@ -72,6 +73,7 @@ import {
   type ResolvedShaderPreset,
 } from "./shaders";
 import { persistAppConfig } from "../../lib/config";
+import { logger } from "../../lib/logger";
 import { activeServer, savedServers } from "../../lib/emby/store";
 import { resolveServerForSource } from "../../lib/emby/sourceSession";
 import {
@@ -166,7 +168,6 @@ export function PlayerScreen(props: PlayerScreenProps) {
   let rootRef: { focus: () => void } | null = null;
   const popoverTriggerRefs: Partial<Record<PlayerPopoverId, { focus: () => void } | null>> = {};
   let surfaceRef: NativeComponentRef | null = null;
-  let danmakuRef: NativeComponentRef | null = null;
   const danmakuSupported = isDanmakuSupported();
   const danmakuSync = new DanmakuPlaybackSync();
   let danmakuListVersion = 0;
@@ -381,19 +382,32 @@ export function PlayerScreen(props: PlayerScreenProps) {
     });
   });
 
-  // mpv may report the resume position after buffering ends. Keep the native
-  // clock anchored to position updates without reloading the comment list.
+  // Sync discrete playback transitions (pause, buffering, render hold, rate) immediately.
   effect(() => {
     if (!danmakuSupported || !danmakuPrefs().enabled || !danmakuComments().length) return;
     const paused = playerPaused();
     const buffering = playerBuffering();
+    const internalHold = playerInternalHold();
     const rate = playerSpeed();
     danmakuSync.syncClock({
-      position: playerPosition(),
+      position: untracked(playerPosition),
       paused,
       buffering,
-      internalHold: playerInternalHold(),
+      internalHold,
       rate,
+    });
+  });
+
+  // Only re-anchor on periodic mpv time-pos updates when measured drift exceeds threshold.
+  effect(() => {
+    if (!danmakuSupported || !danmakuPrefs().enabled || !danmakuComments().length) return;
+    const position = playerPosition();
+    danmakuSync.syncPositionIfDrifted({
+      position,
+      paused: untracked(playerPaused),
+      buffering: untracked(playerBuffering),
+      internalHold: untracked(playerInternalHold),
+      rate: untracked(playerSpeed),
     });
   });
 
@@ -402,12 +416,13 @@ export function PlayerScreen(props: PlayerScreenProps) {
     offsetSec: danmakuOffsetSec(),
   }));
 
-  effect(() => {
-    if (!danmakuSupported) return;
-    danmakuRef?.command(
-      "setConfig",
-      danmakuOverlayConfig() as unknown as Record<string, unknown>,
-    );
+  const danmakuScaleFactor = computed(() => {
+    const factor = win?.state()?.scaleFactor ?? pixelRatio();
+    return Number.isFinite(factor) && factor > 0 ? factor : 1;
+  });
+
+  cleanup(() => {
+    danmakuSync.attach(null);
   });
 
   const dropWatchdog = new FrameDropWatchdog();
@@ -973,10 +988,16 @@ export function PlayerScreen(props: PlayerScreenProps) {
       {danmakuSupported ? (
         <DanmakuOverlay
           ref={(node) => {
-            danmakuRef = node;
             danmakuSync.attach(node);
           }}
           config={danmakuOverlayConfig()}
+          scaleFactor={danmakuScaleFactor()}
+          onError={(ev) => {
+            logger.warn("danmaku", "Native danmaku overlay reported a render error", {
+              code: `danmaku.${ev.code || "render_error"}`,
+              error: ev.detail,
+            });
+          }}
           style={{
             position: "absolute",
             top: 0,

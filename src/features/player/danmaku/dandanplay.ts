@@ -160,18 +160,26 @@ export function setDanmakuApiHosts(hosts: string[]): SetDanmakuApiHostsResult {
   }
 }
 
-function mapDanDanMode(code: number): DanmakuMode {
+function mapDanDanMode(code: number): DanmakuMode | null {
   if (code === 5) return "top";
   if (code === 4) return "bottom";
+  // Drop advanced positioned/script comments (mode 7/8/9+) whose payloads are raw JSON/code.
+  if (Number.isFinite(code) && code >= 7) return null;
   return "scroll";
 }
 
 export function buildMatchFileName(item: WorkMetadata): string {
   if (item.Type === "Episode" && item.SeriesName) {
-    const ep = item.IndexNumber ? ` E${String(item.IndexNumber).padStart(2, "0")}` : "";
-    const season = item.ParentIndexNumber
-      ? ` S${String(item.ParentIndexNumber).padStart(2, "0")}`
-      : "";
+    const hasEp =
+      typeof item.IndexNumber === "number" &&
+      Number.isFinite(item.IndexNumber) &&
+      item.IndexNumber >= 0;
+    const hasSeason =
+      typeof item.ParentIndexNumber === "number" &&
+      Number.isFinite(item.ParentIndexNumber) &&
+      item.ParentIndexNumber >= 0;
+    const ep = hasEp ? ` E${String(item.IndexNumber).padStart(2, "0")}` : "";
+    const season = hasSeason ? ` S${String(item.ParentIndexNumber).padStart(2, "0")}` : "";
     return `${item.SeriesName}${season}${ep} ${item.Name}`.trim();
   }
   return item.OriginalTitle?.trim() || item.Name;
@@ -427,10 +435,12 @@ export function parseCommentsResponse(
     const time = Number(parts[0]) + offsetSeconds;
     if (!Number.isFinite(time) || time < 0) continue;
     const modeCode = Number(parts[1] ?? 1);
+    const mode = mapDanDanMode(modeCode);
+    if (!mode) continue;
     const color = Number(parts[2] ?? 0xffffff);
     const comment: DanmakuComment = {
       time,
-      mode: mapDanDanMode(modeCode),
+      mode,
       color: Number.isFinite(color) ? color & 0xffffff : 0xffffff,
       fontSize: 24,
       text,
