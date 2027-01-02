@@ -136,9 +136,9 @@ function sortOptions() {
 }
 
 export function MusicScreen() {
-  const screenMotion = musicViewTransition(() => {
+  const detailMotion = musicViewTransition(() => {
     const detail = activeMusicDetail();
-    if (!detail) return `root:${musicSubTab()}`;
+    if (!detail) return "root";
     const id =
       detail.kind === "album"
         ? detail.album.Id
@@ -147,6 +147,8 @@ export function MusicScreen() {
           : detail.playlist.Id;
     return `${detail.kind}:${id}`;
   });
+  const tabBodyMotion = musicViewTransition(() => musicSubTab());
+  const isDetailOpen = computed(() => Boolean(activeMusicDetail()));
   const playlistDialogOpen = signal(false);
   const playlistDialogTrackIds = signal<string[]>([]);
   const playlistDialogError = signal<string | null>(null);
@@ -680,7 +682,9 @@ export function MusicScreen() {
           </View>
         </View>
         <Separator />
-        {renderBrowseContent()}
+        <View class="w-full" style={tabBodyMotion}>
+          {renderBrowseContent()}
+        </View>
       </View>
     );
   }
@@ -998,8 +1002,8 @@ export function MusicScreen() {
             : uiLayout.music.screen.contentBottom,
         }}
       >
-        <View class="w-full" style={screenMotion}>
-          {activeMusicDetail() ? renderDetail(activeMusicDetail()!) : renderBrowse()}
+        <View class="w-full" style={detailMotion}>
+          {isDetailOpen() ? renderDetail(activeMusicDetail()!) : renderBrowse()}
         </View>
       </Scroll>
       <MusicPlaylistDialog
