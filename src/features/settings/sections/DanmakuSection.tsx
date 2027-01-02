@@ -24,7 +24,7 @@ export function DanmakuSection() {
   function commitDanmakuApiHosts(nextHosts: string[], resetToast = false) {
     const res = setDanmakuApiHosts(nextHosts);
     if (!res.ok) {
-      const msg = t("danmaku.apiHostsSaveFailed");
+      const msg = res.error || t("danmaku.apiHostsSaveFailed");
       danmakuApiHostsError.set(msg);
       toast(msg);
       return false;

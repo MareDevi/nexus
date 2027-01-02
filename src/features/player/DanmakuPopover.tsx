@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { effect, Scroll, signal, Text, View } from "nsh";
 import { t, type TranslationKey } from "nsh/i18n";
 import { Badge, Button, Input, PopoverContent, Separator, Spinner } from "nsh-shadcn";
 import type { DanDanPlayMatchCandidate, DanmakuErrorKind } from "./danmaku/dandanplay";
@@ -71,6 +71,17 @@ export function DanmakuPopover(props: DanmakuPopoverProps) {
   const visibleCount = signal<number>(SEARCH_PAGE_SIZE);
   const keywordDraft = signal<string>("");
 
+  let lastWorkKey: string | null = null;
+  effect(() => {
+    const key = props.sourceId && props.item ? `${props.sourceId}:${props.item.Id}` : null;
+    if (lastWorkKey !== null && key !== lastWorkKey) {
+      searchMode.set(false);
+      pendingPrivacyConsent.set(false);
+      searchSubmitted.set(false);
+    }
+    lastWorkKey = key;
+  });
+
   function handleToggleEnable() {
     const prefs = danmakuPrefs();
     if (prefs.enabled) {
@@ -132,8 +143,12 @@ export function DanmakuPopover(props: DanmakuPopoverProps) {
   }
 
   function handleRefresh() {
-    if (!props.sourceId || !props.item || props.durationSeconds <= 0) return;
-    void loadDanmakuForWork(props.sourceId, props.item, props.durationSeconds, {
+    if (!props.sourceId || !props.item) return;
+    const session = danmakuSession();
+    const isManualBound =
+      (session.status === "matched" || session.status === "empty") && session.isManual;
+    if (!isManualBound && props.durationSeconds <= 0) return;
+    void loadDanmakuForWork(props.sourceId, props.item, Math.max(0, props.durationSeconds), {
       forceRefresh: true,
     });
   }
@@ -149,8 +164,11 @@ export function DanmakuPopover(props: DanmakuPopoverProps) {
   }
 
   function handleRetry() {
-    if (!props.sourceId || !props.item || props.durationSeconds <= 0) return;
-    void retryDanmakuLoad(props.sourceId, props.item, props.durationSeconds);
+    if (!props.sourceId || !props.item) return;
+    const session = danmakuSession();
+    const hasBound = session.status === "error" && Boolean(session.boundEpisode);
+    if (!hasBound && props.durationSeconds <= 0) return;
+    void retryDanmakuLoad(props.sourceId, props.item, Math.max(0, props.durationSeconds));
   }
 
   function adjustOffset(delta: number) {
@@ -167,8 +185,9 @@ export function DanmakuPopover(props: DanmakuPopoverProps) {
   function handleAddKeyword() {
     const trimmed = keywordDraft().trim();
     if (!trimmed) return;
+    const normalized = trimmed.toLowerCase();
     const current = danmakuPrefs().blockedKeywords;
-    if (!current.includes(trimmed)) {
+    if (!current.some((kw) => kw.trim().toLowerCase() === normalized)) {
       updateDanmakuPrefs({ blockedKeywords: [...current, trimmed] });
     }
     keywordDraft.set("");
@@ -182,6 +201,7 @@ export function DanmakuPopover(props: DanmakuPopoverProps) {
   function renderSessionStatus() {
     const session = danmakuSession();
     const canAct = Boolean(props.sourceId && props.item);
+    const canAutoMatch = canAct && props.durationSeconds > 0;
 
     if (pendingPrivacyConsent()) {
       return (
@@ -239,7 +259,7 @@ export function DanmakuPopover(props: DanmakuPopoverProps) {
                 label={t("danmaku.refresh")}
                 size="xs"
                 variant="outline"
-                disabled={!canAct}
+                disabled={session.isManual ? !canAct : !canAutoMatch}
                 onPress={handleRefresh}
               />
               <Button
@@ -254,7 +274,7 @@ export function DanmakuPopover(props: DanmakuPopoverProps) {
                   label={t("danmaku.resetAuto")}
                   size="xs"
                   variant="ghost"
-                  disabled={!canAct}
+                  disabled={!canAutoMatch}
                   onPress={handleResetAuto}
                 />
               ) : null}
@@ -271,7 +291,7 @@ export function DanmakuPopover(props: DanmakuPopoverProps) {
                 label={t("danmaku.refresh")}
                 size="xs"
                 variant="outline"
-                disabled={!canAct}
+                disabled={session.isManual ? !canAct : !canAutoMatch}
                 onPress={handleRefresh}
               />
               <Button
@@ -286,7 +306,7 @@ export function DanmakuPopover(props: DanmakuPopoverProps) {
                   label={t("danmaku.resetAuto")}
                   size="xs"
                   variant="ghost"
-                  disabled={!canAct}
+                  disabled={!canAutoMatch}
                   onPress={handleResetAuto}
                 />
               ) : null}
@@ -353,7 +373,7 @@ export function DanmakuPopover(props: DanmakuPopoverProps) {
                 label={t("danmaku.retry")}
                 size="xs"
                 variant="outline"
-                disabled={!canAct}
+                disabled={session.boundEpisode ? !canAct : !canAutoMatch}
                 onPress={handleRetry}
               />
               <Button
@@ -368,7 +388,7 @@ export function DanmakuPopover(props: DanmakuPopoverProps) {
                   label={t("danmaku.resetAuto")}
                   size="xs"
                   variant="ghost"
-                  disabled={!canAct}
+                  disabled={!canAutoMatch}
                   onPress={handleResetAuto}
                 />
               ) : null}
