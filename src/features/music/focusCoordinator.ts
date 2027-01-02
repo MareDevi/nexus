@@ -2,6 +2,7 @@ import type { MediaFocusOwner } from "./types";
 
 export interface MediaFocusCallbacks {
   pauseMusic(): Promise<void> | void;
+  pauseVideo?: () => Promise<void> | void;
   onFocusChanged(owner: MediaFocusOwner): void;
 }
 
@@ -44,11 +45,30 @@ export class MediaFocusCoordinator {
     return this.musicSuspended;
   }
 
-  requestMusicFocus(): void {
-    this.musicSessionAlive = true;
-    this.musicSuspended = false;
-    this.owner = "music";
-    this.callbacks.onFocusChanged("music");
+  requestMusicFocus(): Promise<void> | void {
+    const finalize = () => {
+      this.musicSessionAlive = true;
+      this.musicSuspended = false;
+      this.owner = "music";
+      this.callbacks.onFocusChanged("music");
+    };
+    if (this.owner === "video" && this.callbacks.pauseVideo) {
+      let paused: Promise<void> | void;
+      try {
+        paused = this.callbacks.pauseVideo();
+      } catch {
+        finalize();
+        return;
+      }
+      if (paused && typeof (paused as Promise<void>).then === "function") {
+        return Promise.resolve(paused)
+          .catch(() => {})
+          .then(() => {
+            finalize();
+          });
+      }
+    }
+    finalize();
   }
 
   async acquireVideoFocus(): Promise<AcquireVideoFocusResult> {

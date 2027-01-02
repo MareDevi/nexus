@@ -340,33 +340,66 @@ function discreteFingerprint(s: SystemMediaSnapshot): string {
   ]);
 }
 
-export interface SystemMediaBridge {
-  start(): void;
-  sync(snapshot: SystemMediaSnapshot): void;
-  notifySeeked(positionSeconds: number): void;
-  stop(): void;
+export type SystemMediaOwner = "video" | "music";
+
+export interface SystemMediaController {
+  claim(owner: SystemMediaOwner, handlers: SystemMediaHandlers): void;
+  sync(owner: SystemMediaOwner, snapshot: SystemMediaSnapshot): void;
+  notifySeeked(owner: SystemMediaOwner, positionSeconds: number): void;
+  release(owner: SystemMediaOwner): void;
+  getActiveOwner(): SystemMediaOwner | null;
 }
 
-export function createSystemMediaBridge(
-  handlers: SystemMediaHandlers,
+const EMPTY_COMMAND_FAST_MS = 50;
+const EMPTY_COMMAND_BACKOFF_MS = 150;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function createSystemMediaController(
   backend: SystemMediaBackend = DEFAULT_BACKEND,
-): SystemMediaBridge {
+): SystemMediaController {
+  const handlersByOwner = new Map<SystemMediaOwner, SystemMediaHandlers>();
+  const snapshotsByOwner = new Map<SystemMediaOwner, SystemMediaSnapshot>();
+  let activeOwner: SystemMediaOwner | null = null;
   let active = false;
   let loopRunning = false;
   let inhibitHeld = false;
   let lastFingerprint: string | null = null;
   let lastPositionSyncMs = 0;
 
+  function activeHandlers(): SystemMediaHandlers | null {
+    if (!activeOwner) return null;
+    return handlersByOwner.get(activeOwner) ?? null;
+  }
+
   async function runCommandLoop(): Promise<void> {
     if (loopRunning) return;
     loopRunning = true;
     try {
       while (active) {
-        const raw = await backend.nextCommand(500);
+        const startedAt = Date.now();
+        let raw: string;
+        try {
+          raw = await backend.nextCommand(500);
+        } catch {
+          if (!active) break;
+          await sleep(EMPTY_COMMAND_BACKOFF_MS);
+          continue;
+        }
         if (!active) break;
-        const cmd = parseSystemMediaCommand(raw);
+        const trimmed = typeof raw === "string" ? raw.trim() : "";
+        if (!trimmed) {
+          if (Date.now() - startedAt < EMPTY_COMMAND_FAST_MS) {
+            await sleep(EMPTY_COMMAND_BACKOFF_MS);
+          }
+          continue;
+        }
+        const cmd = parseSystemMediaCommand(trimmed);
         if (cmd) {
-          dispatchSystemMediaCommand(cmd, handlers);
+          const handlers = activeHandlers();
+          if (handlers) dispatchSystemMediaCommand(cmd, handlers);
         }
       }
     } finally {
@@ -374,53 +407,98 @@ export function createSystemMediaBridge(
     }
   }
 
+  function ensureStarted(): void {
+    if (active) return;
+    active = true;
+    lastFingerprint = null;
+    lastPositionSyncMs = 0;
+    const started = backend.start();
+    if (started) {
+      void runCommandLoop();
+    }
+  }
+
+  function pushSnapshot(owner: SystemMediaOwner, snapshot: SystemMediaSnapshot): void {
+    if (!active || activeOwner !== owner) return;
+    const wantInhibit = snapshot.status === "playing";
+    if (wantInhibit && !inhibitHeld) {
+      inhibitHeld = backend.acquireInhibit(
+        owner === "video" ? "Playing video" : "Playing music",
+      );
+    } else if (!wantInhibit && inhibitHeld) {
+      backend.releaseInhibit();
+      inhibitHeld = false;
+    }
+
+    const fp = discreteFingerprint(snapshot);
+    const now = Date.now();
+    const shouldPush = fp !== lastFingerprint || now - lastPositionSyncMs >= 5000;
+    if (!shouldPush) return;
+    lastFingerprint = fp;
+    lastPositionSyncMs = now;
+    backend.updateState(JSON.stringify(snapshot));
+  }
+
+  function activateOwner(owner: SystemMediaOwner, previousOwner: SystemMediaOwner | null): void {
+    activeOwner = owner;
+    lastFingerprint = null;
+    lastPositionSyncMs = 0;
+    if (previousOwner !== null && previousOwner !== owner) {
+      const snapshot = snapshotsByOwner.get(owner);
+      if (snapshot) pushSnapshot(owner, snapshot);
+    }
+  }
+
   return {
-    start() {
-      if (active) return;
-      active = true;
-      lastFingerprint = null;
-      lastPositionSyncMs = 0;
-      const started = backend.start();
-      if (started) {
-        void runCommandLoop();
+    claim(owner, handlers) {
+      const existing = handlersByOwner.get(owner);
+      handlersByOwner.set(owner, handlers);
+      if (active && activeOwner === owner) {
+        if (existing === handlers) return;
+        return;
       }
+      const previousOwner = activeOwner;
+      const wasActive = active;
+      ensureStarted();
+      activateOwner(owner, wasActive ? previousOwner : null);
     },
 
-    sync(snapshot) {
-      if (!active) return;
-      const wantInhibit = snapshot.status === "playing";
-      if (wantInhibit && !inhibitHeld) {
-        inhibitHeld = backend.acquireInhibit("Playing video");
-      } else if (!wantInhibit && inhibitHeld) {
-        backend.releaseInhibit();
-        inhibitHeld = false;
-      }
-
-      const fp = discreteFingerprint(snapshot);
-      const now = Date.now();
-      const shouldPush = fp !== lastFingerprint || now - lastPositionSyncMs >= 5000;
-      if (shouldPush) {
-        lastFingerprint = fp;
-        lastPositionSyncMs = now;
-        backend.updateState(JSON.stringify(snapshot));
-      }
+    sync(owner, snapshot) {
+      snapshotsByOwner.set(owner, snapshot);
+      pushSnapshot(owner, snapshot);
     },
 
-    notifySeeked(positionSeconds) {
-      if (!active) return;
+    notifySeeked(owner, positionSeconds) {
+      if (!active || activeOwner !== owner) return;
       lastPositionSyncMs = Date.now();
       backend.notifySeeked(positionSeconds);
     },
 
-    stop() {
+    release(owner) {
+      handlersByOwner.delete(owner);
+      if (activeOwner !== owner) return;
+      const remaining = Array.from(handlersByOwner.keys());
+      if (remaining.length > 0) {
+        const fallback = remaining[remaining.length - 1];
+        activateOwner(fallback, owner);
+        return;
+      }
+      activeOwner = null;
       if (!active && !inhibitHeld) return;
       active = false;
       lastFingerprint = null;
+      lastPositionSyncMs = 0;
       if (inhibitHeld) {
         backend.releaseInhibit();
         inhibitHeld = false;
       }
       backend.stop();
     },
+
+    getActiveOwner() {
+      return activeOwner;
+    },
   };
 }
+
+export const sharedSystemMedia: SystemMediaController = createSystemMediaController();

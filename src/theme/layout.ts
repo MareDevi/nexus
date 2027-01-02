@@ -130,7 +130,6 @@ export const uiLayout = {
       timeMinWidth: 48,
       volumeWidth: 96,
       playButtonSize: 40,
-      playButtonRadius: 999,
     },
     nowPlaying: {
       coverSize: 420,
@@ -142,7 +141,6 @@ export const uiLayout = {
       lyricAnchorRatio: 0.4,
       lyricFadeEdge: 64,
       playButtonSize: 60,
-      playButtonRadius: 999,
       timeMinWidth: 52,
       progressWidth: 420,
     },

@@ -10,7 +10,7 @@ import { Diagnostics } from "nexus-native";
 import { record } from "./src/lib/diagnostics";
 import { installGlobalErrorCapture } from "./src/lib/logger";
 import { installGlobalFetchLogging } from "./src/lib/http";
-import { batch, computed, createAnimatedValue, effect, keymap, mount, signal, View } from "nsh";
+import { batch, computed, createAnimatedValue, effect, keymap, mount, signal, untracked, View } from "nsh";
 import { Application, isAvailable as desktopAvailable, Window, type WindowRef } from "nsh/desktop";
 import { Toaster } from "nsh-shadcn";
 import type { PosterOrigin, PosterPair, PosterRoute } from "./src/components/media/PosterTile";
@@ -33,6 +33,7 @@ import {
   currentTrack,
   cycleRepeatMode,
   durationSeconds,
+  ensurePlaylistsLoaded,
   hasAnyMusicLibrary,
   jumpToQueueEntry,
   lyricsLoading,
@@ -57,6 +58,7 @@ import {
   skipNext,
   skipPrevious,
   stopMusicSession,
+  syncMusicToActiveServer,
   togglePlayPause,
   toggleShuffle,
   volume,
@@ -80,7 +82,8 @@ import { playbackSeparateWindow, shaderShortcutRecording } from "./src/features/
 import { startPlaybackSession, stopPlaybackSession } from "./src/features/player/store";
 import {
   buildMusicSystemMediaSnapshot,
-  createSystemMediaBridge,
+  sharedSystemMedia,
+  type SystemMediaHandlers,
 } from "./src/features/player/systemMedia";
 import { AddServerDialog } from "./src/features/servers/AddServerDialog";
 import { ConnectScreen } from "./src/features/servers/ConnectScreen";
@@ -96,6 +99,7 @@ installGlobalErrorCapture();
 installGlobalFetchLogging();
 record("app.start", 0);
 Application.on("quit", async () => {
+  void stopMusicSession();
   await Diagnostics.query('{"quit":true}').catch(() => undefined);
 });
 bootstrapAppState();
@@ -133,11 +137,12 @@ function App() {
   const musicOverlayPlaylistOpen = signal(false);
   const musicOverlayPlaylistError = signal<string | null>(null);
   const musicOverlayPlaylistCreating = signal(false);
+  const nowPlayingTab = signal<"lyrics" | "queue">("lyrics");
 
-  const showMiniDock = computed(() => screen() !== "player" && Boolean(currentTrack()));
-  const showNowPlaying = computed(
-    () => screen() !== "player" && Boolean(currentTrack()) && nowPlayingOpen(),
+  const showMiniDock = computed(
+    () => screen() !== "player" && screen() !== "connect" && Boolean(currentTrack()),
   );
+  const showNowPlaying = computed(() => showMiniDock() && nowPlayingOpen());
 
   function openSettingsScreen() {
     const current = screen();
@@ -193,7 +198,11 @@ function App() {
     route.set("home");
     screen.set("shell");
     void loadHomeFeed(true);
-    void refreshMusicDiscovery();
+    void refreshMusicDiscovery().then(() => {
+      if (effectiveBrowseScope().mode !== "all") {
+        syncMusicToActiveServer(activeServer()?.id);
+      }
+    });
   }
 
   effect(() => {
@@ -216,6 +225,10 @@ function App() {
     const unbindEsc = keymap.bind("escape", () => {
       if (screen() === "player") return;
       if (addServerOpen()) return;
+      if (showNowPlaying()) {
+        nowPlayingOpen.set(false);
+        return;
+      }
       if (screen() === "settings") {
         if (shaderShortcutRecording()) return;
         closeSettingsScreen();
@@ -246,7 +259,15 @@ function App() {
     if (!pureMusicOnly() || screen() !== "shell" || route() === "music") return;
     route.set("music");
     libraryScrollY.set(0);
-    void refreshMusicBrowse();
+    untracked(() => {
+      void refreshMusicBrowse();
+    });
+  });
+
+  effect(() => {
+    if (!showMusicTab() && route() === "music") {
+      route.set("home");
+    }
   });
 
   const detailPoster = signal<PosterPair>();
@@ -269,6 +290,7 @@ function App() {
     returning = undefined;
     closeDetachedPlayer();
     void stopPlaybackSession();
+    void stopMusicSession();
     resetMediaCaches();
   });
 
@@ -412,7 +434,8 @@ function App() {
       closeMusicOverlayPlaylistDialog();
       return;
     }
-    const result = await addTrackToPlaylistAction(playlistId, [track.itemId]);
+    await ensurePlaylistsLoaded(track.sourceId);
+    const result = await addTrackToPlaylistAction(playlistId, [track.itemId], track.sourceId);
     if (result.ok || result.readOnly) {
       closeMusicOverlayPlaylistDialog();
     } else {
@@ -422,8 +445,13 @@ function App() {
 
   async function createPlaylistForCurrentTrack(name: string) {
     const track = currentTrack();
+    if (track) await ensurePlaylistsLoaded(track.sourceId);
     musicOverlayPlaylistCreating.set(true);
-    const result = await createPlaylistAction(name, track ? [track.itemId] : []);
+    const result = await createPlaylistAction(
+      name,
+      track ? [track.itemId] : [],
+      track?.sourceId,
+    );
     musicOverlayPlaylistCreating.set(false);
     if (result.ok || result.readOnly) {
       closeMusicOverlayPlaylistDialog();
@@ -432,7 +460,7 @@ function App() {
     }
   }
 
-  const musicSystemMediaBridge = createSystemMediaBridge({
+  const musicSystemMediaHandlers: SystemMediaHandlers = {
     onPlay: () => {
       const status = playbackStatus();
       if (status === "paused" || status === "error" || status === "idle") {
@@ -470,14 +498,17 @@ function App() {
     onRaise: () => {
       if (currentTrack()) nowPlayingOpen.set(true);
     },
-  });
+  };
 
   effect(() => {
-    const active = Boolean(currentTrack()) && musicFocusOwner() === "music";
-    if (active) {
-      musicSystemMediaBridge.start();
-    } else {
-      musicSystemMediaBridge.stop();
+    const track = currentTrack();
+    const focus = musicFocusOwner();
+    if (!track) {
+      sharedSystemMedia.release("music");
+      return;
+    }
+    if (focus === "music") {
+      sharedSystemMedia.claim("music", musicSystemMediaHandlers);
     }
   });
 
@@ -485,7 +516,8 @@ function App() {
     const track = currentTrack();
     if (!track || musicFocusOwner() !== "music") return;
     const status = playbackStatus();
-    musicSystemMediaBridge.sync(
+    sharedSystemMedia.sync(
+      "music",
       buildMusicSystemMediaSnapshot({
         track,
         server: musicServerForSource(track.sourceId)?.server ?? activeServer(),
@@ -532,7 +564,10 @@ function App() {
           onAddServer={() => openAddServerDialog()}
           onEditServer={(srv) => openEditServerDialog(srv)}
           onServerSwitched={handleServerActivated}
-          onDisconnected={() => screen.set("connect")}
+          onDisconnected={() => {
+            void stopMusicSession();
+            screen.set("connect");
+          }}
         />
       ) : null}
 
@@ -684,8 +719,14 @@ function App() {
             cycleRepeatMode();
           }}
           onExpand={() => nowPlayingOpen.set(true)}
-          onOpenLyrics={() => nowPlayingOpen.set(true)}
-          onOpenQueue={() => nowPlayingOpen.set(true)}
+          onOpenLyrics={() => {
+            nowPlayingTab.set("lyrics");
+            nowPlayingOpen.set(true);
+          }}
+          onOpenQueue={() => {
+            nowPlayingTab.set("queue");
+            nowPlayingOpen.set(true);
+          }}
           onStop={() => void stopMusicSession()}
         />
       ) : null}
@@ -711,6 +752,8 @@ function App() {
               currentTrack()?.sourceId ?? selectedMusicServerId() ?? selectedMusicServer()?.id ?? ""
             ],
           )}
+          activeTab={nowPlayingTab()}
+          onTabChange={(tab) => nowPlayingTab.set(tab)}
           onCollapse={() => nowPlayingOpen.set(false)}
           onTogglePlay={() => void togglePlayPause()}
           onPrevious={() => void skipPrevious()}
@@ -724,6 +767,7 @@ function App() {
           }}
           onAddToPlaylist={() => {
             musicOverlayPlaylistError.set(null);
+            void ensurePlaylistsLoaded(currentTrack()?.sourceId);
             musicOverlayPlaylistOpen.set(true);
           }}
           onJumpToEntry={(entry) => void jumpToQueueEntry(entry.queueEntryId)}

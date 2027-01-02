@@ -36,8 +36,10 @@ function clampChannel(value: unknown): number {
 
 function parseCoverPalette(raw: string): readonly MusicMeshColor[] | null {
   try {
-    const parsed = JSON.parse(raw) as { colors?: unknown } | null;
-    if (!parsed || !Array.isArray(parsed.colors) || parsed.colors.length < 4) return null;
+    const parsed = JSON.parse(raw) as { ok?: unknown; colors?: unknown } | null;
+    if (!parsed || parsed.ok !== true || !Array.isArray(parsed.colors) || parsed.colors.length < 4) {
+      return null;
+    }
     const colors: MusicMeshColor[] = [];
     for (let index = 0; index < 4; index++) {
       const entry = parsed.colors[index];

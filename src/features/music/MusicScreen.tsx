@@ -57,7 +57,6 @@ import {
   toggleShuffle,
   toggleTrackFavorite,
   tracks,
-  type ActiveMusicDetail,
   type MusicSubTab,
 } from "./store";
 
@@ -70,7 +69,7 @@ const SUB_TABS: readonly MusicSubTab[] = [
 ];
 
 const META_PILL_CLASS =
-  "rounded-full border border-border/40 bg-secondary/50 px-2.5 py-0.5 text-xs text-foreground/80";
+  "rounded-md border border-border/40 bg-secondary/50 px-2.5 py-0.5 text-xs text-foreground/80";
 
 function subTabLabel(tab: MusicSubTab): string {
   if (tab === "albums") return t("music.albums");
@@ -189,12 +188,6 @@ export function MusicScreen() {
 
   function coverFor(itemId: string | undefined, tag: string | undefined): string | null {
     return musicImageUrl(itemId, tag, selectedMusicServer()?.server);
-  }
-
-  function detailCoverUrl(detail: ActiveMusicDetail): string | null {
-    if (detail.kind === "album") return coverFor(detail.album.Id, detail.album.ImageTags?.Primary);
-    if (detail.kind === "artist") return coverFor(detail.artist.Id, detail.artist.ImageTags?.Primary);
-    return coverFor(detail.playlist.Id, detail.playlist.ImageTags?.Primary);
   }
 
   function serverTriggerLabel(): string {
@@ -689,86 +682,133 @@ export function MusicScreen() {
     );
   }
 
-  function renderDetail(detail: ActiveMusicDetail) {
-    const playlistDetail = detail.kind === "playlist" ? detail : null;
+  function MusicDetailView() {
+    const detailKind = computed(() => activeMusicDetail()?.kind ?? null);
+    const isAlbum = computed(() => detailKind() === "album");
+    const isArtist = computed(() => detailKind() === "artist");
+    const isPlaylist = computed(() => detailKind() === "playlist");
 
-    const title = () => {
+    const detailTracks = computed<MusicTrack[]>(() => {
+      const detail = activeMusicDetail();
+      if (!detail) return [];
+      return detail.kind === "artist" ? detail.topTracks : detail.tracks;
+    });
+    const hasTracks = computed(() => detailTracks().length > 0);
+    const tracksEmpty = computed(() => !hasTracks());
+
+    const coverUrl = computed(() => {
+      const detail = activeMusicDetail();
+      if (!detail) return null;
+      if (detail.kind === "album") return coverFor(detail.album.Id, detail.album.ImageTags?.Primary);
+      if (detail.kind === "artist") {
+        return coverFor(detail.artist.Id, detail.artist.ImageTags?.Primary);
+      }
+      return coverFor(detail.playlist.Id, detail.playlist.ImageTags?.Primary);
+    });
+
+    const title = computed(() => {
+      const detail = activeMusicDetail();
+      if (!detail) return "";
       if (detail.kind === "album") return detail.album.Name;
       if (detail.kind === "artist") return detail.artist.Name;
       return detail.playlist.Name;
-    };
+    });
 
-    const detailItem =
-      detail.kind === "album"
-        ? detail.album
-        : detail.kind === "artist"
-          ? detail.artist
-          : detail.playlist;
-    const albumArtistRef =
-      detail.kind === "album"
-        ? detail.album.AlbumArtists?.[0] ?? detail.album.ArtistItems?.[0]
-        : undefined;
-    const artistName =
-      detail.kind === "album"
-        ? albumArtistRef?.Name ?? albumArtistLine(detail.album)
-        : detail.kind === "playlist"
-          ? t("music.playlists")
-          : "";
-    const artistId =
-      detail.kind === "album"
-        ? albumArtistRef?.Id ?? detail.album.AlbumArtistIds?.[0]
-        : undefined;
-    const overview = typeof detailItem.Overview === "string" ? detailItem.Overview.trim() : "";
+    const artistName = computed(() => {
+      const detail = activeMusicDetail();
+      if (!detail) return "";
+      if (detail.kind === "album") {
+        const ref = detail.album.AlbumArtists?.[0] ?? detail.album.ArtistItems?.[0];
+        return ref?.Name ?? albumArtistLine(detail.album);
+      }
+      return detail.kind === "playlist" ? t("music.playlists") : "";
+    });
 
-    const detailTracks = () =>
-      detail.kind === "artist" ? detail.topTracks : detail.tracks;
+    const artistId = computed(() => {
+      const detail = activeMusicDetail();
+      if (!detail || detail.kind !== "album") return undefined;
+      return detail.album.AlbumArtists?.[0]?.Id ?? detail.album.AlbumArtistIds?.[0];
+    });
 
-    const trackCount = () => {
-      const loaded = detailTracks().length;
+    const overview = computed(() => {
+      const detail = activeMusicDetail();
+      if (!detail) return "";
+      const item =
+        detail.kind === "album"
+          ? detail.album
+          : detail.kind === "artist"
+            ? detail.artist
+            : detail.playlist;
+      return typeof item.Overview === "string" ? item.Overview.trim() : "";
+    });
+
+    const trackCount = computed(() => {
+      const detail = activeMusicDetail();
+      if (!detail) return 0;
+      const loaded = detail.kind === "artist" ? detail.topTracks.length : detail.tracks.length;
       if (loaded > 0) return loaded;
       if (detail.kind === "album") return detail.album.ChildCount ?? 0;
       if (detail.kind === "playlist") return detail.playlist.ChildCount ?? 0;
       return detail.artist.SongCount ?? 0;
-    };
+    });
 
-    const totalMinutes = () => {
+    const totalMinutes = computed(() => {
+      const detail = activeMusicDetail();
+      if (!detail) return 0;
+      const list = detail.kind === "artist" ? detail.topTracks : detail.tracks;
       let seconds = 0;
-      for (const track of detailTracks()) {
+      for (const track of list) {
         seconds += ticksToSeconds(track.RunTimeTicks);
       }
       return Math.round(seconds / 60);
-    };
+    });
 
-    const metaPills = () => {
-      const pills: string[] = [];
-      const genre = detailItem.Genres?.find((entry) => Boolean(entry && entry.trim()));
-      if (genre) pills.push(genre);
-      if (typeof detailItem.ProductionYear === "number" && detailItem.ProductionYear > 0) {
-        pills.push(String(detailItem.ProductionYear));
-      }
-      if (detail.kind === "artist") {
-        if (typeof detail.artist.AlbumCount === "number" && detail.artist.AlbumCount > 0) {
-          pills.push(t("music.albumsCount", { count: detail.artist.AlbumCount }));
+    const metaPills = computed(
+      () => {
+        const detail = activeMusicDetail();
+        if (!detail) return [] as string[];
+        const item =
+          detail.kind === "album"
+            ? detail.album
+            : detail.kind === "artist"
+              ? detail.artist
+              : detail.playlist;
+        const pills: string[] = [];
+        const genre = item.Genres?.find((entry) => Boolean(entry && entry.trim()));
+        if (genre) pills.push(genre);
+        if (typeof item.ProductionYear === "number" && item.ProductionYear > 0) {
+          pills.push(String(item.ProductionYear));
         }
-        if (typeof detail.artist.SongCount === "number" && detail.artist.SongCount > 0) {
-          pills.push(t("music.tracksCount", { count: detail.artist.SongCount }));
+        if (detail.kind === "artist") {
+          if (typeof detail.artist.AlbumCount === "number" && detail.artist.AlbumCount > 0) {
+            pills.push(t("music.albumsCount", { count: detail.artist.AlbumCount }));
+          }
+          if (typeof detail.artist.SongCount === "number" && detail.artist.SongCount > 0) {
+            pills.push(t("music.tracksCount", { count: detail.artist.SongCount }));
+          }
+          return pills;
         }
+        const count = trackCount();
+        const minutes = totalMinutes();
+        const summary = [
+          count > 0 ? t("music.tracksCount", { count }) : "",
+          minutes > 0 ? t("library.minutes", { minutes }) : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        if (summary) pills.push(summary);
         return pills;
-      }
-      const count = trackCount();
-      const minutes = totalMinutes();
-      const summary = [
-        count > 0 ? t("music.tracksCount", { count }) : "",
-        minutes > 0 ? t("library.minutes", { minutes }) : "",
-      ]
-        .filter(Boolean)
-        .join(" · ");
-      if (summary) pills.push(summary);
-      return pills;
-    };
+      },
+      {
+        equals: (previous, next) =>
+          previous.length === next.length &&
+          previous.every((value, index) => value === next[index]),
+      },
+    );
 
-    const footerText = () => {
-      if (detail.kind !== "album") return "";
+    const footerText = computed(() => {
+      const detail = activeMusicDetail();
+      if (!detail || detail.kind !== "album") return "";
       const parts: string[] = [];
       if (typeof detail.album.ProductionYear === "number" && detail.album.ProductionYear > 0) {
         parts.push(String(detail.album.ProductionYear));
@@ -778,105 +818,77 @@ export function MusicScreen() {
       const minutes = totalMinutes();
       if (minutes > 0) parts.push(t("library.minutes", { minutes }));
       return parts.join(" · ");
-    };
+    });
 
-    const playAll = () => {
+    const artistAlbums = computed<MusicAlbum[]>(() => {
+      const detail = activeMusicDetail();
+      return detail && detail.kind === "artist" ? detail.albums : [];
+    });
+
+    const albumArtistLabel = computed(() => {
+      const detail = activeMusicDetail();
+      if (!detail) return undefined;
+      if (detail.kind === "album") return albumArtistLine(detail.album);
+      if (detail.kind === "artist") return detail.artist.Name;
+      return undefined;
+    });
+
+    const bodyMode = computed<"error" | "loading" | "artist" | "tracks">(() => {
+      if (musicError()) return "error";
+      const detail = activeMusicDetail();
+      if (!detail) return "tracks";
+      const list = detail.kind === "artist" ? detail.topTracks : detail.tracks;
+      if (musicLoading() && list.length === 0) return "loading";
+      return detail.kind === "artist" ? "artist" : "tracks";
+    });
+
+    function playAll() {
+      const detail = activeMusicDetail();
+      if (!detail) return;
       const serverId = sourceServerId();
       if (detail.kind === "playlist") void playPlaylistAt(detail.tracks, 0, serverId);
       else if (detail.kind === "album") void playAlbumAt(detail.tracks, 0, serverId);
       else if (detail.topTracks.length > 0) void playAlbumAt(detail.topTracks, 0, serverId);
-    };
+    }
 
-    const shuffleAll = () => {
-      const list = detailTracks();
+    function shuffleAll() {
+      const detail = activeMusicDetail();
+      if (!detail) return;
+      const list = detail.kind === "artist" ? detail.topTracks : detail.tracks;
       if (list.length === 0) return;
       if (!shuffleEnabled()) toggleShuffle();
       const start = Math.floor(Math.random() * list.length);
       const serverId = sourceServerId();
       if (detail.kind === "playlist") void playPlaylistAt(detail.tracks, start, serverId);
       else void playAlbumAt(list, start, serverId);
-    };
+    }
 
-    const renderBody = () => {
-      if (musicError()) return renderErrorState(retryDetail);
-      if (musicLoading() && detailTracks().length === 0) return renderLoadingState();
-
+    function playTrack(track: MusicTrack) {
+      const detail = activeMusicDetail();
+      if (!detail) return;
+      const serverId = sourceServerId();
       if (detail.kind === "artist") {
-        return (
-          <View class="w-full gap-6">
-            {detail.albums.length > 0 ? (
-              <View class="w-full gap-3">
-                <Text class="text-base font-semibold text-foreground">{t("music.albums")}</Text>
-                {renderAlbumGrid(detail.albums)}
-              </View>
-            ) : null}
-            <View class="w-full gap-3">
-              <Text class="text-base font-semibold text-foreground">{t("music.tracks")}</Text>
-              {detail.topTracks.length === 0 ? (
-                <View class="items-center justify-center py-10">
-                  <Text class="text-sm text-muted-foreground">{t("music.noTracks")}</Text>
-                </View>
-              ) : (
-                renderTrackList(
-                  detail.topTracks,
-                  (track) => {
-                    const index = detail.topTracks.findIndex((item) => item.Id === track.Id);
-                    void playAlbumAt(
-                      detail.topTracks,
-                      Math.max(0, index),
-                      sourceServerId(),
-                    );
-                  },
-                  undefined,
-                  detail.artist.Name,
-                )
-              )}
-            </View>
-          </View>
-        );
+        const index = detail.topTracks.findIndex((item) => item.Id === track.Id);
+        void playAlbumAt(detail.topTracks, Math.max(0, index), serverId);
+      } else if (detail.kind === "album") {
+        const index = detail.tracks.findIndex((item) => item.Id === track.Id);
+        void playAlbumAt(detail.tracks, Math.max(0, index), serverId);
+      } else {
+        const index = detail.tracks.findIndex((item) => item.Id === track.Id);
+        void playPlaylistAt(detail.tracks, Math.max(0, index), serverId);
       }
+    }
 
-      const list = renderTrackList(
-        detail.tracks,
-        (track) => {
-          const index = detail.tracks.findIndex((item) => item.Id === track.Id);
-          const start = Math.max(0, index);
-          if (detail.kind === "album") {
-            void playAlbumAt(detail.tracks, start, sourceServerId());
-          } else {
-            void playPlaylistAt(detail.tracks, start, sourceServerId());
-          }
-        },
-        playlistDetail && !isPlaylistReadOnly()
-          ? (track) => {
-              void removeTrackFromPlaylistAction(
-                playlistDetail.playlist.Id,
-                track.PlaylistItemId ?? track.Id,
-              );
-            }
-          : undefined,
-        detail.kind === "album" ? albumArtistLine(detail.album) : undefined,
-      );
-      if (detail.kind === "album") {
-        return (
-          <View class="w-full gap-2">
-            {list}
-            {footerText() ? (
-              <View class="gap-0.5 pt-4">
-                <Text class="text-xs text-muted-foreground/70 tabular-nums">{footerText()}</Text>
-              </View>
-            ) : null}
-          </View>
-        );
-      }
-      return list;
-    };
+    function removePlaylistTrack(track: MusicTrack) {
+      const detail = activeMusicDetail();
+      if (!detail || detail.kind !== "playlist") return;
+      void removeTrackFromPlaylistAction(detail.playlist.Id, track.PlaylistItemId ?? track.Id);
+    }
 
     return (
       <View class="w-full gap-6">
         <View class="w-full">
           <Button
-            class="rounded-full"
             style={transition("colors, opacity, transform")}
             icon="chevron-left"
             variant="ghost"
@@ -894,8 +906,8 @@ export function MusicScreen() {
               height: uiLayout.music.screen.detailCoverSize,
             }}
           >
-            {detailCoverUrl(detail) ? (
-              <Image src={detailCoverUrl(detail)!} class="w-full h-full object-cover" />
+            {coverUrl() ? (
+              <Image src={coverUrl()!} class="w-full h-full object-cover" />
             ) : (
               <Text class="text-6xl text-muted-foreground">♪</Text>
             )}
@@ -906,30 +918,30 @@ export function MusicScreen() {
               <Text class="text-5xl font-bold tracking-tight text-foreground line-clamp-2">
                 {title()}
               </Text>
-              {artistName ? (
-                artistId ? (
+              {artistName() ? (
+                artistId() ? (
                   <View class="w-full flex-row">
                     <View
                       class="flex-row items-center gap-1 hover:opacity-80 active:opacity-60"
                       style={transition("opacity")}
                       role="button"
                       focusable
-                      accessibilityLabel={artistName}
+                      accessibilityLabel={artistName()}
                       onPress={() =>
                         void openArtistDetail(
-                          { Id: artistId, Name: artistName, Type: "MusicArtist" },
+                          { Id: artistId()!, Name: artistName(), Type: "MusicArtist" },
                           sourceServerId(),
                         )
                       }
                     >
                       <Text class="text-base font-semibold text-foreground/90 line-clamp-1">
-                        {artistName}
+                        {artistName()}
                       </Text>
                     </View>
                   </View>
                 ) : (
                   <Text class="text-base font-semibold text-foreground/90 line-clamp-1">
-                    {artistName}
+                    {artistName()}
                   </Text>
                 )
               ) : null}
@@ -943,40 +955,40 @@ export function MusicScreen() {
               </View>
             ) : null}
 
-            {overview ? (
+            {overview() ? (
               <Text class="text-xs text-foreground/65 leading-relaxed line-clamp-2">
-                {overview}
+                {overview()}
               </Text>
             ) : null}
 
             <View class="flex-row flex-wrap items-center gap-2 pt-1">
               <Button
-                class="rounded-full px-6"
+                class="px-6"
                 style={transition("colors, opacity, transform")}
                 label={t("music.play")}
                 icon={musicIcons.play}
                 variant="default"
-                disabled={detailTracks().length === 0}
+                disabled={!hasTracks()}
                 onPress={playAll}
               />
               <Button
-                class="rounded-full px-5"
+                class="px-5"
                 style={transition("colors, opacity, transform")}
                 label={t("music.shuffle")}
                 icon={musicIcons.shuffle}
                 variant="secondary"
-                disabled={detailTracks().length === 0}
+                disabled={!hasTracks()}
                 onPress={shuffleAll}
               />
               {!isPlaylistReadOnly() ? (
                 <Button
-                  class="ml-auto rounded-full"
+                  class="ml-auto"
                   style={transition("colors, opacity, transform")}
                   icon="plus"
                   variant="ghost"
                   size="icon-sm"
                   accessibilityLabel={t("music.addToPlaylist")}
-                  disabled={detailTracks().length === 0}
+                  disabled={!hasTracks()}
                   onPress={() => openAddTracksToPlaylist(detailTracks())}
                 />
               ) : null}
@@ -984,7 +996,66 @@ export function MusicScreen() {
           </View>
         </View>
 
-        {renderBody()}
+        {bodyMode() === "error" ? (
+          renderErrorState(retryDetail)
+        ) : bodyMode() === "loading" ? (
+          renderLoadingState()
+        ) : bodyMode() === "artist" ? (
+          <View class="w-full gap-6">
+            {artistAlbums().length > 0 ? (
+              <View class="w-full gap-3">
+                <Text class="text-base font-semibold text-foreground">{t("music.albums")}</Text>
+                {renderAlbumGrid(artistAlbums())}
+              </View>
+            ) : null}
+            <View class="w-full gap-3">
+              <Text class="text-base font-semibold text-foreground">{t("music.tracks")}</Text>
+              {tracksEmpty() ? (
+                <View class="items-center justify-center py-10">
+                  <Text class="text-sm text-muted-foreground">{t("music.noTracks")}</Text>
+                </View>
+              ) : (
+                <MusicTrackList
+                  tracks={detailTracks()}
+                  albumArtist={albumArtistLabel()}
+                  currentTrackId={currentTrack()?.itemId}
+                  onPlay={playTrack}
+                  onToggleFavorite={(track) => void toggleTrackFavorite(track, sourceServerId())}
+                  onPlayNext={(track) => {
+                    playNextTrack(track, sourceServerId());
+                  }}
+                  onAppendToQueue={(track) => {
+                    appendTrackToQueue(track, sourceServerId());
+                  }}
+                  onAddToPlaylist={isPlaylistReadOnly() ? undefined : openAddToPlaylist}
+                />
+              )}
+            </View>
+          </View>
+        ) : (
+          <View class="w-full gap-2">
+            <MusicTrackList
+              tracks={detailTracks()}
+              albumArtist={albumArtistLabel()}
+              currentTrackId={currentTrack()?.itemId}
+              onPlay={playTrack}
+              onToggleFavorite={(track) => void toggleTrackFavorite(track, sourceServerId())}
+              onPlayNext={(track) => {
+                playNextTrack(track, sourceServerId());
+              }}
+              onAppendToQueue={(track) => {
+                appendTrackToQueue(track, sourceServerId());
+              }}
+              onAddToPlaylist={isPlaylistReadOnly() ? undefined : openAddToPlaylist}
+              onRemoveFromPlaylist={isPlaylist() && !isPlaylistReadOnly() ? removePlaylistTrack : undefined}
+            />
+            {isAlbum() && footerText() ? (
+              <View class="gap-0.5 pt-4">
+                <Text class="text-xs text-muted-foreground/70 tabular-nums">{footerText()}</Text>
+              </View>
+            ) : null}
+          </View>
+        )}
       </View>
     );
   }
@@ -1003,7 +1074,7 @@ export function MusicScreen() {
         }}
       >
         <View class="w-full" style={detailMotion}>
-          {isDetailOpen() ? renderDetail(activeMusicDetail()!) : renderBrowse()}
+          {isDetailOpen() ? <MusicDetailView /> : renderBrowse()}
         </View>
       </Scroll>
       <MusicPlaylistDialog

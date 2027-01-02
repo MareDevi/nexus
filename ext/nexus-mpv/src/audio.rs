@@ -339,7 +339,7 @@ struct AudioRequest {
 
 #[cfg(any(target_os = "linux", windows))]
 mod backend {
-    use std::collections::{HashMap, VecDeque};
+    use std::collections::HashMap;
     use std::ffi::{CStr, c_char, c_int};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, mpsc};
@@ -361,23 +361,59 @@ mod backend {
     const PROP_FORMAT: u64 = 8;
     const PROP_BITRATE: u64 = 9;
 
-    struct MpvHandle(*mut mpv_handle);
-    // SAFETY: libmpv handles are thread-safe for `mpv_wakeup`; every other
-    // function on the handle is called only from the dedicated audio thread.
-    unsafe impl Send for MpvHandle {}
-    unsafe impl Sync for MpvHandle {}
+    struct MpvHandlePtr(*mut mpv_handle);
+    // SAFETY: `mpv_wakeup` may be called from any thread; every access through
+    // `SharedHandle` holds its mutex, and teardown clears the slot before
+    // destroying the handle.
+    unsafe impl Send for MpvHandlePtr {}
 
-    impl MpvHandle {
-        fn wakeup(&self) {
-            // SAFETY: the handle is alive while the audio thread is running;
-            // `alive` is checked by the caller before waking up.
-            unsafe { mpv_wakeup(self.0) };
+    pub(super) struct SharedHandle {
+        slot: Mutex<Option<MpvHandlePtr>>,
+    }
+
+    impl SharedHandle {
+        pub(super) fn new() -> Self {
+            Self {
+                slot: Mutex::new(None),
+            }
+        }
+
+        fn lock_slot(&self) -> std::sync::MutexGuard<'_, Option<MpvHandlePtr>> {
+            self.slot
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        }
+
+        pub(super) fn install(&self, handle: *mut mpv_handle) {
+            if !handle.is_null() {
+                *self.lock_slot() = Some(MpvHandlePtr(handle));
+            }
+        }
+
+        pub(super) fn wakeup(&self) -> bool {
+            let slot = self.lock_slot();
+            let Some(ptr) = slot.as_ref() else {
+                return false;
+            };
+            // SAFETY: the slot lock is held, so the audio thread cannot call
+            // `mpv_terminate_destroy` until this `mpv_wakeup` returns.
+            unsafe { mpv_wakeup(ptr.0) };
+            true
+        }
+
+        pub(super) fn teardown(&self) {
+            let ptr = self.lock_slot().take();
+            if let Some(ptr) = ptr {
+                // SAFETY: taking the pointer under the lock means no
+                // concurrent `wakeup` can reach the handle anymore.
+                unsafe { mpv_terminate_destroy(ptr.0) };
+            }
         }
     }
 
     pub(super) struct AudioEngine {
         state: Arc<Mutex<AudioStateSnapshot>>,
-        handle: Option<MpvHandle>,
+        handle: Arc<SharedHandle>,
         tx: Option<mpsc::Sender<AudioRequest>>,
         alive: Arc<AtomicBool>,
         init_error: Option<String>,
@@ -390,14 +426,18 @@ mod backend {
 
             let state = Arc::new(Mutex::new(AudioStateSnapshot::default()));
             let alive = Arc::new(AtomicBool::new(true));
-            let (init_tx, init_rx) = mpsc::sync_channel::<Result<MpvHandle, String>>(1);
+            let shared_handle = Arc::new(SharedHandle::new());
+            let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), String>>(1);
             let (tx, rx) = mpsc::channel::<AudioRequest>();
             let thread_state = Arc::clone(&state);
             let thread_alive = Arc::clone(&alive);
+            let thread_handle = Arc::clone(&shared_handle);
 
             let spawned = std::thread::Builder::new()
                 .name("nexus-mpv-audio".to_owned())
-                .spawn(move || audio_thread(init_tx, rx, thread_state, thread_alive));
+                .spawn(move || {
+                    audio_thread(init_tx, rx, thread_state, thread_alive, thread_handle)
+                });
 
             if let Err(err) = spawned {
                 alive.store(false, Ordering::Release);
@@ -409,7 +449,7 @@ mod backend {
                 ));
                 return Self {
                     state,
-                    handle: None,
+                    handle: shared_handle,
                     tx: None,
                     alive,
                     init_error: Some(message),
@@ -417,9 +457,9 @@ mod backend {
             }
 
             match init_rx.recv_timeout(Duration::from_secs(5)) {
-                Ok(Ok(handle)) => Self {
+                Ok(Ok(())) => Self {
                     state,
-                    handle: Some(handle),
+                    handle: shared_handle,
                     tx: Some(tx),
                     alive,
                     init_error: None,
@@ -433,7 +473,7 @@ mod backend {
                     ));
                     Self {
                         state,
-                        handle: None,
+                        handle: shared_handle,
                         tx: None,
                         alive,
                         init_error: Some(err),
@@ -449,7 +489,7 @@ mod backend {
                     ));
                     Self {
                         state,
-                        handle: None,
+                        handle: shared_handle,
                         tx: None,
                         alive,
                         init_error: Some(message),
@@ -510,10 +550,8 @@ mod backend {
                 reply: reply_tx,
             })
             .map_err(|_| "headless audio thread stopped".to_owned())?;
-            if let Some(handle) = &self.handle
-                && self.alive.load(Ordering::Acquire)
-            {
-                handle.wakeup();
+            if self.alive.load(Ordering::Acquire) {
+                let _ = self.handle.wakeup();
             }
             match reply_rx.recv_timeout(Duration::from_secs(5)) {
                 Ok(result) => result,
@@ -523,10 +561,11 @@ mod backend {
     }
 
     fn audio_thread(
-        init_tx: mpsc::SyncSender<Result<MpvHandle, String>>,
+        init_tx: mpsc::SyncSender<Result<(), String>>,
         rx: mpsc::Receiver<AudioRequest>,
         state: Arc<Mutex<AudioStateSnapshot>>,
         alive: Arc<AtomicBool>,
+        shared_handle: Arc<SharedHandle>,
     ) {
         let handle = match initialize_headless() {
             Ok(handle) => handle,
@@ -536,16 +575,16 @@ mod backend {
                 return;
             }
         };
-        if init_tx.send(Ok(MpvHandle(handle))).is_err() {
+        shared_handle.install(handle);
+        if init_tx.send(Ok(())).is_err() {
             alive.store(false, Ordering::Release);
-            // SAFETY: the handle was just created on this thread and is unused.
-            unsafe { mpv_terminate_destroy(handle) };
+            shared_handle.teardown();
             return;
         }
-        run_event_loop(handle, rx, state, alive);
+        run_event_loop(handle, shared_handle, rx, state, alive);
     }
 
-    fn initialize_headless() -> Result<*mut mpv_handle, String> {
+    pub(super) fn initialize_headless() -> Result<*mut mpv_handle, String> {
         // SAFETY: `mpv_create` returns a new handle or NULL.
         let handle = unsafe { mpv_create() };
         if handle.is_null() {
@@ -599,6 +638,7 @@ mod backend {
 
     fn run_event_loop(
         handle: *mut mpv_handle,
+        shared_handle: Arc<SharedHandle>,
         rx: mpsc::Receiver<AudioRequest>,
         state: Arc<Mutex<AudioStateSnapshot>>,
         alive: Arc<AtomicBool>,
@@ -627,27 +667,94 @@ mod backend {
             }
         }
         alive.store(false, Ordering::Release);
-        // SAFETY: mpv requested shutdown; this thread is done with the handle.
-        unsafe { mpv_terminate_destroy(handle) };
+        // The shared slot is cleared under its lock before destroying the
+        // handle, so a racing `wakeup()` can never touch freed memory.
+        shared_handle.teardown();
     }
 
-    struct Runtime {
+    pub(super) struct Runtime {
         paused: bool,
         core_idle: bool,
-        pending_start_generations: VecDeque<u64>,
+        active_generation: Option<u64>,
+        /// Generation of the most recent load whose `playlist/0/id` was not
+        /// assigned yet. Single slot, always overwritten by newer loads.
+        latest_loaded_generation: Option<u64>,
         entry_generations: HashMap<i64, u64>,
         current_entry_id: Option<i64>,
     }
 
     impl Runtime {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Self {
                 paused: false,
                 core_idle: true,
-                pending_start_generations: VecDeque::new(),
+                active_generation: None,
+                latest_loaded_generation: None,
                 entry_generations: HashMap::new(),
                 current_entry_id: None,
             }
+        }
+
+        pub(super) fn reset_track_tracking(&mut self) {
+            self.active_generation = None;
+            self.latest_loaded_generation = None;
+            self.entry_generations.clear();
+            self.current_entry_id = None;
+        }
+
+        pub(super) fn begin_load_tracking(&mut self, generation_id: u64) {
+            self.reset_track_tracking();
+            self.active_generation = Some(generation_id);
+        }
+
+        pub(super) fn register_loaded_entry(&mut self, generation_id: u64, entry_id: Option<i64>) {
+            match entry_id {
+                Some(entry_id) => {
+                    self.entry_generations.insert(entry_id, generation_id);
+                    self.latest_loaded_generation = None;
+                }
+                None => {
+                    self.latest_loaded_generation = Some(generation_id);
+                }
+            }
+        }
+
+        fn resolve_entry_generation(&mut self, entry_id: i64) -> Option<u64> {
+            if let Some(&generation) = self.entry_generations.get(&entry_id) {
+                return Some(generation);
+            }
+            let generation = self.latest_loaded_generation?;
+            if self.active_generation != Some(generation) {
+                return None;
+            }
+            self.latest_loaded_generation = None;
+            self.entry_generations.insert(entry_id, generation);
+            Some(generation)
+        }
+
+        pub(super) fn on_start_file(&mut self, entry_id: i64) -> Option<u64> {
+            let generation = self.resolve_entry_generation(entry_id)?;
+            if self.active_generation == Some(generation) {
+                self.current_entry_id = Some(entry_id);
+            }
+            Some(generation)
+        }
+
+        pub(super) fn on_end_file(&mut self, entry_id: i64) -> Option<u64> {
+            let ended_generation = self.entry_generations.remove(&entry_id);
+            if self.current_entry_id == Some(entry_id) {
+                self.current_entry_id = None;
+            }
+            if ended_generation.is_some() && ended_generation == self.active_generation {
+                self.active_generation = None;
+            }
+            ended_generation
+        }
+
+        pub(super) fn current_entry_generation(&self) -> Option<u64> {
+            let entry_id = self.current_entry_id?;
+            let generation = *self.entry_generations.get(&entry_id)?;
+            (self.active_generation == Some(generation)).then_some(generation)
         }
 
         fn handle_command(
@@ -703,7 +810,7 @@ mod backend {
                 AudioCommand::Stop => {
                     // SAFETY: called on the dedicated audio thread.
                     let result = unsafe { run_command(handle, &["stop"]) };
-                    self.current_entry_id = None;
+                    self.reset_track_tracking();
                     update_state(state, |s| s.clear_for_stop());
                     result
                 }
@@ -716,16 +823,20 @@ mod backend {
             state: &Arc<Mutex<AudioStateSnapshot>>,
             args: LoadArgs,
         ) -> Result<(), String> {
+            self.reset_track_tracking();
             let result = self.apply_load(handle, &args);
             match &result {
                 Ok(()) => {
-                    self.pending_start_generations.push_back(args.generation_id);
+                    // SAFETY: called on the dedicated audio thread.
+                    let entry_id = unsafe { get_property_str(handle, "playlist/0/id") }
+                        .and_then(|raw| raw.trim().parse::<i64>().ok());
+                    self.begin_load_tracking(args.generation_id);
+                    self.register_loaded_entry(args.generation_id, entry_id);
                     update_state(state, |s| s.begin_load(args.generation_id, args.start_seconds));
                 }
                 Err(err) => {
                     // SAFETY: called on the dedicated audio thread.
                     let _ = unsafe { run_command(handle, &["stop"]) };
-                    self.current_entry_id = None;
                     update_state(state, |s| {
                         s.fail_load(args.generation_id, args.start_seconds, err.clone())
                     });
@@ -748,7 +859,7 @@ mod backend {
                 };
                 set_property_str(handle, "start", &start)?;
                 set_property_str(handle, "replaygain", args.replaygain.as_str())?;
-                run_command(handle, &["loadfile", &args.url])?;
+                run_command(handle, &["loadfile", &args.url, "replace"])?;
             }
             Ok(())
         }
@@ -762,16 +873,10 @@ mod backend {
                 MPV_EVENT_START_FILE if !event.data.is_null() => {
                     // SAFETY: `mpv_event_start_file` starts with `playlist_entry_id: i64`.
                     let entry_id = unsafe { *(event.data as *const i64) };
-                    if let Some(generation) = self.pending_start_generations.pop_front() {
-                        self.entry_generations.insert(entry_id, generation);
-                    }
-                    self.current_entry_id = Some(entry_id);
+                    self.on_start_file(entry_id);
                 }
                 MPV_EVENT_FILE_LOADED => {
-                    let generation = self
-                        .current_entry_id
-                        .and_then(|entry_id| self.entry_generations.get(&entry_id).copied());
-                    if let Some(generation) = generation {
+                    if let Some(generation) = self.current_entry_generation() {
                         let paused = self.paused;
                         update_state(state, |s| s.mark_loaded(generation, paused));
                     }
@@ -779,10 +884,7 @@ mod backend {
                 MPV_EVENT_END_FILE if !event.data.is_null() => {
                     // SAFETY: `mpv_event_end_file` is valid during this event.
                     let end = unsafe { &*(event.data as *const mpv_event_end_file) };
-                    let ended_generation = self.entry_generations.remove(&end.playlist_entry_id);
-                    if self.current_entry_id == Some(end.playlist_entry_id) {
-                        self.current_entry_id = None;
-                    }
+                    let ended_generation = self.on_end_file(end.playlist_entry_id);
                     update_state(state, |s| {
                         s.apply_end_file(ended_generation, end.reason, end.error);
                     });
@@ -801,12 +903,26 @@ mod backend {
             }
         }
 
-        fn apply_property(
+        pub(super) fn apply_property(
             &mut self,
             name: &str,
             property: &mpv_event_property,
             state: &Arc<Mutex<AudioStateSnapshot>>,
         ) {
+            let track_scoped = matches!(
+                name,
+                "time-pos"
+                    | "duration"
+                    | "pause"
+                    | "core-idle"
+                    | "audio-params/samplerate"
+                    | "audio-params/channel-count"
+                    | "audio-params/format"
+                    | "audio-bitrate"
+            );
+            if track_scoped && self.current_entry_generation().is_none() {
+                return;
+            }
             let available = !property.data.is_null() && property.format != MPV_FORMAT_NONE;
             match name {
                 "time-pos" => {
@@ -1197,5 +1313,209 @@ mod tests {
         assert_eq!(sanitize_volume(f64::NAN), None);
         assert_eq!(sanitize_volume(f64::INFINITY), None);
         assert_eq!(sanitize_volume(f64::NEG_INFINITY), None);
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    mod runtime_safety {
+        use std::ffi::{CString, c_int};
+        use std::sync::{Arc, Mutex};
+
+        use super::super::backend::{Runtime, SharedHandle, initialize_headless};
+        use super::super::{AudioStateSnapshot, AudioStatus, update_state};
+        use crate::mpv::ffi::{
+            MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64, mpv_event_property,
+        };
+
+        fn double_property(name: &CString, value: &f64) -> mpv_event_property {
+            mpv_event_property {
+                name: name.as_ptr(),
+                format: MPV_FORMAT_DOUBLE,
+                data: (value as *const f64).cast_mut().cast(),
+            }
+        }
+
+        fn int_property(name: &CString, value: &i64) -> mpv_event_property {
+            mpv_event_property {
+                name: name.as_ptr(),
+                format: MPV_FORMAT_INT64,
+                data: (value as *const i64).cast_mut().cast(),
+            }
+        }
+
+        fn flag_property(name: &CString, value: &c_int) -> mpv_event_property {
+            mpv_event_property {
+                name: name.as_ptr(),
+                format: MPV_FORMAT_FLAG,
+                data: (value as *const c_int).cast_mut().cast(),
+            }
+        }
+
+        #[test]
+        fn rapid_replace_maps_by_entry_id_without_fifo_drift() {
+            let mut runtime = Runtime::new();
+            runtime.begin_load_tracking(1);
+            runtime.register_loaded_entry(1, Some(101));
+            runtime.begin_load_tracking(2);
+            runtime.register_loaded_entry(2, Some(102));
+
+            // Stale START_FILE from the replaced entry is ignored.
+            assert_eq!(runtime.on_start_file(101), None);
+            assert_eq!(runtime.current_entry_generation(), None);
+
+            assert_eq!(runtime.on_start_file(102), Some(2));
+            assert_eq!(runtime.current_entry_generation(), Some(2));
+
+            // Stale END_FILE from the replaced entry must not clear the active entry.
+            assert_eq!(runtime.on_end_file(101), None);
+            assert_eq!(runtime.current_entry_generation(), Some(2));
+
+            // END_FILE for the active entry still resolves its generation (EOF not lost).
+            assert_eq!(runtime.on_end_file(102), Some(2));
+            assert_eq!(runtime.current_entry_generation(), None);
+        }
+
+        #[test]
+        fn fallback_generation_slot_is_overwritten_by_latest_load() {
+            let mut runtime = Runtime::new();
+            runtime.begin_load_tracking(1);
+            runtime.register_loaded_entry(1, None);
+            runtime.begin_load_tracking(2);
+            runtime.register_loaded_entry(2, None);
+
+            assert_eq!(runtime.on_start_file(500), Some(2));
+            // The single fallback slot was consumed, so a later unmapped start is ignored.
+            assert_eq!(runtime.on_start_file(501), None);
+        }
+
+        #[test]
+        fn stop_mid_load_clears_pending_entry_and_ignores_late_events() {
+            let mut runtime = Runtime::new();
+            runtime.begin_load_tracking(7);
+            runtime.register_loaded_entry(7, Some(701));
+
+            // Stop arrives before START_FILE: late START_FILE must not resurrect the entry.
+            runtime.reset_track_tracking();
+            assert_eq!(runtime.on_start_file(701), None);
+            assert_eq!(runtime.current_entry_generation(), None);
+
+            runtime.begin_load_tracking(8);
+            runtime.register_loaded_entry(8, Some(702));
+            assert_eq!(runtime.on_start_file(702), Some(8));
+            assert_eq!(runtime.current_entry_generation(), Some(8));
+
+            // Stop clears the active entry; its late END_FILE no longer maps to generation 8.
+            runtime.reset_track_tracking();
+            assert_eq!(runtime.on_end_file(702), None);
+            assert_eq!(runtime.current_entry_generation(), None);
+        }
+
+        #[test]
+        fn stale_track_properties_are_rejected_until_active_start_file() {
+            let state = Arc::new(Mutex::new(AudioStateSnapshot::default()));
+            update_state(&state, |snapshot| snapshot.begin_load(4, Some(1.5)));
+
+            let mut runtime = Runtime::new();
+            runtime.begin_load_tracking(4);
+            runtime.register_loaded_entry(4, Some(404));
+
+            let time_name = CString::new("time-pos").expect("valid property name");
+            let duration_name = CString::new("duration").expect("valid property name");
+            let rate_name = CString::new("audio-params/samplerate").expect("valid property name");
+            let pause_name = CString::new("pause").expect("valid property name");
+            let volume_name = CString::new("volume").expect("valid property name");
+
+            // Outgoing-track properties before the active START_FILE are ignored.
+            let stale_time = 99.0_f64;
+            runtime.apply_property("time-pos", &double_property(&time_name, &stale_time), &state);
+            let stale_duration = 123.0_f64;
+            runtime.apply_property(
+                "duration",
+                &double_property(&duration_name, &stale_duration),
+                &state,
+            );
+            let stale_rate = 48_000_i64;
+            runtime.apply_property(
+                "audio-params/samplerate",
+                &int_property(&rate_name, &stale_rate),
+                &state,
+            );
+            let stale_pause: c_int = 1;
+            runtime.apply_property("pause", &flag_property(&pause_name, &stale_pause), &state);
+            let snapshot = state.lock().expect("state lock").clone();
+            assert_eq!(snapshot.position_seconds, 1.5);
+            assert_eq!(snapshot.duration_seconds, 0.0);
+            assert_eq!(snapshot.sample_rate, None);
+            assert_eq!(snapshot.status, AudioStatus::Loading);
+
+            // Once the active entry starts, its properties apply.
+            assert_eq!(runtime.on_start_file(404), Some(4));
+            let live_time = 42.25_f64;
+            runtime.apply_property("time-pos", &double_property(&time_name, &live_time), &state);
+            let live_duration = 180.0_f64;
+            runtime.apply_property(
+                "duration",
+                &double_property(&duration_name, &live_duration),
+                &state,
+            );
+            let live_rate = 44_100_i64;
+            runtime.apply_property(
+                "audio-params/samplerate",
+                &int_property(&rate_name, &live_rate),
+                &state,
+            );
+            let snapshot = state.lock().expect("state lock").clone();
+            assert_eq!(snapshot.position_seconds, 42.25);
+            assert_eq!(snapshot.duration_seconds, 180.0);
+            assert_eq!(snapshot.sample_rate, Some(44_100));
+
+            // After END_FILE, stale outgoing properties are rejected again.
+            assert_eq!(runtime.on_end_file(404), Some(4));
+            let trailing_time = 777.0_f64;
+            runtime.apply_property("time-pos", &double_property(&time_name, &trailing_time), &state);
+            assert_eq!(state.lock().expect("state lock").position_seconds, 42.25);
+
+            // Global volume changes are still accepted while no track is active.
+            let volume = 55.0_f64;
+            runtime.apply_property("volume", &double_property(&volume_name, &volume), &state);
+            assert_eq!(state.lock().expect("state lock").volume, 55.0);
+        }
+
+        #[test]
+        fn wakeup_after_teardown_is_a_safe_noop() {
+            #[cfg(target_os = "linux")]
+            crate::mpv::ensure_c_numeric_locale();
+            let raw = initialize_headless().expect("headless mpv initializes");
+            let shared = SharedHandle::new();
+            shared.install(raw);
+            assert!(shared.wakeup());
+            shared.teardown();
+            assert!(!shared.wakeup());
+            shared.teardown();
+            assert!(!shared.wakeup());
+        }
+
+        #[test]
+        fn concurrent_wakeup_and_teardown_does_not_use_freed_handle() {
+            #[cfg(target_os = "linux")]
+            crate::mpv::ensure_c_numeric_locale();
+            let raw = initialize_headless().expect("headless mpv initializes");
+            let shared = Arc::new(SharedHandle::new());
+            shared.install(raw);
+            let waker_shared = Arc::clone(&shared);
+            let waker = std::thread::spawn(move || {
+                let mut delivered = 0usize;
+                for _ in 0..2_000 {
+                    if !waker_shared.wakeup() {
+                        break;
+                    }
+                    delivered += 1;
+                }
+                delivered
+            });
+            shared.teardown();
+            let delivered = waker.join().expect("waker thread must not panic");
+            assert!(delivered <= 2_000);
+            assert!(!shared.wakeup());
+        }
     }
 }

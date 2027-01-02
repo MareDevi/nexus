@@ -8,7 +8,10 @@ use crate::blocking::run_on_thread;
 
 const SAMPLE_DIM: u32 = 24;
 const MAX_CACHE_ENTRIES: usize = 128;
-const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_IMAGE_DIMENSION: u32 = 8192;
+const MAX_IMAGE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_REDIRECTS: usize = 4;
 const CONNECT_TIMEOUT_SECS: u64 = 3;
 const GLOBAL_TIMEOUT_SECS: u64 = 5;
 const MAX_HEADER_COUNT: usize = 16;
@@ -416,11 +419,23 @@ fn downsample_to_samples(rgb: &image::RgbImage) -> Vec<[u8; 3]> {
         .collect()
 }
 
+fn image_decode_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
+    limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
+    limits.max_alloc = Some(MAX_IMAGE_ALLOC_BYTES);
+    limits
+}
+
 fn extract_palette_from_bytes(bytes: &[u8]) -> Option<[RgbF; 4]> {
-    if bytes.is_empty() {
+    if bytes.is_empty() || bytes.len() as u64 > MAX_IMAGE_BYTES {
         return None;
     }
-    let decoded = image::load_from_memory(bytes).ok()?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(image_decode_limits());
+    let decoded = reader.decode().ok()?;
     let rgb = decoded.into_rgb8();
     if rgb.width() == 0 || rgb.height() == 0 {
         return None;
@@ -524,38 +539,138 @@ fn parse_headers_json(raw: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn fetch_cover_bytes(url: &str, headers_json: &str) -> Option<Vec<u8>> {
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
+fn is_image_content_type(value: &str) -> bool {
+    let media_type = value.split(';').next().unwrap_or_default().trim();
+    media_type
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
+        && media_type.len() > 6
+}
+
+fn is_auth_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("authorization")
+        || name.eq_ignore_ascii_case("proxy-authorization")
+        || name.eq_ignore_ascii_case("x-emby-token")
+        || name.eq_ignore_ascii_case("cookie")
+}
+
+fn parse_http_uri(url: &str) -> Option<ureq::http::Uri> {
+    let uri = url.parse::<ureq::http::Uri>().ok()?;
+    let scheme = uri.scheme_str()?;
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
         return None;
     }
+    if uri.authority()?.as_str().contains('@') {
+        return None;
+    }
+    uri.host()?;
+    Some(uri)
+}
+
+fn same_origin(a: &ureq::http::Uri, b: &ureq::http::Uri) -> bool {
+    let scheme = |uri: &ureq::http::Uri| uri.scheme_str().map(str::to_ascii_lowercase);
+    let default_port = |uri: &ureq::http::Uri| {
+        if uri.scheme_str().is_some_and(|s| s.eq_ignore_ascii_case("https")) {
+            443
+        } else {
+            80
+        }
+    };
+    scheme(a) == scheme(b)
+        && a.host()
+            .zip(b.host())
+            .is_some_and(|(left, right)| left.eq_ignore_ascii_case(right))
+        && a.port_u16().unwrap_or(default_port(a)) == b.port_u16().unwrap_or(default_port(b))
+}
+
+fn resolve_redirect_url(base: &str, location: &str) -> Option<String> {
+    let location = location.trim();
+    if location.is_empty() || location.contains('\r') || location.contains('\n') {
+        return None;
+    }
+    if location.contains("://") {
+        return Some(location.to_owned());
+    }
+    let base_uri = parse_http_uri(base)?;
+    let scheme = base_uri.scheme_str()?;
+    let authority = base_uri.authority()?.as_str();
+    if location.starts_with("//") {
+        return Some(format!("{scheme}:{location}"));
+    }
+    if location.starts_with('/') {
+        return Some(format!("{scheme}://{authority}{location}"));
+    }
+    let base_path = base_uri.path();
+    let dir = match base_path.rfind('/') {
+        Some(index) => &base_path[..=index],
+        None => "/",
+    };
+    Some(format!("{scheme}://{authority}{dir}{location}"))
+}
+
+fn fetch_cover_bytes(url: &str, headers_json: &str) -> Option<Vec<u8>> {
+    let mut current_url = url.to_owned();
+    parse_http_uri(&current_url)?;
+    let mut headers = parse_headers_json(headers_json);
     let config = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(CONNECT_TIMEOUT_SECS)))
         .timeout_global(Some(Duration::from_secs(GLOBAL_TIMEOUT_SECS)))
         .http_status_as_error(false)
-        .max_redirects(4)
+        .max_redirects(0)
         .build();
     let agent = ureq::Agent::new_with_config(config);
-    let mut request = agent
-        .get(url)
-        .header("Accept", "image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5");
-    for (name, value) in parse_headers_json(headers_json) {
-        request = request.header(&name, &value);
+
+    for hop in 0..=MAX_REDIRECTS {
+        let current_uri = parse_http_uri(&current_url)?;
+        let mut request = agent
+            .get(&current_url)
+            .header("Accept", "image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5");
+        for (name, value) in &headers {
+            request = request.header(name, value);
+        }
+        let mut response = request.call().ok()?;
+        let status = response.status().as_u16();
+
+        if (300..400).contains(&status) {
+            if hop >= MAX_REDIRECTS {
+                return None;
+            }
+            let location = response
+                .headers()
+                .get(ureq::http::header::LOCATION)?
+                .to_str()
+                .ok()?;
+            let next_url = resolve_redirect_url(&current_url, location)?;
+            let next_uri = parse_http_uri(&next_url)?;
+            if !same_origin(&current_uri, &next_uri) {
+                headers.retain(|(name, _)| !is_auth_header(name));
+            }
+            current_url = next_url;
+            continue;
+        }
+
+        if !(200..300).contains(&status) {
+            return None;
+        }
+        let content_type = response
+            .headers()
+            .get(ureq::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())?;
+        if !is_image_content_type(content_type) {
+            return None;
+        }
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_IMAGE_BYTES)
+            .read_to_vec()
+            .ok()?;
+        if bytes.is_empty() {
+            return None;
+        }
+        return Some(bytes);
     }
-    let mut response = request.call().ok()?;
-    let status = response.status().as_u16();
-    if !(200..300).contains(&status) {
-        return None;
-    }
-    let bytes = response
-        .body_mut()
-        .with_config()
-        .limit(MAX_IMAGE_BYTES)
-        .read_to_vec()
-        .ok()?;
-    if bytes.is_empty() {
-        return None;
-    }
-    Some(bytes)
+    None
 }
 
 /// Album cover color palette extractor for the ambient gradient mesh backdrop.
@@ -765,5 +880,81 @@ mod tests {
         assert!(cache.get("cover-5").is_some());
         assert!(cache.get("cover-6").is_none());
         assert!(cache.get("cover-new").is_some());
+    }
+
+    #[test]
+    fn rejects_non_image_content_types_and_accepts_image_media_types() {
+        assert!(is_image_content_type("image/png"));
+        assert!(is_image_content_type("IMAGE/WebP; charset=binary"));
+        assert!(is_image_content_type(" image/jpeg ; q=0.9"));
+        assert!(!is_image_content_type("text/html; charset=utf-8"));
+        assert!(!is_image_content_type("application/json"));
+        assert!(!is_image_content_type("image/"));
+        assert!(!is_image_content_type(""));
+    }
+
+    #[test]
+    fn decode_limits_cap_dimensions_and_allocation() {
+        let limits = image_decode_limits();
+        assert_eq!(limits.max_image_width, Some(MAX_IMAGE_DIMENSION));
+        assert_eq!(limits.max_image_height, Some(MAX_IMAGE_DIMENSION));
+        assert_eq!(limits.max_alloc, Some(MAX_IMAGE_ALLOC_BYTES));
+    }
+
+    #[test]
+    fn rejects_oversized_dimensions_and_non_image_bytes() {
+        let oversized = make_cover_png([20, 120, 200], [10, 60, 100], MAX_IMAGE_DIMENSION + 1, 1);
+        assert!(
+            extract_palette_from_bytes(&oversized).is_none(),
+            "image wider than the decode limit must be rejected"
+        );
+        assert!(extract_palette_from_bytes(b"<html><body>not an image</body></html>").is_none());
+        assert!(extract_palette_from_bytes(b"{\"error\":\"unauthorized\"}").is_none());
+        let mut oversized_body = vec![0u8; MAX_IMAGE_BYTES as usize + 1];
+        oversized_body[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        assert!(extract_palette_from_bytes(&oversized_body).is_none());
+    }
+
+    #[test]
+    fn strips_auth_headers_only_when_redirect_changes_origin() {
+        let current: ureq::http::Uri = "https://music.example.test:8443/Items/1/Images/Primary"
+            .parse()
+            .expect("valid uri");
+        let same_origin_target: ureq::http::Uri = "https://music.example.test:8443/covers/1.png"
+            .parse()
+            .expect("valid uri");
+        let different_host: ureq::http::Uri = "https://cdn.example.test/covers/1.png"
+            .parse()
+            .expect("valid uri");
+        let different_scheme: ureq::http::Uri = "http://music.example.test:8443/covers/1.png"
+            .parse()
+            .expect("valid uri");
+        assert!(same_origin(&current, &same_origin_target));
+        assert!(!same_origin(&current, &different_host));
+        assert!(!same_origin(&current, &different_scheme));
+
+        let mut headers = vec![
+            ("Authorization".to_owned(), "Token secret".to_owned()),
+            ("X-Emby-Token".to_owned(), "secret".to_owned()),
+            ("X-Request-Id".to_owned(), "1".to_owned()),
+        ];
+        headers.retain(|(name, _)| !is_auth_header(name));
+        assert_eq!(headers, vec![("X-Request-Id".to_owned(), "1".to_owned())]);
+
+        assert_eq!(
+            resolve_redirect_url(
+                "https://music.example.test/Items/1/Images/Primary",
+                "/covers/2.png"
+            )
+            .as_deref(),
+            Some("https://music.example.test/covers/2.png")
+        );
+        assert!(parse_http_uri("file:///etc/passwd").is_none());
+        assert!(parse_http_uri("https://user@music.example.test/cover.png").is_none());
+        assert_eq!(
+            resolve_redirect_url("https://music.example.test/cover.png", "//cdn.example.test/x.png")
+                .as_deref(),
+            Some("https://cdn.example.test/x.png")
+        );
     }
 }

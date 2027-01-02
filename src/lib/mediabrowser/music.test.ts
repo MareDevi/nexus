@@ -20,6 +20,7 @@ import {
   fetchTrackLyrics,
   isMusicLibraryView,
   parseLrcLyrics,
+  parseSrtLyrics,
   removeTracksFromPlaylist,
   reportMusicPlaybackProgress,
   reportMusicPlaybackStart,
@@ -419,9 +420,12 @@ test("playlist CRUD preserves PlaylistItemId and uses flavor-prefixed endpoints"
     expect(createUrl.searchParams.get("UserId")).toBe(flavorCase.session.userId);
     expect(createUrl.searchParams.get("Ids")).toBe("tr-1,tr-2");
 
+    expect(requests[0]!.headers["Content-Type"]).toBeUndefined();
+
     await addTracksToPlaylist(flavorCase.session, "pl-new", ["tr-3", "tr-4"], fetcher);
     const addUrl = new URL(requests[1]!.url);
     expect(requests[1]!.method).toBe("POST");
+    expect(requests[1]!.headers["Content-Type"]).toBeUndefined();
     expect(addUrl.origin + addUrl.pathname).toBe(
       `${flavorCase.origin}${flavorCase.prefix}/Playlists/pl-new/Items`,
     );
@@ -431,6 +435,7 @@ test("playlist CRUD preserves PlaylistItemId and uses flavor-prefixed endpoints"
     await removeTracksFromPlaylist(flavorCase.session, "pl-new", ["entry-1", "entry-2"], fetcher);
     const removeUrl = new URL(requests[2]!.url);
     expect(requests[2]!.method).toBe("DELETE");
+    expect(requests[2]!.headers["Content-Type"]).toBeUndefined();
     expect(removeUrl.origin + removeUrl.pathname).toBe(
       `${flavorCase.origin}${flavorCase.prefix}/Playlists/pl-new/Items`,
     );
@@ -634,20 +639,181 @@ test("fetchTrackLyrics falls back to sidecar LRC on Jellyfin and Emby without le
     { startSeconds: 3.5, text: "Line two" },
   ]);
 
+  // Emby 4.10 reports a sidecar .lrc as a Subtitle stream with Codec "lrc"
+  // and embedded lyrics as a Subtitle stream Codec "text" titled "Lyrics".
+  const embyTrack = makeTrack({
+    Id: "tr-1",
+    Name: "Song",
+    MediaSources: [
+      {
+        Id: "src-1",
+        MediaStreams: [
+          {
+            Index: 2,
+            Type: "Subtitle",
+            Codec: "text",
+            Title: "Lyrics",
+            IsExternal: false,
+          },
+          {
+            Index: 3,
+            Type: "Subtitle",
+            Codec: "lrc",
+            IsExternal: true,
+          },
+        ],
+      },
+    ],
+  });
   const embyCalls: string[] = [];
   const embyFetcher: FetchLike = async (url) => {
     embyCalls.push(String(url));
-    return textResponse("[00:02.00]Emby line");
+    return textResponse("\uFEFF1\r\n00:00:02,000 --> 00:00:05,000\r\nEmby line\r\n");
   };
-  const embyResult = await fetchTrackLyrics(EMBY_SESSION, track, embyFetcher);
+  const embyResult = await fetchTrackLyrics(EMBY_SESSION, embyTrack, embyFetcher);
   expect(embyCalls).toEqual([
-    "https://media.example.com/emby/Videos/tr-1/src-1/Subtitles/4/Stream.lrc?api_key=emby-token",
+    "https://media.example.com/emby/Videos/tr-1/src-1/Subtitles/3/Stream.srt?api_key=emby-token",
   ]);
   expect(embyResult).toEqual({
     synced: true,
     lines: [{ startSeconds: 2, text: "Emby line" }],
     source: "lrc",
   });
+});
+
+test("fetchTrackLyrics falls back to embedded Emby text lyrics as unsynced lines", async () => {
+  const calls: string[] = [];
+  const fetcher: FetchLike = async (url) => {
+    calls.push(String(url));
+    return textResponse("\uFEFF...\r\nLine one\r\nLine two");
+  };
+  const track = makeTrack({
+    Id: "tr-1",
+    Name: "Song",
+    MediaSources: [
+      {
+        Id: "src-1",
+        MediaStreams: [
+          {
+            Index: 2,
+            Type: "Subtitle",
+            Codec: "text",
+            Title: "Lyrics",
+            IsExternal: false,
+          },
+        ],
+      },
+    ],
+  });
+
+  const result = await fetchTrackLyrics(EMBY_SESSION, track, fetcher);
+  expect(calls).toEqual([
+    "https://media.example.com/emby/Videos/tr-1/src-1/Subtitles/2/Stream.txt?api_key=emby-token",
+  ]);
+  expect(result).toEqual({
+    synced: false,
+    lines: [
+      { startSeconds: null, text: "..." },
+      { startSeconds: null, text: "Line one" },
+      { startSeconds: null, text: "Line two" },
+    ],
+    source: "lrc",
+  });
+});
+
+test("parseSrtLyrics parses Emby-converted SRT cues and rejects empty input", () => {
+  const parsed = parseSrtLyrics(
+    "\uFEFF1\r\n00:00:01,500 --> 00:00:03,000\r\nLine one\r\n\r\n2\r\n00:00:04,000 --> 00:00:06,250\r\n長い\r\n二行\r\n",
+  );
+  expect(parsed).toEqual({
+    synced: true,
+    lines: [
+      { startSeconds: 1.5, text: "Line one" },
+      { startSeconds: 4, text: "長い 二行" },
+    ],
+    source: "lrc",
+  });
+  expect(parseSrtLyrics("   ")).toEqual({ synced: false, lines: [], source: "none" });
+  expect(parseSrtLyrics("Plain static line")).toEqual({
+    synced: false,
+    lines: [{ startSeconds: null, text: "Plain static line" }],
+    source: "lrc",
+  });
+});
+
+test("parseSrtLyrics strips SRT/HTML and ASS inline tags from lyric text", () => {
+  const parsed = parseSrtLyrics(
+    [
+      "1",
+      "00:00:01,000 --> 00:00:02,000",
+      "<i>Hello</i> <b>world</b>",
+      "",
+      "2",
+      "00:00:03,000 --> 00:00:04,000",
+      "{\\an8}<font color=\"#ffffff\">Styled</font><br>line",
+    ].join("\r\n"),
+  );
+  expect(parsed).toEqual({
+    synced: true,
+    lines: [
+      { startSeconds: 1, text: "Hello world" },
+      { startSeconds: 3, text: "Styled line" },
+    ],
+    source: "lrc",
+  });
+});
+
+test("fetchTrackLyrics falls back through lyric stream candidates by priority", async () => {
+  const track = makeTrack({
+    Id: "tr-1",
+    Name: "Song",
+    MediaSources: [
+      {
+        Id: "src-1",
+        MediaStreams: [
+          {
+            Index: 2,
+            Type: "Subtitle",
+            Codec: "text",
+            Title: "Lyrics",
+            IsExternal: false,
+          },
+          {
+            Index: 3,
+            Type: "Subtitle",
+            Codec: "lrc",
+            IsExternal: true,
+          },
+        ],
+      },
+    ],
+  });
+
+  for (const failingSrt of [
+    () => new Response("", { status: 404 }),
+    () => textResponse("   "),
+  ]) {
+    const calls: string[] = [];
+    const fetcher: FetchLike = async (url) => {
+      const requestUrl = String(url);
+      calls.push(requestUrl);
+      if (requestUrl.includes("/Subtitles/3/Stream.srt")) {
+        return failingSrt();
+      }
+      return textResponse("Fallback lyric");
+    };
+
+    const result = await fetchTrackLyrics(EMBY_SESSION, track, fetcher);
+    expect(calls).toEqual([
+      "https://media.example.com/emby/Videos/tr-1/src-1/Subtitles/3/Stream.srt?api_key=emby-token",
+      "https://media.example.com/emby/Videos/tr-1/src-1/Subtitles/2/Stream.txt?api_key=emby-token",
+    ]);
+    expect(result).toEqual({
+      synced: false,
+      lines: [{ startSeconds: null, text: "Fallback lyric" }],
+      source: "lrc",
+    });
+  }
 });
 
 test("fetchTrackLyrics degrades gracefully for missing, malformed, or failing lyric sources", async () => {

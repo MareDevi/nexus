@@ -216,6 +216,10 @@ let browseRequestSeq = 0;
 let detailRequestSeq = 0;
 let browseLoadingFlag = false;
 let detailLoadingFlag = false;
+let playlistsLoadedForSource: string | null = null;
+let playlistsRequestSeq = 0;
+let userPausedDuringLoad = false;
+let videoPauseHandler: (() => Promise<void> | void) | null = null;
 const trackByKey = new Map<string, MusicTrack>();
 
 interface PlaybackReportContext {
@@ -239,6 +243,12 @@ function setLoadingFlag(scope: "browse" | "detail", value: boolean): void {
   if (scope === "browse") browseLoadingFlag = value;
   else detailLoadingFlag = value;
   musicLoading.set(browseLoadingFlag || detailLoadingFlag);
+}
+
+function resetPlaylistCache(): void {
+  playlistsLoadedForSource = null;
+  ++playlistsRequestSeq;
+  playlists.set([]);
 }
 
 function syncQueueSignals(): void {
@@ -420,9 +430,16 @@ function formatEngineQualityLabel(state: AudioEngineState): string {
 
 let focusCoordinator: MediaFocusCoordinator = createFocusCoordinator();
 
+export function setMusicFocusVideoPauseHandler(
+  handler: (() => Promise<void> | void) | null,
+): void {
+  videoPauseHandler = handler;
+}
+
 function createFocusCoordinator(): MediaFocusCoordinator {
   return new MediaFocusCoordinator({
     pauseMusic: () => pauseMusicForVideoFocus(),
+    pauseVideo: () => videoPauseHandler?.(),
     onFocusChanged: (owner) => {
       musicFocusOwner.set(owner);
     },
@@ -558,6 +575,7 @@ async function finishPlaybackWithoutNext(): Promise<void> {
     reportPlaybackStopped(activePlaybackContext, positionSeconds());
     activePlaybackContext = null;
   }
+  userPausedDuringLoad = false;
   ++loadGenerationCounter;
   currentGenerationId = 0;
   lastEofHandledGeneration = null;
@@ -594,6 +612,7 @@ async function loadQueueEntry(entry: MusicQueueItem, startSeconds: number): Prom
   const generationId = ++loadGenerationCounter;
   currentGenerationId = generationId;
   lastEofHandledGeneration = null;
+  userPausedDuringLoad = false;
 
   currentTrack.set(entry);
   queueEntries.set(queue.getEntries());
@@ -604,7 +623,7 @@ async function loadQueueEntry(entry: MusicQueueItem, startSeconds: number): Prom
   durationSeconds.set(entry.durationSeconds > 0 ? entry.durationSeconds : 0);
   audioQualityLabel.set(entry.qualityLabel ?? "");
   lastProgressReportAt = Date.now();
-  ensurePolling();
+  stopPolling();
 
   const lyricsGeneration = ++lyricsGenerationCounter;
   currentLyrics.set(emptyLyrics());
@@ -643,7 +662,11 @@ async function loadQueueEntry(entry: MusicQueueItem, startSeconds: number): Prom
       lyricsLoading.set(false);
     });
 
-  focusCoordinator.requestMusicFocus();
+  const focusRequest = focusCoordinator.requestMusicFocus();
+  if (focusRequest) {
+    await focusRequest;
+    if (generationId !== currentGenerationId) return false;
+  }
 
   const url = buildTrackStreamUrl(session, track, playSessionId);
   const engine = getAudioEngine();
@@ -667,7 +690,7 @@ async function loadQueueEntry(entry: MusicQueueItem, startSeconds: number): Prom
   }
 
   const shouldStayPaused =
-    playbackStatus() === "paused" || focusCoordinator.getOwner() === "video";
+    userPausedDuringLoad || focusCoordinator.getOwner() === "video";
   if (shouldStayPaused) {
     playbackStatus.set("paused");
     stopPolling();
@@ -799,20 +822,22 @@ export async function refreshMusicDiscovery(): Promise<MusicServerEntry[]> {
     selectedMusicServerId.set("");
     selectedMusicViewId.set("");
     ++browseRequestSeq;
+    resetPlaylistCache();
     albums.set([]);
     artists.set([]);
     tracks.set([]);
-    playlists.set([]);
     favoriteTracks.set([]);
     setLoadingFlag("browse", false);
     musicError.set(null);
     return entries;
   }
 
-  const current = entries.find((entry) => entry.id === selectedMusicServerId());
+  const previousSelectedId = selectedMusicServerId();
+  const current = entries.find((entry) => entry.id === previousSelectedId);
   if (!current) {
     const activeId = musicStoreDeps.activeServerId();
     const next = entries.find((entry) => entry.id === activeId) ?? entries[0];
+    if (next.id !== previousSelectedId) resetPlaylistCache();
     selectedMusicServerId.set(next.id);
     selectedMusicViewId.set(next.views[0]?.Id ?? "");
   } else if (!current.views.some((view) => view.Id === selectedMusicViewId())) {
@@ -839,6 +864,7 @@ export async function refreshMusicBrowse(): Promise<void> {
     return;
   }
   if (selectedMusicServerId() !== entry.id) {
+    resetPlaylistCache();
     selectedMusicServerId.set(entry.id);
   }
   let viewId = selectedMusicViewId();
@@ -886,10 +912,9 @@ export async function refreshMusicBrowse(): Promise<void> {
       rememberTracks(entry.id, list);
       tracks.set(list);
     } else if (tab === "playlists") {
-      const list = await musicStoreDeps.fetchMusicPlaylists(session, {
-        parentId: viewId || undefined,
-      });
+      const list = await musicStoreDeps.fetchMusicPlaylists(session);
       if (seq !== browseRequestSeq) return;
+      playlistsLoadedForSource = term ? null : entry.id;
       const query = term.toLowerCase();
       playlists.set(
         query ? list.filter((playlist) => playlist.Name.toLowerCase().includes(query)) : list,
@@ -914,9 +939,44 @@ export async function refreshMusicBrowse(): Promise<void> {
   }
 }
 
+export async function ensurePlaylistsLoaded(sourceId?: string): Promise<void> {
+  const targetId = resolvePlaylistServerId(sourceId);
+  if (!targetId || playlistsLoadedForSource === targetId) return;
+  const resolved = musicStoreDeps.resolveSession({ sourceId: targetId });
+  if (!resolved) return;
+  const seq = ++playlistsRequestSeq;
+  try {
+    const list = await musicStoreDeps.fetchMusicPlaylists(resolved.session);
+    if (seq !== playlistsRequestSeq) return;
+    playlists.set(list);
+    playlistsLoadedForSource = targetId;
+  } catch (err) {
+    if (seq !== playlistsRequestSeq) return;
+    musicError.set(errorText(err));
+  }
+}
+
+export function syncMusicToActiveServer(serverId?: string): void {
+  closeMusicDetail();
+  const targetId = serverId || musicStoreDeps.activeServerId() || "";
+  if (!targetId) return;
+  const entry = musicServers().find((candidate) => candidate.id === targetId);
+  if (!entry) return;
+  if (selectedMusicServerId() !== entry.id) {
+    resetPlaylistCache();
+    selectedMusicServerId.set(entry.id);
+    selectedMusicViewId.set(entry.views[0]?.Id ?? "");
+    return;
+  }
+  if (!entry.views.some((view) => view.Id === selectedMusicViewId())) {
+    selectedMusicViewId.set(entry.views[0]?.Id ?? "");
+  }
+}
+
 export async function selectMusicServer(serverId: string): Promise<void> {
   const entry = musicServers().find((candidate) => candidate.id === serverId);
   if (!entry) return;
+  if (selectedMusicServerId() !== entry.id) resetPlaylistCache();
   selectedMusicServerId.set(entry.id);
   if (!entry.views.some((view) => view.Id === selectedMusicViewId())) {
     selectedMusicViewId.set(entry.views[0]?.Id ?? "");
@@ -1146,6 +1206,7 @@ export async function togglePlayPause(): Promise<boolean> {
   }
   const engine = getAudioEngine();
   if (status === "loading") {
+    userPausedDuringLoad = true;
     playbackStatus.set("paused");
     stopPolling();
     if (activePlaybackContext) {
@@ -1178,8 +1239,13 @@ export async function togglePlayPause(): Promise<boolean> {
   }
   if (!played) return false;
   if (currentTrack()?.queueEntryId !== track.queueEntryId) return true;
+  userPausedDuringLoad = false;
   playbackStatus.set("playing");
-  focusCoordinator.requestMusicFocus();
+  const focusRequest = focusCoordinator.requestMusicFocus();
+  if (focusRequest) {
+    await focusRequest;
+    if (currentTrack()?.queueEntryId !== track.queueEntryId) return true;
+  }
   ensurePolling();
   if (activePlaybackContext) {
     reportPlaybackProgress(activePlaybackContext, positionSeconds(), false, "Unpause");
@@ -1366,7 +1432,8 @@ function applyFavoriteState(itemId: string, favorite: boolean, track: MusicTrack
 // Playlist mutation actions
 // ---------------------------------------------------------------------------
 
-function resolvePlaylistServerId(): string {
+function resolvePlaylistServerId(sourceId?: string): string {
+  if (sourceId) return sourceId;
   return (
     selectedMusicServerId() ||
     musicStoreDeps.activeServerId() ||
@@ -1407,8 +1474,9 @@ function playlistErrorResult(serverId: string, err: unknown): MusicPlaylistMutat
 export async function createPlaylistAction(
   name: string,
   initialItemIds: string[] = [],
+  sourceId?: string,
 ): Promise<MusicPlaylistMutationResult> {
-  const serverId = resolvePlaylistServerId();
+  const serverId = resolvePlaylistServerId(sourceId);
   if (playlistReadOnlyByServer()[serverId]) {
     return { ok: false, readOnly: true };
   }
@@ -1436,8 +1504,9 @@ export async function createPlaylistAction(
 export async function addTrackToPlaylistAction(
   playlistId: string,
   itemIds: string[],
+  sourceId?: string,
 ): Promise<MusicPlaylistMutationResult> {
-  const serverId = resolvePlaylistServerId();
+  const serverId = resolvePlaylistServerId(sourceId);
   if (playlistReadOnlyByServer()[serverId]) {
     return { ok: false, readOnly: true };
   }
@@ -1456,8 +1525,9 @@ export async function addTrackToPlaylistAction(
 export async function removeTrackFromPlaylistAction(
   playlistId: string,
   entryId: string,
+  sourceId?: string,
 ): Promise<MusicPlaylistMutationResult> {
-  const serverId = resolvePlaylistServerId();
+  const serverId = resolvePlaylistServerId(sourceId);
   if (playlistReadOnlyByServer()[serverId]) {
     return { ok: false, readOnly: true };
   }
@@ -1504,6 +1574,10 @@ export function resetMusicStoreForTest(): void {
   ++discoveryRequestSeq;
   ++browseRequestSeq;
   ++detailRequestSeq;
+  playlistsLoadedForSource = null;
+  ++playlistsRequestSeq;
+  userPausedDuringLoad = false;
+  videoPauseHandler = null;
   queue = new MusicQueueEngine();
   queueItemCounter = 0;
   trackByKey.clear();

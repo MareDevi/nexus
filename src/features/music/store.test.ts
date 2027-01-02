@@ -12,17 +12,20 @@ import {
   parseAudioEngineState,
 } from "./audioEngine";
 import {
+  activeMusicDetail,
   addTrackToPlaylistAction,
   audioQualityLabel,
   createPlaylistAction,
   currentTrack,
   cycleRepeatMode,
   durationSeconds,
+  ensurePlaylistsLoaded,
   hasAnyMusicLibrary,
   notifyVideoPlaybackStarting,
   notifyVideoPlaybackStopped,
   playbackStatus,
   playlistReadOnlyByServer,
+  playlists,
   playAlbumAt,
   pollMusicEngineOnce,
   positionSeconds,
@@ -34,8 +37,10 @@ import {
   selectedMusicViewId,
   setMusicStoreDepsForTest,
   setMusicStoreEngineForTest,
+  setMusicSubTab,
   skipNext,
   skipPrevious,
+  syncMusicToActiveServer,
   togglePlayPause,
   type MusicStoreDeps,
 } from "./store";
@@ -545,4 +550,177 @@ test("buildMusicSystemMediaSnapshot maps music metadata, artwork, and capabiliti
     volume: 50,
   });
   expect(pausedFallback.status).toBe("paused");
+});
+
+test("track loads stop polling until load resolves and still start playback from a paused engine", async () => {
+  resetMusicStoreForTest();
+  setMusicStoreDepsForTest(createPlaybackDeps());
+  const engine = createFakeEngine();
+  setMusicStoreEngineForTest(engine.engine);
+
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  const activeIntervals = new Set<unknown>();
+  globalThis.setInterval = ((...args: unknown[]) => {
+    const id = (originalSetInterval as unknown as (...rest: unknown[]) => unknown)(...args);
+    activeIntervals.add(id);
+    return id;
+  }) as unknown as typeof setInterval;
+  globalThis.clearInterval = ((id: unknown) => {
+    activeIntervals.delete(id);
+    (originalClearInterval as unknown as (value: unknown) => void)(id);
+  }) as unknown as typeof clearInterval;
+
+  try {
+    let intervalsDuringLoad = -1;
+    engine.setLoadHandler((args) => {
+      intervalsDuringLoad = activeIntervals.size;
+      engine.setState({
+        status: "paused",
+        generationId: args.generationId,
+        durationSeconds: 200,
+        positionSeconds: 0,
+      });
+      return { ok: true };
+    });
+
+    await playAlbumAt([makeTrack("p1"), makeTrack("p2")], 0, "srv-1");
+
+    expect(intervalsDuringLoad).toBe(0);
+    expect(playbackStatus()).toBe("playing");
+    expect(engine.calls.play).toBe(1);
+    expect(engine.calls.pause).toBe(0);
+  } finally {
+    resetMusicStoreForTest();
+    globalThis.setInterval = originalSetInterval;
+    globalThis.clearInterval = originalClearInterval;
+  }
+});
+
+test("pausing while a track is loading keeps only that track paused", async () => {
+  const engine = resetPlaybackTest();
+  try {
+    let resolveLoad: (value: { ok: boolean }) => void = () => undefined;
+    engine.setLoadHandler(
+      () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          resolveLoad = resolve;
+        }),
+    );
+
+    const playing = playAlbumAt([makeTrack("l1")], 0, "srv-1");
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(playbackStatus()).toBe("loading");
+
+    await togglePlayPause();
+    expect(playbackStatus()).toBe("paused");
+
+    resolveLoad({ ok: true });
+    await playing;
+    expect(playbackStatus()).toBe("paused");
+    expect(engine.calls.play).toBe(0);
+    expect(engine.calls.pause).toBeGreaterThanOrEqual(1);
+  } finally {
+    resetMusicStoreForTest();
+  }
+});
+
+test("playlists load without a music library parentId and mutations use the target source", async () => {
+  resetPlaybackTest();
+  try {
+    const playlistCalls: Array<{ sourceId: string; options: unknown }> = [];
+    let addedSourceId = "";
+    let addedPlaylistIds = "";
+    const servers: EmbyServerConfig[] = [
+      SERVER_A,
+      { ...SERVER_A, id: "srv-2", name: "Second Server", userId: "u-2" },
+    ];
+    setMusicStoreDepsForTest(
+      createPlaybackDeps({
+        listServers: () => servers,
+        activeServerId: () => "srv-1",
+        resolveSession: ({ sourceId }) => ({
+          session: { ...SESSION, userId: `user-${sourceId}` },
+        }),
+        fetchMusicViews: async () => [
+          { Id: "view-music", Name: "Music", CollectionType: "music" },
+        ],
+        fetchMusicAlbums: async () => [],
+        fetchMusicPlaylists: async (session, options) => {
+          playlistCalls.push({ sourceId: session.userId, options });
+          return [{ Id: "pl-1", Name: "Playlist", Type: "Playlist" }];
+        },
+        addTracksToPlaylist: async (session, playlistId, itemIds) => {
+          addedSourceId = session.userId;
+          addedPlaylistIds = `${playlistId}:${itemIds.join(",")}`;
+        },
+      }),
+    );
+
+    await refreshMusicDiscovery();
+    expect(selectedMusicServerId()).toBe("srv-1");
+
+    await setMusicSubTab("playlists");
+    expect(playlistCalls).toHaveLength(1);
+    expect(playlistCalls[0]?.options).toBeUndefined();
+    expect(playlists().map((playlist) => playlist.Id)).toEqual(["pl-1"]);
+
+    playlistCalls.length = 0;
+    await ensurePlaylistsLoaded("srv-2");
+    expect(playlistCalls).toHaveLength(1);
+    expect(playlistCalls[0]?.sourceId).toBe("user-srv-2");
+    expect(playlistCalls[0]?.options).toBeUndefined();
+    await ensurePlaylistsLoaded("srv-2");
+    expect(playlistCalls).toHaveLength(1);
+
+    const result = await addTrackToPlaylistAction("pl-1", ["tr-1"], "srv-2");
+    expect(result).toEqual({ ok: true, readOnly: false });
+    expect(addedSourceId).toBe("user-srv-2");
+    expect(addedPlaylistIds).toBe("pl-1:tr-1");
+  } finally {
+    resetMusicStoreForTest();
+  }
+});
+
+test("syncMusicToActiveServer follows the active server with music and closes detail", async () => {
+  resetPlaybackTest();
+  try {
+    const servers: EmbyServerConfig[] = [
+      SERVER_A,
+      { ...SERVER_A, id: "srv-2", name: "Second Server", userId: "u-2" },
+    ];
+    setMusicStoreDepsForTest(
+      createPlaybackDeps({
+        listServers: () => servers,
+        activeServerId: () => "srv-2",
+        resolveSession: ({ sourceId }) => ({
+          session: { ...SESSION, userId: `user-${sourceId}` },
+        }),
+        fetchMusicViews: async () => [
+          { Id: "view-music", Name: "Music", CollectionType: "music" },
+        ],
+        fetchMusicAlbums: async () => [],
+      }),
+    );
+
+    await refreshMusicDiscovery();
+    expect(selectedMusicServerId()).toBe("srv-2");
+
+    selectedMusicServerId.set("srv-1");
+    activeMusicDetail.set({
+      kind: "album",
+      album: { Id: "alb-1", Name: "Album", Type: "MusicAlbum" },
+      tracks: [],
+    });
+
+    syncMusicToActiveServer("srv-2");
+
+    expect(selectedMusicServerId()).toBe("srv-2");
+    expect(selectedMusicViewId()).toBe("view-music");
+    expect(activeMusicDetail()).toBeNull();
+  } finally {
+    resetMusicStoreForTest();
+  }
 });

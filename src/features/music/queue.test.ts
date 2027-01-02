@@ -133,6 +133,18 @@ test("playNext entries play before shuffled order in LIFO order", () => {
   expect(queue.next("manual")).toEqual({ action: "stop" });
 });
 
+test("playNext preserves playback history so previous returns to the track before it", () => {
+  const queue = new MusicQueueEngine(() => 0);
+  queue.setContextQueue([makeTrack("a"), makeTrack("b"), makeTrack("c")], 0);
+  queue.setShuffle(true);
+  const manual = queue.playNext(makeTrack("m"));
+
+  expectPlay(queue.next("manual"), manual.queueEntryId);
+  const back = queue.previous(0);
+  if (back.action !== "play") throw new Error(`expected play, got ${back.action}`);
+  expect(back.entry.queueEntryId).toBe("a");
+});
+
 test("next honors repeat one on eof, repeat all wrapping, and manual bypass of repeat one", () => {
   const queue = new MusicQueueEngine(() => 0);
   queue.setContextQueue([makeTrack("a"), makeTrack("b")], 0);

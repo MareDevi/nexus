@@ -111,7 +111,11 @@ export class MusicQueueEngine {
 
     if (this.entries.length === 0) return true;
 
-    if (this.consumeManualNext()) return true;
+    const manualNext = this.consumeManualNext();
+    if (manualNext) {
+      this.activateEntry(manualNext);
+      return true;
+    }
 
     if (this.shuffle) {
       const picked = this.pickShuffleEntry();
@@ -148,8 +152,9 @@ export class MusicQueueEngine {
       return { action: "replay", entry: current, generationId: this.generationId };
     }
 
-    if (this.consumeManualNext()) {
-      return this.playEntry(this.getCurrent()!);
+    const manualNext = this.consumeManualNext();
+    if (manualNext) {
+      return this.playEntry(manualNext);
     }
 
     if (this.entries.length === 0) {
@@ -297,15 +302,14 @@ export class MusicQueueEngine {
     return this.entries.findIndex((entry) => entry.queueEntryId === this.currentId);
   }
 
-  private consumeManualNext(): boolean {
+  private consumeManualNext(): MusicQueueItem | null {
     while (this.manualNextIds.length > 0) {
       const id = this.manualNextIds.pop()!;
       const entry = this.findEntry(id);
       if (!entry) continue;
-      this.activateEntry(entry);
-      return true;
+      return entry;
     }
-    return false;
+    return null;
   }
 
   private activateEntry(entry: MusicQueueItem): void {

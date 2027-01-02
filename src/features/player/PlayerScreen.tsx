@@ -81,7 +81,12 @@ import {
   resolveActiveRoute,
 } from "../../lib/mediabrowser/routes";
 import { routePlayerKeyEvent } from "./keyRouting";
-import { buildSystemMediaSnapshot, createSystemMediaBridge } from "./systemMedia";
+import {
+  buildSystemMediaSnapshot,
+  sharedSystemMedia,
+  type SystemMediaHandlers,
+} from "./systemMedia";
+import { setMusicFocusVideoPauseHandler } from "../music/store";
 import { clearPreloadedNext, preloadedNextState } from "./preload";
 import {
   activeVisibleSkipSegment,
@@ -505,7 +510,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
         rate: playerSpeed(),
       });
     }
-    systemMediaBridge.notifySeeked(clamped);
+    sharedSystemMedia.notifySeeked("video", clamped);
     reportDiscretePlayerEvent("TimeUpdate");
     focusPlayerRoot();
     pokePlayerOsd();
@@ -526,7 +531,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
         rate: playerSpeed(),
       });
     }
-    systemMediaBridge.notifySeeked(clamped);
+    sharedSystemMedia.notifySeeked("video", clamped);
     reportDiscretePlayerEvent("TimeUpdate");
     focusPlayerRoot();
     pokePlayerOsd();
@@ -585,7 +590,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
   }
 
   function handleExitPlayer() {
-    systemMediaBridge.stop();
+    sharedSystemMedia.release("video");
     if (danmakuSupported) {
       danmakuSync.clear();
     }
@@ -596,7 +601,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
     props.onExit();
   }
 
-  const systemMediaBridge = createSystemMediaBridge({
+  const systemMediaHandlers: SystemMediaHandlers = {
     onPlay: () => handleSetPaused(false),
     onPause: () => handleSetPaused(true),
     onPlayPause: () => handleTogglePause(),
@@ -609,12 +614,21 @@ export function PlayerScreen(props: PlayerScreenProps) {
     onSetVolume: (volume) => handleVolumeChange(volume),
     onSetRate: (rate) => handleSetSpeed(rate),
     onRaise: () => focusPlayerRoot(),
+  };
+
+  effect(() => {
+    sharedSystemMedia.claim("video", systemMediaHandlers);
+    return () => {
+      sharedSystemMedia.release("video");
+    };
   });
 
   effect(() => {
-    systemMediaBridge.start();
+    setMusicFocusVideoPauseHandler(() => {
+      handleSetPaused(true);
+    });
     return () => {
-      systemMediaBridge.stop();
+      setMusicFocusVideoPauseHandler(null);
     };
   });
 
@@ -630,7 +644,8 @@ export function PlayerScreen(props: PlayerScreenProps) {
   });
 
   effect(() => {
-    systemMediaBridge.sync(
+    sharedSystemMedia.sync(
+      "video",
       buildSystemMediaSnapshot({
         item: playerCurrentItem(),
         server: activeBaseServer(),

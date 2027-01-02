@@ -133,6 +133,43 @@ test("releaseVideoFocus is a no-op when focus is not held by video", () => {
   expect(events).toEqual(["music"]);
 });
 
+test("requestMusicFocus pauses video before transferring focus from video to music", async () => {
+  const events: MediaFocusOwner[] = [];
+  const order: string[] = [];
+  let releasePause: () => void = () => undefined;
+  const pausePromise = new Promise<void>((resolve) => {
+    releasePause = resolve;
+  });
+  const coordinator = new MediaFocusCoordinator({
+    pauseMusic: () => {},
+    pauseVideo: () => {
+      order.push("pause-video:start");
+      return pausePromise.then(() => {
+        order.push("pause-video:done");
+      });
+    },
+    onFocusChanged: (owner) => {
+      order.push(`focus:${owner}`);
+      events.push(owner);
+    },
+  });
+
+  await coordinator.acquireVideoFocus();
+  order.length = 0;
+  events.length = 0;
+
+  const pending = coordinator.requestMusicFocus();
+  expect(coordinator.getOwner()).toBe("video");
+  expect(order).toEqual(["pause-video:start"]);
+
+  releasePause();
+  await pending;
+  expect(coordinator.getOwner()).toBe("music");
+  expect(coordinator.hasAliveMusicSession()).toBe(true);
+  expect(order).toEqual(["pause-video:start", "pause-video:done", "focus:music"]);
+  expect(events).toEqual(["music"]);
+});
+
 test("releaseMusicFocus clears focus only when music owns it and never during video", async () => {
   const events: MediaFocusOwner[] = [];
   const coordinator = new MediaFocusCoordinator({

@@ -453,7 +453,7 @@ export async function createMusicPlaylist(
   }
   const res = await fetcher(buildUrl(session, "/Playlists", params), {
     method: "POST",
-    headers: authHeaders(session, true),
+    headers: authHeaders(session),
   });
   assertPlaylistMutationOk(res);
   let created: Partial<MusicPlaylist> = {};
@@ -489,7 +489,7 @@ export async function addTracksToPlaylist(
   });
   const res = await fetcher(
     buildUrl(session, `/Playlists/${encodeURIComponent(playlistId)}/Items`, params),
-    { method: "POST", headers: authHeaders(session, true) },
+    { method: "POST", headers: authHeaders(session) },
   );
   assertPlaylistMutationOk(res);
 }
@@ -539,6 +539,20 @@ export async function searchMusic(
 
 const LRC_TIMESTAMP_RE = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
 const LRC_METADATA_RE = /^\[[a-zA-Z][a-zA-Z0-9_-]*:[^\]]*\]$/;
+const SRT_TIMING_RE =
+  /^(\d{1,3}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*\d{1,3}:\d{2}:\d{2}[,.]\d{1,3}(?:\s+.*)?$/;
+const SRT_BREAK_TAG_RE = /<br\s*\/?>/gi;
+const SRT_HTML_TAG_RE = /<\/?[a-zA-Z][^>]*>/g;
+const ASS_OVERRIDE_TAG_RE = /\{\\[^}]*\}/g;
+
+function stripLyricMarkup(text: string): string {
+  return text
+    .replace(SRT_BREAK_TAG_RE, " ")
+    .replace(SRT_HTML_TAG_RE, "")
+    .replace(ASS_OVERRIDE_TAG_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 export function parseLrcLyrics(raw: string): MusicLyricsResult {
   const cleaned = raw.replace(/^\uFEFF/, "");
@@ -599,6 +613,49 @@ export function parseLrcLyrics(raw: string): MusicLyricsResult {
     return { synced: false, lines: staticLines, source: "lrc" };
   }
   return { synced: false, lines: [], source: "none" };
+}
+
+export function parseSrtLyrics(raw: string): MusicLyricsResult {
+  const cleaned = raw.replace(/^\uFEFF/, "");
+  if (!cleaned.trim()) {
+    return { synced: false, lines: [], source: "none" };
+  }
+
+  const lines: MusicLyricLine[] = [];
+  for (const block of cleaned.split(/\r?\n\s*\r?\n/)) {
+    const rows = block
+      .split(/\r?\n/)
+      .map((row) => row.trim())
+      .filter(Boolean);
+    const timingIndex = rows.findIndex((row) => SRT_TIMING_RE.test(row));
+    if (timingIndex < 0) continue;
+    const match = SRT_TIMING_RE.exec(rows[timingIndex]);
+    if (!match) continue;
+    const hours = Number(match[1]);
+    const minutes = Number(match[2]);
+    const seconds = Number(match[3]);
+    const fraction = Number(match[4]) / 10 ** match[4].length;
+    if (
+      !Number.isFinite(hours) ||
+      !Number.isFinite(minutes) ||
+      !Number.isFinite(seconds) ||
+      !Number.isFinite(fraction)
+    ) {
+      continue;
+    }
+    const text = stripLyricMarkup(rows.slice(timingIndex + 1).join(" "));
+    if (!text) continue;
+    lines.push({
+      startSeconds: hours * 3600 + minutes * 60 + seconds + fraction,
+      text,
+    });
+  }
+
+  if (lines.length === 0) {
+    return parseLrcLyrics(raw);
+  }
+  lines.sort((a, b) => (a.startSeconds ?? 0) - (b.startSeconds ?? 0));
+  return { synced: true, lines, source: "lrc" };
 }
 
 function normalizeNativeLyricsLines(
@@ -670,11 +727,85 @@ async function fetchNativeLyrics(
   return { synced, lines, source: "native" };
 }
 
-function findLyricStream(source: MediaSource | undefined): MediaStream | null {
-  if (!source || !Array.isArray(source.MediaStreams)) return null;
-  return (
-    source.MediaStreams.find((stream) => stream.Type?.toLowerCase() === "lyric") ?? null
-  );
+function lyricStreamScore(stream: MediaStream): number {
+  const type = stream.Type?.trim().toLowerCase();
+  const codec = stream.Codec?.trim().toLowerCase() ?? "";
+  if (type === "lyric") return 3;
+  if (codec.startsWith("lrc")) return stream.IsExternal ? 4 : 2;
+  return stream.IsExternal ? 2 : 1;
+}
+
+function isLyricStream(stream: MediaStream): boolean {
+  const type = stream.Type?.trim().toLowerCase();
+  if (type === "lyric") return true;
+  if (type !== "subtitle") return false;
+  const codec = stream.Codec?.trim().toLowerCase() ?? "";
+  if (codec.startsWith("lrc")) return true;
+  // Emby reports embedded FLAC/USLT lyrics as a text subtitle titled "Lyrics".
+  return (stream.Title ?? "").trim().toLowerCase() === "lyrics";
+}
+
+interface LyricStreamCandidate {
+  source: MediaSource;
+  stream: MediaStream;
+  order: number;
+}
+
+function findLyricStreams(track: MusicTrack): LyricStreamCandidate[] {
+  const candidates: LyricStreamCandidate[] = [];
+  let order = 0;
+  for (const source of track.MediaSources ?? []) {
+    if (!Array.isArray(source.MediaStreams)) continue;
+    for (const stream of source.MediaStreams) {
+      if (isLyricStream(stream)) {
+        candidates.push({ source, stream, order: order++ });
+      }
+    }
+  }
+  // Prefer external synced LRC over embedded untimed text.
+  candidates.sort((a, b) => {
+    const diff = lyricStreamScore(b.stream) - lyricStreamScore(a.stream);
+    return diff !== 0 ? diff : a.order - b.order;
+  });
+  return candidates;
+}
+
+function lyricRequestFormat(session: MediaSessionAuth, stream: MediaStream): string {
+  const codec = stream.Codec?.trim().toLowerCase() ?? "";
+  if (sessionFlavor(session).kind !== "emby") {
+    return codec || "lrc";
+  }
+  // Emby's SubtitleEncoder has no LRC writer and answers Stream.lrc with an
+  // empty 200; SRT conversion keeps the LRC timings. Embedded text lyrics are
+  // exposed as plain text via .txt.
+  if (codec.startsWith("lrc") || stream.Type?.trim().toLowerCase() === "lyric") {
+    return "srt";
+  }
+  if (codec === "text") return "txt";
+  return "srt";
+}
+
+async function fetchStreamLyrics(
+  session: MediaSessionAuth,
+  track: MusicTrack,
+  candidate: LyricStreamCandidate,
+  fetcher: FetchLike,
+): Promise<MusicLyricsResult | null> {
+  const mediaSourceId = candidate.source.Id || track.Id;
+  const format = lyricRequestFormat(session, candidate.stream);
+  const lyricStream: MediaStream = { ...candidate.stream, Codec: format };
+  const url = buildExternalSubtitleUrl(session, track.Id, mediaSourceId, lyricStream);
+  if (!url) return null;
+  try {
+    const res = await fetcher(url, { method: "GET", headers: authHeaders(session) });
+    if (!res.ok) return null;
+    const raw = await res.text();
+    if (!raw.trim()) return null;
+    const parsed = format === "srt" ? parseSrtLyrics(raw) : parseLrcLyrics(raw);
+    return parsed.lines.length > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 async function fetchLrcLyrics(
@@ -682,21 +813,11 @@ async function fetchLrcLyrics(
   track: MusicTrack,
   fetcher: FetchLike,
 ): Promise<MusicLyricsResult | null> {
-  const source = track.MediaSources?.[0];
-  const stream = findLyricStream(source);
-  if (!source || !stream) return null;
-  const mediaSourceId = source.Id || track.Id;
-  const lyricStream: MediaStream = stream.DeliveryUrl
-    ? stream
-    : { ...stream, Codec: stream.Codec ?? "lrc" };
-  const url = buildExternalSubtitleUrl(session, track.Id, mediaSourceId, lyricStream);
-  if (!url) return null;
-  const res = await fetcher(url, { method: "GET", headers: authHeaders(session) });
-  if (!res.ok) return null;
-  const raw = await res.text();
-  if (!raw.trim()) return null;
-  const parsed = parseLrcLyrics(raw);
-  return parsed.lines.length > 0 ? parsed : null;
+  for (const candidate of findLyricStreams(track)) {
+    const result = await fetchStreamLyrics(session, track, candidate, fetcher);
+    if (result) return result;
+  }
+  return null;
 }
 
 export async function fetchTrackLyrics(

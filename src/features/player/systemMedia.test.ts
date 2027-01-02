@@ -1,9 +1,10 @@
 import { expect, test } from "nsh/test";
 import {
   buildSystemMediaSnapshot,
-  createSystemMediaBridge,
+  createSystemMediaController,
   dispatchSystemMediaCommand,
   parseSystemMediaCommand,
+  sharedSystemMedia,
   type SystemMediaBackend,
   type SystemMediaHandlers,
 } from "./systemMedia";
@@ -166,7 +167,28 @@ test("parseSystemMediaCommand and dispatchSystemMediaCommand route all control a
   expect(parseSystemMediaCommand(`{"type":"unknown"}`)).toBeNull();
 });
 
-test("createSystemMediaBridge manages power inhibition and deduplicates identical state updates", () => {
+function noopHandlers(): SystemMediaHandlers {
+  const noop = () => undefined;
+  return {
+    onPlay: noop,
+    onPause: noop,
+    onPlayPause: noop,
+    onStop: noop,
+    onNext: noop,
+    onSeekRelative: noop,
+    onSeekAbsolute: noop,
+    onSetVolume: noop,
+    onSetRate: noop,
+  };
+}
+
+test("sharedSystemMedia exports the single global controller", () => {
+  expect(typeof sharedSystemMedia.claim).toBe("function");
+  expect(typeof sharedSystemMedia.sync).toBe("function");
+  expect(typeof sharedSystemMedia.release).toBe("function");
+});
+
+test("createSystemMediaController manages power inhibition and deduplicates identical state updates", () => {
   const updates: string[] = [];
   let inhibitAcquires = 0;
   let inhibitReleases = 0;
@@ -194,23 +216,10 @@ test("createSystemMediaBridge manages power inhibition and deduplicates identica
     },
   };
 
-  const noop = () => undefined;
-  const bridge = createSystemMediaBridge(
-    {
-      onPlay: noop,
-      onPause: noop,
-      onPlayPause: noop,
-      onStop: noop,
-      onNext: noop,
-      onSeekRelative: noop,
-      onSeekAbsolute: noop,
-      onSetVolume: noop,
-      onSetRate: noop,
-    },
-    backend,
-  );
+  const controller = createSystemMediaController(backend);
+  const handlers = noopHandlers();
 
-  bridge.start();
+  controller.claim("video", handlers);
   const playing = buildSystemMediaSnapshot({
     item: { Id: "1", Name: "Movie", Type: "Movie" },
     server: SERVER,
@@ -225,20 +234,141 @@ test("createSystemMediaBridge manages power inhibition and deduplicates identica
     canGoNext: false,
   });
 
-  bridge.sync(playing);
-  bridge.sync({ ...playing, positionSeconds: 11 }); // same discrete state within 5s window
+  controller.sync("video", playing);
+  controller.sync("video", { ...playing, positionSeconds: 11 }); // same discrete state within 5s window
   expect(updates.length).toBe(1);
   expect(inhibitAcquires).toBe(1);
   expect(inhibitReleases).toBe(0);
 
-  bridge.sync({ ...playing, status: "paused" });
+  controller.sync("video", { ...playing, status: "paused" });
   expect(updates.length).toBe(2);
   expect(inhibitReleases).toBe(1);
 
-  bridge.sync(playing);
+  controller.sync("video", playing);
   expect(inhibitAcquires).toBe(2);
 
-  bridge.stop();
+  controller.release("video");
   expect(inhibitReleases).toBe(2);
   expect(stopped).toBe(1);
+});
+
+test("music to video to music handover swaps handlers without stopping the backend", () => {
+  let startCalls = 0;
+  let stopCalls = 0;
+  const updates: string[] = [];
+  const backend: SystemMediaBackend = {
+    start: () => {
+      startCalls += 1;
+      return false;
+    },
+    updateState: (json) => {
+      updates.push(json);
+      return true;
+    },
+    notifySeeked: () => true,
+    stop: () => {
+      stopCalls += 1;
+      return true;
+    },
+    nextCommand: async () => "",
+    acquireInhibit: () => true,
+    releaseInhibit: () => true,
+  };
+  const controller = createSystemMediaController(backend);
+  const musicHandlers = noopHandlers();
+  const videoHandlers = noopHandlers();
+
+  const music = buildSystemMediaSnapshot({
+    item: { Id: "song-1", Name: "Song", Type: "MusicAlbum" },
+    server: SERVER,
+    paused: false,
+    loading: false,
+    error: null,
+    durationSeconds: 200,
+    positionSeconds: 10,
+    rate: 1,
+    volume: 100,
+    muted: false,
+    canGoNext: true,
+  });
+  const video = buildSystemMediaSnapshot({
+    item: { Id: "ep-1", Name: "Episode", Type: "Episode" },
+    server: SERVER,
+    paused: false,
+    loading: false,
+    error: null,
+    durationSeconds: 1000,
+    positionSeconds: 20,
+    rate: 1,
+    volume: 100,
+    muted: false,
+    canGoNext: true,
+  });
+
+  controller.claim("music", musicHandlers);
+  controller.sync("music", music);
+  controller.claim("video", videoHandlers);
+  controller.sync("video", video);
+  controller.claim("music", musicHandlers);
+  controller.sync("music", music);
+
+  expect(controller.getActiveOwner()).toBe("music");
+  expect(startCalls).toBe(1);
+  expect(stopCalls).toBe(0);
+  expect(updates.length).toBeGreaterThanOrEqual(3);
+  expect(updates.some((json) => json.includes("Song"))).toBe(true);
+  expect(updates.some((json) => json.includes("Episode"))).toBe(true);
+
+  controller.release("video");
+  expect(stopCalls).toBe(0);
+  controller.release("music");
+  expect(stopCalls).toBe(1);
+});
+
+test("command loop backs off when nextCommand resolves empty immediately", async () => {
+  let commands = 0;
+  const backend: SystemMediaBackend = {
+    start: () => true,
+    updateState: () => true,
+    notifySeeked: () => true,
+    stop: () => true,
+    nextCommand: async () => {
+      commands += 1;
+      return "";
+    },
+    acquireInhibit: () => true,
+    releaseInhibit: () => true,
+  };
+  const originalSetTimeout = globalThis.setTimeout;
+  let pendingSleep: (() => void) | null = null;
+  globalThis.setTimeout = ((handler: () => void) => {
+    pendingSleep = handler;
+    return 0;
+  }) as unknown as typeof setTimeout;
+
+  try {
+    const controller = createSystemMediaController(backend);
+    controller.claim("music", noopHandlers());
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(commands).toBe(1);
+    expect(pendingSleep).not.toBeNull();
+
+    pendingSleep!();
+    pendingSleep = null;
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(commands).toBe(2);
+    expect(pendingSleep).not.toBeNull();
+
+    controller.release("music");
+    pendingSleep!();
+    await Promise.resolve();
+    await Promise.resolve();
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+  }
 });

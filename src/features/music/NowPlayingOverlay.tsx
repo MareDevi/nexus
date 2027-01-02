@@ -48,8 +48,69 @@ function queueEntrySubtitle(entry: MusicQueueItem): string {
   return [artists, entry.albumName ?? ""].filter(Boolean).join(" · ");
 }
 
+interface QueueEntryRowProps {
+  entry: () => MusicQueueItem;
+  index: () => number;
+  activeEntryId: string | null;
+  onJumpToEntry?: (entry: MusicQueueItem) => void;
+  onRemoveEntry?: (entry: MusicQueueItem) => void;
+}
+
+function QueueEntryRow(props: QueueEntryRowProps) {
+  const isCurrent = computed(() => props.entry().queueEntryId === props.activeEntryId);
+  const rowClass = computed(() =>
+    isCurrent()
+      ? "flex-row items-center gap-2 rounded-lg border border-primary/50 bg-secondary px-3 py-2.5"
+      : "flex-row items-center gap-2 rounded-lg border border-transparent px-3 py-2.5 hover:bg-secondary/50",
+  );
+  const titleClass = computed(() =>
+    isCurrent()
+      ? "text-sm font-semibold text-primary line-clamp-1"
+      : "text-sm font-medium text-foreground line-clamp-1",
+  );
+  const indexLabel = computed(() => String(props.index() + 1).padStart(2, "0"));
+  const subtitle = computed(() => queueEntrySubtitle(props.entry()));
+
+  return (
+    <View class={rowClass()} style={transition("colors, opacity, transform")}>
+      <View
+        class="flex-1 min-w-0 flex-row items-center gap-3"
+        role="button"
+        focusable
+        accessibilityLabel={t("music.playTrack", { title: props.entry().name })}
+        onPress={
+          props.onJumpToEntry ? () => props.onJumpToEntry?.(props.entry()) : undefined
+        }
+      >
+        <Text class="tabular-nums text-xs text-muted-foreground shrink-0">{indexLabel()}</Text>
+        <View class="flex-1 min-w-0 gap-0.5">
+          <Text class={titleClass()}>{props.entry().name}</Text>
+          {subtitle() ? (
+            <Text class="text-xs text-muted-foreground line-clamp-1">{subtitle()}</Text>
+          ) : null}
+        </View>
+        <Text class="tabular-nums text-xs text-muted-foreground shrink-0">
+          {formatOverlayTime(props.entry().durationSeconds)}
+        </Text>
+      </View>
+      {props.onRemoveEntry ? (
+        <Button
+          style={transition("colors, opacity, transform")}
+          icon="x"
+          variant="ghost"
+          size="icon-xs"
+          accessibilityLabel={t("music.removeFromQueue")}
+          onPress={() => props.onRemoveEntry?.(props.entry())}
+        />
+      ) : null}
+    </View>
+  );
+}
+
 export interface NowPlayingOverlayProps {
   open?: boolean;
+  activeTab?: OverlayTab;
+  onTabChange?: (tab: OverlayTab) => void;
   track: MusicQueueItem | null;
   coverUrl: string | null;
   status: AudioEngineState["status"];
@@ -80,7 +141,12 @@ export interface NowPlayingOverlayProps {
 }
 
 export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
-  const activeTab = signal<OverlayTab>("lyrics");
+  const internalTab = signal<OverlayTab>("lyrics");
+  const activeTab = (): OverlayTab => props.activeTab ?? internalTab();
+  const requestTab = (tab: OverlayTab) => {
+    if (props.activeTab === undefined) internalTab.set(tab);
+    props.onTabChange?.(tab);
+  };
   const isOpen = () => props.open ?? true;
   const sheet = musicSheetMotion(isOpen);
   const tabContentMotion = musicViewTransition(activeTab);
@@ -107,6 +173,8 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
   };
 
   const activeEntryId = () => props.activeQueueEntryId ?? props.track?.queueEntryId ?? null;
+  const queueCount = computed(() => props.queueEntries.length);
+  const queueEmpty = computed(() => queueCount() === 0);
 
   const queuePosition = () => {
     const id = activeEntryId();
@@ -166,7 +234,10 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
 
   const lyricLines = () => props.lyrics?.lines ?? [];
   const isSynced = () => Boolean(props.lyrics?.synced);
-  const activeLyric = computed(() => activeLyricIndex(lyricLines(), props.positionSeconds));
+  const activeLyric = computed(() => {
+    if (!isOpen()) return -1;
+    return activeLyricIndex(lyricLines(), props.positionSeconds);
+  });
   const showRightPane = computed(
     () => activeTab() === "queue" || Boolean(props.lyricsLoading) || lyricLines().length > 0,
   );
@@ -190,6 +261,11 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
   let lastLyricsKey = "";
 
   effect(() => {
+    if (!isOpen()) {
+      lastLyricsKey = "";
+      lastScrolledIndex = -1;
+      return;
+    }
     const key = props.track?.queueEntryId ?? "";
     const index = activeLyric();
     const measure = lyricMeasureTick();
@@ -255,7 +331,6 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
         {/* Full-width top bar anchored to window edges */}
         <View class="w-full flex-row items-center justify-between gap-3">
           <Button
-            class="rounded-full"
             style={transition("colors, opacity, transform")}
             icon="chevron-down"
             variant="ghost"
@@ -311,7 +386,6 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                 <View class="shrink-0 flex-row items-center gap-1">
                   {props.onToggleFavorite ? (
                     <Button
-                      class="rounded-full"
                       style={transition("colors, opacity, transform")}
                       icon="heart"
                       variant={props.isFavorite ? "secondary" : "ghost"}
@@ -326,7 +400,6 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                   ) : null}
                   {!props.playlistReadOnly && props.onAddToPlaylist ? (
                     <Button
-                      class="rounded-full"
                       style={transition("colors, opacity, transform")}
                       icon="plus"
                       variant="ghost"
@@ -380,7 +453,6 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
             {/* Transport */}
             <View class="w-full flex-row items-center justify-center gap-4">
               <Button
-                class="rounded-full"
                 style={transition("colors, opacity, transform")}
                 icon={musicIcons.shuffle}
                 variant={props.shuffle ? "secondary" : "ghost"}
@@ -391,7 +463,6 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                 onPress={props.onToggleShuffle}
               />
               <Button
-                class="rounded-full"
                 style={transition("colors, opacity, transform")}
                 icon={musicIcons.previous}
                 variant="ghost"
@@ -401,12 +472,11 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                 onPress={props.onPrevious}
               />
               <Button
-                class="rounded-full"
+                class="rounded-xl"
                 style={{
                   ...transition("colors, opacity, transform"),
                   width: uiLayout.music.nowPlaying.playButtonSize,
                   height: uiLayout.music.nowPlaying.playButtonSize,
-                  borderRadius: uiLayout.music.nowPlaying.playButtonRadius,
                 }}
                 icon={playIcon()}
                 variant="default"
@@ -416,7 +486,6 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                 onPress={props.onTogglePlay}
               />
               <Button
-                class="rounded-full"
                 style={transition("colors, opacity, transform")}
                 icon={musicIcons.next}
                 variant="ghost"
@@ -426,7 +495,6 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                 onPress={props.onNext}
               />
               <Button
-                class="rounded-full"
                 style={transition("colors, opacity, transform")}
                 icon={repeatIcon()}
                 variant={props.repeatMode !== "off" ? "secondary" : "ghost"}
@@ -471,13 +539,12 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                         {t("music.lyricsEmptyHint")}
                       </Text>
                       <Button
-                        class="rounded-full"
                         style={transition("colors, opacity, transform")}
                         label={t("music.showQueue")}
                         icon="gallery-vertical-end"
                         variant="outline"
                         size="sm"
-                        onPress={() => activeTab.set("queue")}
+                        onPress={() => requestTab("queue")}
                       />
                     </View>
                   ) : isSynced() ? (
@@ -553,7 +620,7 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                 </View>
               ) : (
                 <View class="flex-1 min-h-0 w-full" style={{ minHeight: 0 }}>
-                  {props.queueEntries.length === 0 ? (
+                  {queueEmpty() ? (
                     <View class="flex-1 items-center justify-center px-6">
                       <Text class="text-sm text-foreground/60">{t("music.queueEmpty")}</Text>
                     </View>
@@ -565,64 +632,17 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                       fadingEdgeLength={uiLayout.music.nowPlaying.lyricFadeEdge}
                     >
                       <View class="gap-1 py-1 pr-1">
-                        {props.queueEntries.map((entry, index) => {
-                          const isCurrent = entry.queueEntryId === activeEntryId();
-                          return (
-                            <View
-                              class={
-                                isCurrent
-                                  ? "flex-row items-center gap-2 rounded-lg border border-primary/50 bg-secondary px-3 py-2.5"
-                                  : "flex-row items-center gap-2 rounded-lg border border-transparent px-3 py-2.5 hover:bg-secondary/50"
-                              }
-                              style={transition("colors, opacity, transform")}
-                            >
-                              <View
-                                class="flex-1 min-w-0 flex-row items-center gap-3"
-                                role="button"
-                                focusable
-                                accessibilityLabel={t("music.playTrack", { title: entry.name })}
-                                onPress={
-                                  props.onJumpToEntry
-                                    ? () => props.onJumpToEntry?.(entry)
-                                    : undefined
-                                }
-                              >
-                                <Text class="tabular-nums text-xs text-muted-foreground shrink-0">
-                                  {String(index + 1).padStart(2, "0")}
-                                </Text>
-                                <View class="flex-1 min-w-0 gap-0.5">
-                                  <Text
-                                    class={
-                                      isCurrent
-                                        ? "text-sm font-semibold text-primary line-clamp-1"
-                                        : "text-sm font-medium text-foreground line-clamp-1"
-                                    }
-                                  >
-                                    {entry.name}
-                                  </Text>
-                                  {queueEntrySubtitle(entry) ? (
-                                    <Text class="text-xs text-muted-foreground line-clamp-1">
-                                      {queueEntrySubtitle(entry)}
-                                    </Text>
-                                  ) : null}
-                                </View>
-                                <Text class="tabular-nums text-xs text-muted-foreground shrink-0">
-                                  {formatOverlayTime(entry.durationSeconds)}
-                                </Text>
-                              </View>
-                              {props.onRemoveEntry ? (
-                                <Button
-                                  style={transition("colors, opacity, transform")}
-                                  icon="x"
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  accessibilityLabel={t("music.removeFromQueue")}
-                                  onPress={() => props.onRemoveEntry?.(entry)}
-                                />
-                              ) : null}
-                            </View>
-                          );
-                        })}
+                        <Each of={props.queueEntries} key={(entry) => entry.queueEntryId}>
+                          {(entry, index) => (
+                            <QueueEntryRow
+                              entry={entry}
+                              index={index}
+                              activeEntryId={activeEntryId()}
+                              onJumpToEntry={props.onJumpToEntry}
+                              onRemoveEntry={props.onRemoveEntry}
+                            />
+                          )}
+                        </Each>
                       </View>
                     </Scroll>
                   )}
@@ -645,13 +665,13 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
               const label = () =>
                 tab === "lyrics"
                   ? t("music.tabLyrics")
-                  : t("music.tabQueue", { count: props.queueEntries.length });
+                  : t("music.tabQueue", { count: queueCount() });
               return (
                 <Tab
                   selected={selected()}
                   class={tabClass(selected())}
                   style={transition("opacity")}
-                  onPress={() => activeTab.set(tab)}
+                  onPress={() => requestTab(tab)}
                 >
                   <Text class={tabTextClass(selected())}>{label()}</Text>
                 </Tab>
