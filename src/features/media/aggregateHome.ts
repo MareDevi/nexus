@@ -209,6 +209,13 @@ function groupBatchesConflictSafe(
   return allGroups;
 }
 
+function compareMergeSourcesStable(a: MergedWorkSource, b: MergedWorkSource): number {
+  if (a.sourceId !== b.sourceId) return a.sourceId < b.sourceId ? -1 : 1;
+  if (a.userId !== b.userId) return a.userId < b.userId ? -1 : 1;
+  if (a.itemId !== b.itemId) return a.itemId < b.itemId ? -1 : 1;
+  return 0;
+}
+
 function finalizeGroupCard(
   group: MergeGroup,
   preferredSourceId?: string | null,
@@ -223,10 +230,20 @@ function finalizeGroupCard(
       if (a.sourceId === activeServerId && b.sourceId !== activeServerId) return -1;
       if (b.sourceId === activeServerId && a.sourceId !== activeServerId) return 1;
     }
-    return 0;
+    return compareMergeSourcesStable(a, b);
   });
+  const primarySource = sortedSources[0];
+  const primaryCard =
+    primarySource &&
+    group.cards.find(
+      (card) =>
+        card.sourceRef &&
+        card.sourceRef.sourceId === primarySource.sourceId &&
+        card.sourceRef.userId === primarySource.userId &&
+        card.sourceRef.itemId === primarySource.itemId,
+    );
   return {
-    ...group.primary,
+    ...(primaryCard ?? group.primary),
     mergedSources: sortedSources,
   };
 }

@@ -5,14 +5,14 @@ import {
   isMusicLibraryView,
   registerSourceTeardown,
 } from "./src/lib/emby/store";
-import { featuredItem } from "./src/features/media/catalog";
+
 import { Diagnostics } from "nexus-native";
 import { record } from "./src/lib/diagnostics";
 import { installGlobalErrorCapture } from "./src/lib/logger";
 import { installGlobalFetchLogging } from "./src/lib/http";
 import { batch, computed, createAnimatedValue, effect, keymap, mount, signal, untracked, View } from "nsh";
 import { Application, isAvailable as desktopAvailable, Window, type WindowRef } from "nsh/desktop";
-import { Toaster } from "nsh-shadcn";
+import { Toaster, toast } from "nsh-shadcn";
 import type { PosterOrigin, PosterPair, PosterRoute } from "./src/components/media/PosterTile";
 import { resolvePosterRestore } from "./src/components/media/posterMotion";
 import { FloatingNav, type TopRoute } from "./src/components/FloatingNav";
@@ -72,10 +72,12 @@ import {
   loadLibraryFeed,
   loadMediaDetail,
   resetMediaCaches,
-  resolvePlayableItem,
+  resolveDirectPlayTarget,
   selectedSmartCategory,
   setDetailMergedSources,
 } from "./src/features/media/store";
+import { PlayIntentGate } from "./src/features/media/playIntent";
+import { getAccountGeneration, isSourceSessionAlive } from "./src/lib/emby/sourceSession";
 import { PlayerScreen } from "./src/features/player/PlayerScreen";
 import { hydrateDanmakuPreferences } from "./src/features/player/danmaku/store";
 import { playbackSeparateWindow, shaderShortcutRecording } from "./src/features/player/preferences";
@@ -189,6 +191,7 @@ function App() {
   }
 
   function handleServerActivated() {
+    playIntent.invalidate();
     returning = undefined;
     homeScrolled.set(false);
     detailScrolled.set(false);
@@ -235,10 +238,12 @@ function App() {
         return;
       }
       if (screen() === "search") {
+        playIntent.invalidate();
         screen.set(searchBackScreen());
         return;
       }
       if (screen() === "detail") {
+        playIntent.invalidate();
         returning = origin;
         origin = undefined;
         detailScrolled.set(false);
@@ -275,6 +280,7 @@ function App() {
   let returning: PosterOrigin | undefined;
   let detailEntry: "open" | "replace" | "resume" = "open";
   const posterSession = signal(0);
+  const playIntent = new PlayIntentGate();
 
   let detachedPlayer: WindowRef | null = null;
   effect(() => Window.get("main")?.on("close", () => {
@@ -284,6 +290,7 @@ function App() {
   }));
 
   registerSourceTeardown(() => {
+    playIntent.invalidate();
     posterSession.update(session => session + 1);
     detailPoster.set(undefined);
     origin = undefined;
@@ -330,22 +337,41 @@ function App() {
   }
 
   function handlePlayById(itemId: string, targetSource?: SourceIdentity) {
-    const active = activeServer();
-    const isActiveSource =
-      !targetSource || (active?.id === targetSource.sourceId && active?.userId === targetSource.userId);
-    if (isActiveSource) {
-      const featured = featuredItem(itemId);
-      if (featured) {
-        handlePlayRequest(featured, targetSource ? { targetSource } : undefined);
+    const intent = playIntent.next();
+    const sourceAccount = targetSource;
+    const accountGeneration = sourceAccount
+      ? getAccountGeneration(sourceAccount.sourceId, sourceAccount.userId)
+      : activeServer()
+        ? getAccountGeneration(activeServer()!.id, activeServer()!.userId)
+        : 0;
+    const isIntentCurrent = () =>
+      playIntent.isCurrent(intent) &&
+      (!sourceAccount || isSourceSessionAlive(sourceAccount, accountGeneration));
+    void resolveDirectPlayTarget(itemId, targetSource).then((result) => {
+      if (!isIntentCurrent()) return;
+      if (result.kind === "play" && result.item) {
+        handlePlayRequest(
+          result.item,
+          result.targetSource ? { targetSource: result.targetSource } : undefined,
+        );
         return;
       }
-    }
-    void resolvePlayableItem(itemId, targetSource).then((item) => {
-      if (item) handlePlayRequest(item, targetSource ? { targetSource } : undefined);
+      if (result.kind === "open-detail") {
+        openMediaDetail(
+          result.itemId,
+          undefined,
+          undefined,
+          undefined,
+          result.targetSource,
+        );
+        return;
+      }
+      if (result.message) toast(result.message);
     });
   }
 
   function handleNavigate(next: TopRoute) {
+    playIntent.invalidate();
     returning = undefined;
     if (next === "settings") {
       openSettingsScreen();
@@ -407,6 +433,7 @@ function App() {
   }
 
   function handleExitPlayer() {
+    playIntent.invalidate();
     void stopPlaybackSession();
     const back = returnScreen();
     if (back === "detail") detailEntry = "resume";
@@ -565,6 +592,7 @@ function App() {
           onEditServer={(srv) => openEditServerDialog(srv)}
           onServerSwitched={handleServerActivated}
           onDisconnected={() => {
+            playIntent.invalidate();
             void stopMusicSession();
             screen.set("connect");
           }}
@@ -586,7 +614,10 @@ function App() {
             route={route()}
             settingsOpen={false}
             showBack
-            onBack={() => screen.set(searchBackScreen())}
+            onBack={() => {
+              playIntent.invalidate();
+              screen.set(searchBackScreen());
+            }}
             serverName={activeServer()?.name ?? null}
             showMusic={showMusicTab()}
             pureMusicOnly={pureMusicOnly()}
@@ -613,6 +644,7 @@ function App() {
             settingsOpen={false}
             showBack
             onBack={() => {
+              playIntent.invalidate();
               returning = origin;
               origin = undefined;
               detailScrolled.set(false);
@@ -633,7 +665,11 @@ function App() {
             scrollY={detailScrollY}
             onScrolledChange={(scrolled) => detailScrolled.set(scrolled)}
             onOpenDetail={openMediaDetail}
-            onPlayItem={(item, selection) => handlePlayRequest(item, selection)}
+            onPlayItem={(item, selection) => {
+              const intent = playIntent.next();
+              if (!playIntent.isCurrent(intent)) return;
+              handlePlayRequest(item, selection);
+            }}
           />
         </View>
       ) : null}

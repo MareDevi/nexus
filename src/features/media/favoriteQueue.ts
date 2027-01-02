@@ -9,6 +9,7 @@ interface FavoriteQueueEntry {
   desired: boolean;
   inFlight: boolean;
   revision: number;
+  hooks: FavoriteWriteHooks;
   waiters: Array<{ revision: number; resolve: (result: FavoriteToggleResult) => void }>;
 }
 
@@ -43,11 +44,13 @@ export class FavoriteWriteQueue {
         desired: nextFav,
         inFlight: false,
         revision: 0,
+        hooks,
         waiters: [],
       };
       this.entries.set(queueKey, entry);
     } else {
       entry.desired = nextFav;
+      entry.hooks = hooks;
     }
 
     const myRevision = ++entry.revision;
@@ -73,19 +76,19 @@ export class FavoriteWriteQueue {
           const target = entry.desired;
           const attemptRevision = entry.revision;
           try {
-            await hooks.write(target);
-            if (this.entries.get(queueKey) !== entry || !hooks.isAlive()) {
+            await entry.hooks.write(target);
+            if (this.entries.get(queueKey) !== entry || !entry.hooks.isAlive()) {
               flushWaiters("failed", entry.confirmed);
               return;
             }
             entry.confirmed = target;
             const settled = entry.desired === entry.confirmed;
-            hooks.onConfirmed(target, settled);
+            entry.hooks.onConfirmed(target, settled);
             if (settled) {
               flushWaiters("confirmed", target);
             }
           } catch (err) {
-            if (this.entries.get(queueKey) !== entry || !hooks.isAlive()) {
+            if (this.entries.get(queueKey) !== entry || !entry.hooks.isAlive()) {
               flushWaiters("failed", entry.confirmed);
               return;
             }
@@ -93,7 +96,7 @@ export class FavoriteWriteQueue {
               continue;
             }
             entry.desired = entry.confirmed;
-            hooks.onRollback(entry.confirmed, err);
+            entry.hooks.onRollback(entry.confirmed, err);
             flushWaiters("failed", entry.confirmed);
             return;
           }

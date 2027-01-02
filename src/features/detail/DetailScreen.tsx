@@ -45,11 +45,16 @@ import { playbackVersionMode } from "../player/preferences";
 import { playerCurrentItem, playerSourceUnavailable } from "../player/store";
 import {
   evaluateVersionDecision,
+  mergeSeriesEpisodesUnion,
   type BandwidthStatus,
   type ThroughputSample,
   type VersionSelectionOrigin,
 } from "./versionDecision";
-import { collectCrossServerCandidates } from "./crossServerVersions";
+import {
+  collectCrossServerCandidates,
+  resolveSelectedPlaybackTarget,
+  type CrossServerCandidatesResult,
+} from "./crossServerVersions";
 import {
   clearPinnedWorkVersion,
   getLastPlayedItemVersion,
@@ -79,12 +84,19 @@ import {
 import {
   detailActions,
   detailEpisodes,
+  detailEpisodesError,
+  detailEpisodesLoading,
   detailFocusEpisodeId,
   detailItem,
   detailMergedSources,
   detailPeerEntries,
+  detailSimilarError,
+  detailSimilarLoading,
   detailSource,
   openMergedSourceInDetail,
+  resolvePlayableDetailTarget,
+  retryDetailEpisodes,
+  retryDetailSimilar,
   showDetailSkeleton,
   toggleDetailFavorite,
   toggleDetailPlayed,
@@ -226,16 +238,6 @@ export function DetailScreen(props: DetailScreenProps) {
     return resolveLogoImageUrl(serverUrl, item, 800, serverKind);
   });
 
-  const episodeSelection = computed(() =>
-    resolveInitialEpisodeSelection(
-      detailEpisodes(),
-      detailFocusEpisodeId(),
-      selectedSeason(),
-      selectedEpisodeId(),
-    ),
-  );
-  const playableTarget = computed(() => episodeSelection().activeEpisode ?? detailItem());
-
   const effectiveSource = computed<SourceIdentity>(() => {
     const { src, serverKind } = serverCtx();
     if (src) return src;
@@ -247,6 +249,63 @@ export function DetailScreen(props: DetailScreenProps) {
       userId: fallbackServer?.userId ?? "",
     };
   });
+
+  const episodeDisplayEntries = computed(() => {
+    const primarySource = effectiveSource();
+    const bundles: Array<{ source: SourceIdentity; episodes: EmbyMediaItem[] }> = [];
+    if (detailEpisodes().length > 0) {
+      bundles.push({ source: primarySource, episodes: detailEpisodes() });
+    }
+    for (const peer of detailPeerEntries()) {
+      if (peer.item.Type === "Series" && peer.episodes.length > 0) {
+        bundles.push({ source: peer.source, episodes: peer.episodes });
+      }
+    }
+    if (bundles.length === 0) return [];
+    return mergeSeriesEpisodesUnion(bundles).map((unified) => {
+      const candidate =
+        unified.candidatesBySource.find(
+          (entry) =>
+            entry.source.sourceId === primarySource.sourceId &&
+            entry.source.userId === primarySource.userId,
+        ) ?? unified.candidatesBySource[0]!;
+      return { unified, source: candidate.source, item: candidate.item };
+    });
+  });
+
+  const displayEpisodes = computed(() => episodeDisplayEntries().map((entry) => entry.item));
+
+  const mappedFocusEpisodeId = computed(() => {
+    const focus = detailFocusEpisodeId();
+    if (!focus) return null;
+    const entry = episodeDisplayEntries().find((candidate) =>
+      candidate.unified.candidatesBySource.some((source) => source.item.Id === focus),
+    );
+    return entry?.item.Id ?? focus;
+  });
+
+  const episodeSelection = computed(() =>
+    resolveInitialEpisodeSelection(
+      displayEpisodes(),
+      mappedFocusEpisodeId(),
+      selectedSeason(),
+      selectedEpisodeId(),
+    ),
+  );
+
+  const activeEpisodeEntry = computed(() => {
+    const active = episodeSelection().activeEpisode;
+    if (!active) return null;
+    return (
+      episodeDisplayEntries().find((entry) => entry.item === active) ??
+      episodeDisplayEntries().find((entry) => entry.item.Id === active.Id) ??
+      null
+    );
+  });
+
+  const playableTarget = computed(
+    () => activeEpisodeEntry()?.item ?? episodeSelection().activeEpisode ?? detailItem(),
+  );
 
   const workKey = computed(() => {
     const item = detailItem();
@@ -283,7 +342,7 @@ export function DetailScreen(props: DetailScreenProps) {
 
   const pinnedRef = computed(() => (canPinWork() ? getPinnedWorkVersion(workKey()) : null));
 
-  const crossCandidates = computed<ReturnType<typeof collectCrossServerCandidates>>(() => {
+  const crossCandidates = computed<CrossServerCandidatesResult>(() => {
     const item = detailItem();
     if (!item) {
       return {
@@ -293,10 +352,18 @@ export function DetailScreen(props: DetailScreenProps) {
         hasMultipleServers: false,
       };
     }
+    const activeEntry = activeEpisodeEntry();
     return collectCrossServerCandidates({
       primarySource: effectiveSource(),
       primaryItem: item,
-      activeEpisode: episodeSelection().activeEpisode,
+      activeEpisode: activeEntry?.item ?? episodeSelection().activeEpisode,
+      activeEpisodeTargets: activeEntry
+        ? activeEntry.unified.candidatesBySource.map((candidate) => ({
+            source: candidate.source,
+            item: candidate.item,
+          }))
+        : undefined,
+      primaryEpisodes: detailEpisodes(),
       peers: detailPeerEntries(),
     });
   });
@@ -335,31 +402,26 @@ export function DetailScreen(props: DetailScreenProps) {
     const explicitKey =
       selKey && rawCandidates.some((c) => c.key === selKey) ? selKey : null;
     const sourceOrder = servers.map((s) => s.id);
-    const resumeTicks = target?.UserData?.PlaybackPositionTicks ?? 0;
+    const primaryResumeTicks = target?.UserData?.PlaybackPositionTicks ?? 0;
 
     const decision = evaluateVersionDecision(rawCandidates, {
       mode: playbackVersionMode(),
-      intent: resumeTicks > 0 ? "resume" : "fromStart",
+      intent: primaryResumeTicks > 0 ? "resume" : "fromStart",
       explicitKey,
       pinnedRef: pinnedRef(),
       lastPlayedRef,
       sourceOrder,
       throughputMbpsBySource,
     });
-    const fromStartDecision =
-      resumeTicks > 0
-        ? evaluateVersionDecision(rawCandidates, {
-            mode: playbackVersionMode(),
-            intent: "fromStart",
-            explicitKey,
-            pinnedRef: pinnedRef(),
-            lastPlayedRef,
-            sourceOrder,
-            throughputMbpsBySource,
-          })
-        : decision;
-
-    return { decision, fromStartDecision, resumeTicks };
+    const selectedPlayback = resolveSelectedPlaybackTarget(cross, decision, target);
+    return {
+      decision,
+      selectedTarget: selectedPlayback.source
+        ? { source: selectedPlayback.source }
+        : null,
+      selectedItem: selectedPlayback.item,
+      resumeTicks: selectedPlayback.resumeTicks,
+    };
   });
 
   const mediaStreams = computed(() => {
@@ -456,7 +518,8 @@ export function DetailScreen(props: DetailScreenProps) {
   });
 
   const activeEpTag = computed(() => {
-    const ep = episodeSelection().activeEpisode;
+    const selected = versionEval().selectedItem;
+    const ep = selected?.Type === "Episode" ? selected : episodeSelection().activeEpisode;
     return ep?.IndexNumber ? `E${String(ep.IndexNumber).padStart(2, "0")}` : "";
   });
 
@@ -481,15 +544,18 @@ export function DetailScreen(props: DetailScreenProps) {
   );
 
   const playWithSelection = (fromStart: boolean) => {
-    const target = playableTarget();
-    if (!target) return;
-    const { decision, fromStartDecision } = versionEval();
-    const targetDecision = fromStart ? fromStartDecision : decision;
-    const targetSelected = targetDecision.selected;
-    const resolvedTarget = targetSelected
-      ? (crossCandidates().targetByKey.get(targetSelected.candidate.key) ?? null)
-      : null;
-    props.onPlayItem(resolvedTarget?.item ?? target, {
+    const resolvedPlayable = resolvePlayableDetailTarget(
+      detailItem(),
+      activeEpisodeEntry()?.item ?? episodeSelection().activeEpisode,
+    );
+    if (!resolvedPlayable) {
+      toast(detailEpisodesError() ?? t("player.noEpisodes"));
+      return;
+    }
+    const { decision, selectedTarget, selectedItem } = versionEval();
+    const target = selectedItem ?? resolvedPlayable;
+    const targetSelected = decision.selected;
+    props.onPlayItem(target, {
       sourceId: targetSelected?.candidate.mediaSourceId ?? mediaStreams().activeSource?.Id,
       audioIndex: selectedAudioIdx()
         ? Number(selectedAudioIdx())
@@ -501,7 +567,11 @@ export function DetailScreen(props: DetailScreenProps) {
             ? Number(selectedSubIdx())
             : targetSelected?.recommendedSubtitleIndex,
       fromStart,
-      targetSource: resolvedTarget?.source ?? serverCtx().src ?? undefined,
+      targetSource:
+        selectedTarget?.source ??
+        activeEpisodeEntry()?.source ??
+        serverCtx().src ??
+        undefined,
     });
   };
 
@@ -1009,7 +1079,7 @@ export function DetailScreen(props: DetailScreenProps) {
             <View class="w-full flex-row items-start px-8 gap-8">
               <View class="flex-1 min-w-0 gap-8">
                 {/* Episodes shelf (Tsukimi-style horizontal 16:9 cards + season selector) */}
-                <If when={detailEpisodes().length > 0}>
+                <If when={displayEpisodes().length > 0 || detailEpisodesLoading() || Boolean(detailEpisodesError())}>
                   <HorizontalShelf
                     title={t("detail.episodesCount", { count: episodeSelection().seasonEpisodes.length })}
                     cardWidth={mediaLayout.poster.episode}
@@ -1031,15 +1101,49 @@ export function DetailScreen(props: DetailScreenProps) {
                       ) : undefined
                     }
                   >
+                    <>
+                    <If when={Boolean(detailEpisodesError())}>
+                      <View class="flex-row items-center gap-3 px-2">
+                        <Text class="text-destructive text-xs">{detailEpisodesError()}</Text>
+                        <Button
+                          label={t("library.retry")}
+                          variant="outline"
+                          size="sm"
+                          onPress={() => void retryDetailEpisodes()}
+                        />
+                      </View>
+                    </If>
+                    <If when={detailEpisodesLoading() && displayEpisodes().length === 0}>
+                      <Text class="text-muted-foreground text-xs px-2">
+                        {t("library.loading")}
+                      </Text>
+                    </If>
                     <Each of={episodeSelection().seasonEpisodes} key={(ep) => ep.Id}>
                       {(ep) => {
+                        const episodeEntry = () =>
+                          episodeDisplayEntries().find((entry) => entry.item === ep()) ??
+                          episodeDisplayEntries().find((entry) => entry.item.Id === ep().Id) ??
+                          null;
                         const epThumbUrl = () => {
                           const e = ep();
-                          const { serverUrl, serverKind } = serverCtx();
+                          const entry = episodeEntry();
+                          const source = entry?.source;
+                          const srv = source ? resolveServerForSource(source) : activeServer();
+                          const serverUrl = srv ? resolveActiveRouteUrl(srv) : "";
+                          const serverKind = source?.serverKind ?? resolveServerKind(srv);
                           const epThumbTag = e.ImageTags?.Primary;
                           return serverUrl && epThumbTag
                             ? buildImageUrl(serverUrl, e.Id, "Primary", epThumbTag, 520, serverKind)
                             : null;
+                        };
+                        const episodeSourceLabel = () => {
+                          const entry = episodeEntry();
+                          if (!entry) return "";
+                          const primary = effectiveSource();
+                          return entry.source.sourceId === primary.sourceId &&
+                            entry.source.userId === primary.userId
+                            ? ""
+                            : entry.source.sourceName;
                         };
                         const epProgress = () =>
                           Math.min(100, Math.max(0, Math.round(ep().UserData?.PlayedPercentage ?? 0)));
@@ -1132,7 +1236,11 @@ export function DetailScreen(props: DetailScreenProps) {
                                   {ep().Name}
                                 </Text>
                                 <Text class="text-muted-foreground text-xs tabular-nums">
-                                  {[epPlayed() ? t("detail.played") : "", formatRuntimeTicks(ep().RunTimeTicks)]
+                                  {[
+                                    episodeSourceLabel(),
+                                    epPlayed() ? t("detail.played") : "",
+                                    formatRuntimeTicks(ep().RunTimeTicks),
+                                  ]
                                     .filter(Boolean)
                                     .join(" · ")}
                                 </Text>
@@ -1147,6 +1255,7 @@ export function DetailScreen(props: DetailScreenProps) {
                         );
                       }}
                     </Each>
+                    </>
                   </HorizontalShelf>
                 </If>
 
@@ -1223,8 +1332,25 @@ export function DetailScreen(props: DetailScreenProps) {
                 </If>
 
                 {/* Similar / Recommended shelf */}
-                <If when={similarCards().length > 0}>
+                <If when={similarCards().length > 0 || detailSimilarLoading() || Boolean(detailSimilarError())}>
                   <HorizontalShelf title={t("detail.similar")}>
+                    <>
+                    <If when={Boolean(detailSimilarError())}>
+                      <View class="flex-row items-center gap-3 px-2">
+                        <Text class="text-destructive text-xs">{detailSimilarError()}</Text>
+                        <Button
+                          label={t("library.retry")}
+                          variant="outline"
+                          size="sm"
+                          onPress={() => void retryDetailSimilar()}
+                        />
+                      </View>
+                    </If>
+                    <If when={detailSimilarLoading() && similarCards().length === 0}>
+                      <Text class="text-muted-foreground text-xs px-2">
+                        {t("library.loading")}
+                      </Text>
+                    </If>
                     <Each of={similarCards()} key={(sim) => sim.id}>
                       {(sim) => (
                         <PosterTile
@@ -1233,6 +1359,7 @@ export function DetailScreen(props: DetailScreenProps) {
                         />
                       )}
                     </Each>
+                    </>
                   </HorizontalShelf>
                 </If>
               </View>

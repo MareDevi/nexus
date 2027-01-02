@@ -29,6 +29,7 @@ export interface BatchShelfOptions<V, T> {
   batchSize?: number;
   isCurrent: () => boolean;
   onBatch?: (accumulated: { view: V; items: T[] }[]) => void;
+  onError?: (view: V, error: unknown) => void;
 }
 
 export async function loadShelvesInBatches<V extends IdentifiableView, T>(
@@ -49,8 +50,13 @@ export async function loadShelvesInBatches<V extends IdentifiableView, T>(
     if (!options.isCurrent()) return accumulated;
     const results = await Promise.all(
       batch.map(async (view) => {
-        const items = await fetchItems(view).catch(() => [] as T[]);
-        return { view, items };
+        try {
+          const items = await fetchItems(view);
+          return { view, items };
+        } catch (error) {
+          options.onError?.(view, error);
+          return { view, items: [] as T[] };
+        }
       }),
     );
     if (!options.isCurrent()) return accumulated;

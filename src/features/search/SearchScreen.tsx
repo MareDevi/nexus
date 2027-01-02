@@ -21,6 +21,7 @@ import {
   showSearchSkeleton,
 } from "../media/store";
 import { savedServers } from "../../lib/emby/store";
+import { resolveCardPrimaryItemId, resolveCardPrimarySource } from "./aggregate";
 
 type KindFilter = "all" | MediaCard["kind"];
 
@@ -80,24 +81,9 @@ export function SearchScreen(props: SearchScreenProps) {
 
   function handleOpenSearchCard(item: MediaCard) {
     setDetailMergedSources(item.mergedSources ?? []);
-    const primarySource = item.mergedSources?.[0];
-    const targetSource: SourceIdentity | undefined = primarySource
-      ? {
-          sourceId: primarySource.sourceId,
-          sourceName: primarySource.sourceName,
-          serverKind: primarySource.serverKind,
-          userId: primarySource.userId,
-        }
-      : item.sourceRef
-        ? {
-            sourceId: item.sourceRef.sourceId,
-            sourceName: item.sourceRef.sourceName,
-            serverKind: item.sourceRef.serverKind,
-            userId: item.sourceRef.userId,
-          }
-        : undefined;
+    const targetSource: SourceIdentity | undefined = resolveCardPrimarySource(item);
     props.onOpenDetail(
-      primarySource?.itemId ?? item.id,
+      resolveCardPrimaryItemId(item),
       undefined,
       undefined,
       undefined,

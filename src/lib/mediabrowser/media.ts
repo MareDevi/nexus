@@ -93,6 +93,19 @@ export interface MediaSessionAuth {
 
 const TICKS_PER_SECOND = 10_000_000;
 
+export interface MediaHttpError extends Error {
+  status?: number;
+}
+
+function withHttpStatus<T extends Error>(error: T, status: number): T & { status: number } {
+  (error as T & { status?: number }).status = status;
+  return error as T & { status: number };
+}
+
+function isAuthStatus(status: number): boolean {
+  return status === 401 || status === 403;
+}
+
 export function formatRuntimeTicks(ticks?: number): string {
   if (!ticks || ticks <= 0) return "";
   const totalMinutes = Math.round(ticks / TICKS_PER_SECOND / 60);
@@ -225,7 +238,7 @@ export async function fetchResumeItems(
     `${baseUrl}${flavor.pathPrefix}/Users/${encodeURIComponent(session.userId)}/Items/Resume?${params.toString()}`,
     { method: "GET", headers: authHeaders(session) },
   );
-  if (!res.ok) throw new Error(t("emby.resumeFailed", { status: res.status }));
+  if (!res.ok) throw withHttpStatus(new Error(t("emby.resumeFailed", { status: res.status })), res.status);
   const data = (await res.json()) as { Items?: MediaItem[] };
   return Array.isArray(data?.Items) ? data.Items : [];
 }
@@ -249,7 +262,7 @@ export async function fetchLatestItems(
     `${baseUrl}${flavor.pathPrefix}/Users/${encodeURIComponent(session.userId)}/Items/Latest?${params.toString()}`,
     { method: "GET", headers: authHeaders(session) },
   );
-  if (!res.ok) throw new Error(t("emby.latestFailed", { status: res.status }));
+  if (!res.ok) throw withHttpStatus(new Error(t("emby.latestFailed", { status: res.status })), res.status);
   const data = (await res.json()) as MediaItem[] | { Items?: MediaItem[] };
   if (Array.isArray(data)) return data;
   return Array.isArray(data?.Items) ? data.Items : [];
@@ -271,7 +284,16 @@ export async function fetchNextUpItems(
     `${baseUrl}${flavor.pathPrefix}/Shows/NextUp?${params.toString()}`,
     { method: "GET", headers: authHeaders(session) },
   );
-  if (!res.ok) return [];
+  if (!res.ok) {
+    throw withHttpStatus(
+      new Error(
+        isAuthStatus(res.status)
+          ? t("emby.sessionExpired")
+          : `${t("library.loadHomeFailed")} (HTTP ${res.status})`,
+      ),
+      res.status,
+    );
+  }
   const data = (await res.json()) as { Items?: MediaItem[] };
   return Array.isArray(data?.Items) ? data.Items : [];
 }
@@ -319,7 +341,7 @@ export async function fetchLibraryItems(
     `${baseUrl}${flavor.pathPrefix}/Users/${encodeURIComponent(session.userId)}/Items?${params.toString()}`,
     { method: "GET", headers: authHeaders(session) },
   );
-  if (!res.ok) throw new Error(t("emby.libraryFailed", { status: res.status }));
+  if (!res.ok) throw withHttpStatus(new Error(t("emby.libraryFailed", { status: res.status })), res.status);
   const data = (await res.json()) as { Items?: MediaItem[]; TotalRecordCount?: number };
   if (!Array.isArray(data?.Items)) throw new Error(t("emby.invalidLibraryResponse"));
   const items = data.Items;
@@ -342,7 +364,7 @@ export async function fetchItemDetail(
     `${baseUrl}${flavor.pathPrefix}/Users/${encodeURIComponent(session.userId)}/Items/${encodeURIComponent(itemId)}`,
     { method: "GET", headers: authHeaders(session) },
   );
-  if (!res.ok) throw new Error(t("emby.detailFailed", { status: res.status }));
+  if (!res.ok) throw withHttpStatus(new Error(t("emby.detailFailed", { status: res.status })), res.status);
   return (await res.json()) as MediaItem;
 }
 
@@ -361,7 +383,7 @@ export async function fetchSeriesEpisodes(
     `${baseUrl}${flavor.pathPrefix}/Shows/${encodeURIComponent(seriesId)}/Episodes?${params.toString()}`,
     { method: "GET", headers: authHeaders(session) },
   );
-  if (!res.ok) throw new Error(t("emby.episodesFailed", { status: res.status }));
+  if (!res.ok) throw withHttpStatus(new Error(t("emby.episodesFailed", { status: res.status })), res.status);
   const data = (await res.json()) as { Items?: MediaItem[] };
   return Array.isArray(data?.Items) ? data.Items : [];
 }
@@ -383,7 +405,9 @@ export async function fetchSimilarItems(
     `${baseUrl}${flavor.pathPrefix}/Items/${encodeURIComponent(itemId)}/Similar?${params.toString()}`,
     { method: "GET", headers: authHeaders(session) },
   );
-  if (!res.ok) return [];
+  if (!res.ok) {
+    throw withHttpStatus(new Error(t("library.loadDetailFailed")), res.status);
+  }
   const data = (await res.json()) as { Items?: MediaItem[] };
   return Array.isArray(data?.Items) ? data.Items : [];
 }
@@ -409,7 +433,7 @@ export async function searchMediaItems(
     `${baseUrl}${flavor.pathPrefix}/Users/${encodeURIComponent(session.userId)}/Items?${params.toString()}`,
     { method: "GET", headers: authHeaders(session) },
   );
-  if (!res.ok) throw new Error(t("emby.searchFailed", { status: res.status }));
+  if (!res.ok) throw withHttpStatus(new Error(t("emby.searchFailed", { status: res.status })), res.status);
   const data = (await res.json()) as { Items?: MediaItem[] };
   return Array.isArray(data?.Items) ? data.Items : [];
 }
@@ -428,7 +452,7 @@ export async function setItemFavorite(
     `${baseUrl}${flavor.pathPrefix}/Users/${encodeURIComponent(session.userId)}/FavoriteItems/${encodeURIComponent(itemId)}`,
     { method: favorite ? "POST" : "DELETE", headers: authHeaders(session) },
   );
-  if (!res.ok) throw new Error(t("emby.favoriteUpdateFailed", { status: res.status }));
+  if (!res.ok) throw withHttpStatus(new Error(t("emby.favoriteUpdateFailed", { status: res.status })), res.status);
 }
 
 export async function setItemPlayed(
@@ -443,7 +467,7 @@ export async function setItemPlayed(
     `${baseUrl}${flavor.pathPrefix}/Users/${encodeURIComponent(session.userId)}/PlayedItems/${encodeURIComponent(itemId)}`,
     { method: played ? "POST" : "DELETE", headers: authHeaders(session) },
   );
-  if (!res.ok) throw new Error(t("emby.playedUpdateFailed", { status: res.status }));
+  if (!res.ok) throw withHttpStatus(new Error(t("emby.playedUpdateFailed", { status: res.status })), res.status);
 }
 
 export async function hideItemFromResume(
@@ -453,8 +477,10 @@ export async function hideItemFromResume(
 ): Promise<void> {
   const flavor = sessionFlavor(session);
   if (!flavor.supportsHideFromResume) {
-    await setItemPlayed(session, itemId, false, fetcher);
-    return;
+    throw withHttpStatus(
+      new Error(t("library.removeFromResumeFailed")),
+      405,
+    );
   }
   const baseUrl = normalizeServerUrl(session.url);
   const res = await fetcher(
@@ -462,8 +488,15 @@ export async function hideItemFromResume(
     { method: "POST", headers: authHeaders(session) },
   );
   if (res.status === 404 || res.status === 405) {
-    await setItemPlayed(session, itemId, false, fetcher);
-    return;
+    throw withHttpStatus(
+      new Error(t("emby.hideFromResumeFailed", { status: res.status })),
+      res.status,
+    );
   }
-  if (!res.ok) throw new Error(t("emby.hideFromResumeFailed", { status: res.status }));
+  if (!res.ok) {
+    throw withHttpStatus(
+      new Error(t("emby.hideFromResumeFailed", { status: res.status })),
+      res.status,
+    );
+  }
 }

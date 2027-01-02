@@ -121,6 +121,13 @@ test("mergeResumeCards deduplicates across servers and respects preferredSourceB
   expect(merged.length).toBe(1);
   expect(merged[0]?.sourceId).toBe("srv-b");
   expect(merged[0]?.mergedSources?.map((s) => s.sourceId)).toEqual(["srv-b", "srv-a"]);
+  expect(merged[0]?.sourceRef).toEqual({
+    sourceId: "srv-b",
+    sourceName: "Jellyfin B",
+    serverKind: "jellyfin",
+    userId: "u-b",
+    itemId: "b-dune",
+  });
 });
 
 test("mergeNextUpCards removes episodes already in resumeCards, preserves specials, and splits conflicting IDs", () => {
@@ -265,6 +272,33 @@ test("mergeLatestCards sorts by newest dateCreated across merged candidates and 
 
   expect(merged.map((c) => c.id)).toEqual(["a-shared", "b-mid", "a-nodate"]);
   expect(merged[0]?.mergedSources?.map((s) => s.sourceId)).toEqual(["srv-a", "srv-b"]);
+  expect(merged[0]?.sourceRef?.itemId).toBe("a-shared");
+});
+
+test("mergeLatestCards breaks equal-richness source ties stably and aligns sourceRef with the primary source", () => {
+  const srvC: ServerSearchTarget = {
+    sourceId: "srv-c",
+    sourceName: "Server C",
+    serverKind: "emby",
+    userId: "u-c",
+  };
+  const merged = mergeLatestCards(
+    [
+      {
+        target: srvC,
+        items: [makeCard({ id: "c-1", title: "Tie", year: 2024, providerIds: { Tmdb: "77" } })],
+      },
+      {
+        target: srvA,
+        items: [makeCard({ id: "a-1", title: "Tie", year: 2024, providerIds: { Tmdb: "77" } })],
+      },
+    ],
+    null,
+  );
+  expect(merged).toHaveLength(1);
+  expect(merged[0]?.sourceRef?.sourceId).toBe("srv-a");
+  expect(merged[0]?.sourceRef?.itemId).toBe("a-1");
+  expect(merged[0]?.mergedSources?.map((s) => s.itemId)).toEqual(["a-1", "c-1"]);
 });
 
 test("runPerServerBudgeted isolates timed-out server, supports retry-failed-only, and discards stale completions", async () => {
