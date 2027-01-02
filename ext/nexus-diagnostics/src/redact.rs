@@ -123,7 +123,9 @@ fn redact_urls(text: &str) -> String {
         let after_scheme = idx + 3;
         let url_end = rest[after_scheme..]
             .find(|c: char| {
-                !c.is_ascii() || c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '>' | ',')
+                !c.is_ascii()
+                    || c.is_whitespace()
+                    || matches!(c, '"' | '\'' | ')' | ']' | '>' | ',')
             })
             .map_or(rest.len(), |offset| after_scheme + offset);
         // UTF-8 safe walk back to the start of the ASCII scheme
@@ -157,12 +159,14 @@ fn redact_json_string_secrets(line: &str) -> String {
         let key = &working[key_start..key_end];
         let after_key = key_end + 1;
         if is_sensitive_key(key) {
-            let trimmed_ws = working[after_key..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+            let trimmed_ws =
+                working[after_key..].trim_start_matches(|c: char| c.is_ascii_whitespace());
             let ws_len = working[after_key..].len() - trimmed_ws.len();
             let colon_pos = after_key + ws_len;
             if working[colon_pos..].starts_with(':') {
                 let after_colon = colon_pos + 1;
-                let trimmed_val = working[after_colon..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+                let trimmed_val =
+                    working[after_colon..].trim_start_matches(|c: char| c.is_ascii_whitespace());
                 let val_ws_len = working[after_colon..].len() - trimmed_val.len();
                 let val_open = after_colon + val_ws_len;
                 if working[val_open..].starts_with('"') {
@@ -290,8 +294,7 @@ fn redact_line_secrets(line: &str) -> String {
                 break;
             };
             let pos = search_from + rel;
-            let boundary_ok = pos == 0
-                || !working.as_bytes()[pos - 1].is_ascii_alphanumeric();
+            let boundary_ok = pos == 0 || !working.as_bytes()[pos - 1].is_ascii_alphanumeric();
             let val_start = pos + key.len();
             if !boundary_ok {
                 search_from = val_start;
@@ -308,8 +311,8 @@ fn redact_line_secrets(line: &str) -> String {
                 search_from = val_start + REDACTED.len();
                 continue;
             }
-            let quoted = working[val_start..].starts_with('"')
-                || working[val_start..].starts_with('\'');
+            let quoted =
+                working[val_start..].starts_with('"') || working[val_start..].starts_with('\'');
             let (replace_start, val_end) = if quoted {
                 let quote = working.as_bytes()[val_start] as char;
                 let inner_start = val_start + 1;
@@ -490,7 +493,8 @@ mod tests {
         assert!(!got_multi.contains("ossFullSig"));
         assert!(!got_multi.contains("rawauth555"));
 
-        let relative = "/Videos/99/stream?Static=true&sig=relsig&x-amz-signature=relamz&auth=relauth";
+        let relative =
+            "/Videos/99/stream?Static=true&sig=relsig&x-amz-signature=relamz&auth=relauth";
         let got_rel = redact_text(relative);
         assert!(got_rel.contains("Static=true"));
         assert!(got_rel.contains("sig=<redacted>"));
@@ -544,7 +548,8 @@ mod tests {
         assert!(!got.contains("my-secret-appid-1234"));
         assert!(!got.contains("IapXXPxwn07tFqirPiztFm8PSrDNQ3FbT2qqox71Zl0="));
 
-        let json_line = r#"{"appId":"raw-app-id","appSecret":"raw-app-secret","appIdPreview":"my-s…34"}"#;
+        let json_line =
+            r#"{"appId":"raw-app-id","appSecret":"raw-app-secret","appIdPreview":"my-s…34"}"#;
         let got_json = redact_text(json_line);
         assert!(got_json.contains(r#""appId":"<redacted>""#));
         assert!(got_json.contains(r#""appSecret":"<redacted>""#));

@@ -21,7 +21,9 @@ impl OAuthCallback {
     /// Opens an HTTP(S) authorization URL in the system browser.
     pub fn open_browser(url: String) -> bool {
         let trimmed = url.trim();
-        if trimmed.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"')
+        if trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '"')
             || !(trimmed.starts_with("https://") || trimmed.starts_with("http://"))
         {
             return false;
@@ -29,13 +31,19 @@ impl OAuthCallback {
         #[cfg(windows)]
         {
             use std::ptr::{null, null_mut};
-            use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+            use windows_sys::Win32::UI::{
+                Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL,
+            };
             let url: Vec<_> = trimmed.encode_utf16().chain([0]).collect();
             // Pass the URL as a single shell target, with no command interpreter.
             let result = unsafe {
                 ShellExecuteW(
-                    null_mut(), windows_sys::core::w!("open"), url.as_ptr(),
-                    null(), null(), SW_SHOWNORMAL,
+                    null_mut(),
+                    windows_sys::core::w!("open"),
+                    url.as_ptr(),
+                    null(),
+                    null(),
+                    SW_SHOWNORMAL,
                 )
             };
             (result as isize) > 32

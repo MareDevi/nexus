@@ -21,7 +21,10 @@ impl SystemFonts {
 fn query_host_font_families() -> Option<Vec<String>> {
     #[cfg(target_os = "linux")]
     {
-        let out = Command::new("fc-list").args([":", "family"]).output().ok()?;
+        let out = Command::new("fc-list")
+            .args([":", "family"])
+            .output()
+            .ok()?;
         if !out.status.success() {
             return None;
         }
@@ -31,7 +34,10 @@ fn query_host_font_families() -> Option<Vec<String>> {
 
     #[cfg(target_os = "macos")]
     {
-        let out = Command::new("atsutil").args(["fonts", "-list"]).output().ok()?;
+        let out = Command::new("atsutil")
+            .args(["fonts", "-list"])
+            .output()
+            .ok()?;
         if !out.status.success() {
             return None;
         }
@@ -152,10 +158,14 @@ mod tests {
 
     #[test]
     fn parses_macos_and_windows_font_outputs() {
-        let mac = "System Families:\n  PingFang SC\n  .SF NS\n  Inter\nSystem Fonts:\n  Inter-Regular\n";
+        let mac =
+            "System Families:\n  PingFang SC\n  .SF NS\n  Inter\nSystem Fonts:\n  Inter-Regular\n";
         assert_eq!(parse_macos_font_list(mac), vec!["Inter", "PingFang SC"]);
 
         let win = "    Segoe UI (TrueType)    REG_SZ    segoeui.ttf\n    Cascadia Mono (TrueType)    REG_SZ    CascadiaMono.ttf\n";
-        assert_eq!(parse_windows_reg_fonts(win), vec!["Cascadia Mono", "Segoe UI"]);
+        assert_eq!(
+            parse_windows_reg_fonts(win),
+            vec!["Cascadia Mono", "Segoe UI"]
+        );
     }
 }

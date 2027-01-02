@@ -274,7 +274,10 @@ pub struct StateStore;
 impl StateStore {
     /// Returns the resolved path of the SQLite database file.
     pub fn db_path() -> String {
-        resolve_data_dir().join("nexus.db").to_string_lossy().into_owned()
+        resolve_data_dir()
+            .join("nexus.db")
+            .to_string_lossy()
+            .into_owned()
     }
 
     /// Lists all saved media sources as a JSON array.
@@ -659,7 +662,11 @@ fn reorder_sources_db(db: &mut Connection, ids: &[String]) -> rusqlite::Result<(
     tx.commit()
 }
 
-fn get_setting_db(db: &Connection, scope: &str, namespace: &str) -> rusqlite::Result<Option<String>> {
+fn get_setting_db(
+    db: &Connection,
+    scope: &str,
+    namespace: &str,
+) -> rusqlite::Result<Option<String>> {
     db.query_row(
         "SELECT value_json FROM settings WHERE scope = ?1 AND namespace = ?2 AND deleted_at IS NULL",
         params![scope, namespace],
@@ -824,7 +831,8 @@ fn list_tracker_retries_db(
     )?;
     let rows = stmt.query_map(params![source_id], |row| {
         let payload_raw: String = row.get(6)?;
-        let update = serde_json::from_str::<Value>(&payload_raw).unwrap_or(Value::Object(Map::new()));
+        let update =
+            serde_json::from_str::<Value>(&payload_raw).unwrap_or(Value::Object(Map::new()));
         Ok(TrackerRetryRecord {
             id: row.get(0)?,
             source_id: row.get(1)?,
@@ -897,7 +905,8 @@ fn export_snapshot_db(db: &mut Connection) -> rusqlite::Result<SyncSnapshot> {
         )?;
         let rows = stmt.query_map([], |row| {
             let raw_cfg: String = row.get(10)?;
-            let config = serde_json::from_str::<Value>(&raw_cfg).unwrap_or(Value::Object(Map::new()));
+            let config =
+                serde_json::from_str::<Value>(&raw_cfg).unwrap_or(Value::Object(Map::new()));
             Ok(SourceRecord {
                 id: row.get(0)?,
                 kind: row.get(1)?,
@@ -1122,7 +1131,12 @@ fn import_snapshot_db(db: &mut Connection, snapshot: &SyncSnapshot) -> rusqlite:
                value_json = excluded.value_json,
                updated_at = excluded.updated_at,
                deleted_at = excluded.deleted_at",
-            params![entry.namespace, value_json, entry.updated_at, entry.deleted_at],
+            params![
+                entry.namespace,
+                value_json,
+                entry.updated_at,
+                entry.deleted_at
+            ],
         )?;
     }
 
@@ -1237,7 +1251,9 @@ mod tests {
         db.execute("DROP TRIGGER fail_mid_batch", []).unwrap();
         set_settings_batch_db(&mut db, &entries).unwrap();
         assert_eq!(
-            get_setting_db(&db, "global", "app.locale").unwrap().as_deref(),
+            get_setting_db(&db, "global", "app.locale")
+                .unwrap()
+                .as_deref(),
             Some(r#""zh-CN""#)
         );
         assert_eq!(
@@ -1313,8 +1329,14 @@ mod tests {
 
         upsert_source_db(&db, &local).unwrap();
         upsert_source_db(&db, &webdav).unwrap();
-        set_source_setting_db(&db, "src-dav", "home.hidden_libraries", "global", r#"["lib-1"]"#)
-            .unwrap();
+        set_source_setting_db(
+            &db,
+            "src-dav",
+            "home.hidden_libraries",
+            "global",
+            r#"["lib-1"]"#,
+        )
+        .unwrap();
         upsert_tracker_binding_db(
             &db,
             &TrackerBindingRecord {
@@ -1342,7 +1364,8 @@ mod tests {
         assert_eq!(snap.tracker_bindings.len(), 1);
 
         // Hard delete cascades
-        db.execute("DELETE FROM sources WHERE id = 'src-dav'", []).unwrap();
+        db.execute("DELETE FROM sources WHERE id = 'src-dav'", [])
+            .unwrap();
         assert_eq!(
             get_source_setting_db(&db, "src-dav", "home.hidden_libraries").unwrap(),
             None
@@ -1388,12 +1411,16 @@ mod tests {
         assert_eq!(listed[0].credential_id.as_deref(), Some("cred-src-1"));
         // Global setting updated
         assert_eq!(
-            get_setting_db(&db, "global", "app.locale").unwrap().as_deref(),
+            get_setting_db(&db, "global", "app.locale")
+                .unwrap()
+                .as_deref(),
             Some(r#""en""#)
         );
         // Device setting untouched
         assert_eq!(
-            get_setting_db(&db, "device", "playback.local").unwrap().as_deref(),
+            get_setting_db(&db, "device", "playback.local")
+                .unwrap()
+                .as_deref(),
             Some(r#"{"hwdec":"vaapi"}"#)
         );
 
@@ -1406,8 +1433,14 @@ mod tests {
 
         let local_src = sample_source("local-uuid", "emby", Some("srv-1"), Some("u-1"));
         upsert_source_db(&db, &local_src).unwrap();
-        set_source_setting_db(&db, "local-uuid", "device.only", "device", r#"{"local":true}"#)
-            .unwrap();
+        set_source_setting_db(
+            &db,
+            "local-uuid",
+            "device.only",
+            "device",
+            r#"{"local":true}"#,
+        )
+        .unwrap();
 
         let incoming = SyncSnapshot {
             format_version: SNAPSHOT_FORMAT_VERSION,

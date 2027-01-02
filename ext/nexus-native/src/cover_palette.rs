@@ -253,7 +253,8 @@ fn mono_palette(source: RgbF) -> [RgbF; 4] {
 fn ensure_distinct(colors: &mut [RgbF; 4]) {
     for index in 1..colors.len() {
         let mut attempts = 0;
-        while (0..index).any(|earlier| rgb_distance(colors[index], colors[earlier]) < MIN_COLOR_DISTANCE)
+        while (0..index)
+            .any(|earlier| rgb_distance(colors[index], colors[earlier]) < MIN_COLOR_DISTANCE)
             && attempts < 6
         {
             let (hue, saturation, lightness) = rgb_to_hsl(colors[index]);
@@ -267,9 +268,13 @@ fn ensure_distinct(colors: &mut [RgbF; 4]) {
             ));
             attempts += 1;
         }
-        if (0..index).any(|earlier| rgb_distance(colors[index], colors[earlier]) < MIN_COLOR_DISTANCE) {
+        if (0..index)
+            .any(|earlier| rgb_distance(colors[index], colors[earlier]) < MIN_COLOR_DISTANCE)
+        {
             for candidate in FALLBACK_COLORS {
-                if (0..index).all(|earlier| rgb_distance(candidate, colors[earlier]) >= MIN_COLOR_DISTANCE) {
+                if (0..index)
+                    .all(|earlier| rgb_distance(candidate, colors[earlier]) >= MIN_COLOR_DISTANCE)
+                {
                     colors[index] = candidate;
                     break;
                 }
@@ -570,7 +575,10 @@ fn parse_http_uri(url: &str) -> Option<ureq::http::Uri> {
 fn same_origin(a: &ureq::http::Uri, b: &ureq::http::Uri) -> bool {
     let scheme = |uri: &ureq::http::Uri| uri.scheme_str().map(str::to_ascii_lowercase);
     let default_port = |uri: &ureq::http::Uri| {
-        if uri.scheme_str().is_some_and(|s| s.eq_ignore_ascii_case("https")) {
+        if uri
+            .scheme_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case("https"))
+        {
             443
         } else {
             80
@@ -622,9 +630,10 @@ fn fetch_cover_bytes(url: &str, headers_json: &str) -> Option<Vec<u8>> {
 
     for hop in 0..=MAX_REDIRECTS {
         let current_uri = parse_http_uri(&current_url)?;
-        let mut request = agent
-            .get(&current_url)
-            .header("Accept", "image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5");
+        let mut request = agent.get(&current_url).header(
+            "Accept",
+            "image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5",
+        );
         for (name, value) in &headers {
             request = request.header(name, value);
         }
@@ -755,16 +764,19 @@ mod tests {
         assert_eq!(colors.len(), 4);
         for color in &colors {
             for channel in color {
-                assert!((0.0..=1.0).contains(channel), "channel out of range: {color:?}");
+                assert!(
+                    (0.0..=1.0).contains(channel),
+                    "channel out of range: {color:?}"
+                );
             }
             assert!(luma(*color) <= MAX_LUMA + 0.001, "too bright: {color:?}");
         }
         let has_amber = colors
             .iter()
             .any(|color| color[0] >= 0.35 && color[2] <= 0.20 && color[0] - color[2] >= 0.20);
-        let has_brown = colors
-            .iter()
-            .any(|color| color[0] < 0.32 && color[1] < 0.25 && color[0] > color[2] && color[0] > 0.15);
+        let has_brown = colors.iter().any(|color| {
+            color[0] < 0.32 && color[1] < 0.25 && color[0] > color[2] && color[0] > 0.15
+        });
         assert!(has_amber, "expected a warm amber color in {colors:?}");
         assert!(has_brown, "expected a deep brown color in {colors:?}");
         for i in 0..4 {
@@ -854,7 +866,10 @@ mod tests {
         assert_eq!(
             headers,
             vec![
-                ("Authorization".to_owned(), "MediaBrowser Token=\"abc\"".to_owned()),
+                (
+                    "Authorization".to_owned(),
+                    "MediaBrowser Token=\"abc\"".to_owned()
+                ),
                 ("X-Emby-Token".to_owned(), "secret-token".to_owned()),
             ]
         );
@@ -952,8 +967,11 @@ mod tests {
         assert!(parse_http_uri("file:///etc/passwd").is_none());
         assert!(parse_http_uri("https://user@music.example.test/cover.png").is_none());
         assert_eq!(
-            resolve_redirect_url("https://music.example.test/cover.png", "//cdn.example.test/x.png")
-                .as_deref(),
+            resolve_redirect_url(
+                "https://music.example.test/cover.png",
+                "//cdn.example.test/x.png"
+            )
+            .as_deref(),
             Some("https://cdn.example.test/x.png")
         );
     }

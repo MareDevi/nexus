@@ -760,16 +760,12 @@ fn count_cached_engines(cache_dir: &Path, quality: QualityTier) -> usize {
         .flatten()
         .flatten()
         .filter(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| {
-                    (name.starts_with(&prefix) && name.ends_with(".engine"))
-                        || verified.as_deref() == Some(name)
-                })
-                && entry
-                    .metadata()
-                    .is_ok_and(|m| m.is_file() && m.len() >= 1024)
+            entry.file_name().to_str().is_some_and(|name| {
+                (name.starts_with(&prefix) && name.ends_with(".engine"))
+                    || verified.as_deref() == Some(name)
+            }) && entry
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.len() >= 1024)
         })
         .count()
 }
@@ -1206,7 +1202,11 @@ if os.name == "nt" and {trt}:
         marker.write(os.path.basename(_engine))
 print("PREWARM_OK")
 "#,
-        trt = if backend == ResolvedBackend::Vstrt { "True" } else { "False" },
+        trt = if backend == ResolvedBackend::Vstrt {
+            "True"
+        } else {
+            "False"
+        },
         cache = escape_py_path(&cache_dir),
         onnx = cfg.quality.onnx_file(),
         runtime = escape_py_path(&runtime_dir),
@@ -1272,8 +1272,7 @@ fn resolve_managed_vsscript_so(runtime_dir: &Path) -> Option<PathBuf> {
             .filter(|p| {
                 p.is_file()
                     && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                        n.starts_with("libvapoursynth-script.so")
-                            || n.starts_with("libvsscript.so")
+                        n.starts_with("libvapoursynth-script.so") || n.starts_with("libvsscript.so")
                     })
             })
             .collect();
@@ -1465,8 +1464,7 @@ fn load_managed_vsscript(packs_dir: &Path) -> Result<(), String> {
     static LOADED: Mutex<bool> = Mutex::new(false);
     let mut loaded = LOADED.lock().map_err(|e| e.to_string())?;
     if !*loaded {
-        let dll = active_runtime_dir(packs_dir)
-            .join("Lib/site-packages/vapoursynth/vsscript.dll");
+        let dll = active_runtime_dir(packs_dir).join("Lib/site-packages/vapoursynth/vsscript.dll");
         let wide: Vec<u16> = dll.as_os_str().encode_wide().chain(Some(0)).collect();
         unsafe {
             LoadLibraryExW(
@@ -1568,7 +1566,10 @@ fn push_prewarm_log(line: &str) {
             guard.logs.remove(0);
         }
         guard.logs.push(trimmed.to_owned());
-        if trimmed.contains("trtexec") || trimmed.contains("Building") || trimmed.contains("TensorRT") {
+        if trimmed.contains("trtexec")
+            || trimmed.contains("Building")
+            || trimmed.contains("TensorRT")
+        {
             guard.stage = PrewarmStage::CompilingTensorrt;
         } else if trimmed.contains("OpenVINO") || trimmed.contains("OV_GPU") {
             guard.stage = PrewarmStage::CompilingOpenvino;
@@ -1591,9 +1592,7 @@ fn prewarm_progress_json(progress: &PrewarmProgress, elapsed_secs: u64) -> Strin
 
 /// Returns live pre-cache state, elapsed seconds, and recent output log lines (JSON).
 pub fn get_prewarm_status_json() -> String {
-    let guard = PREWARM_PROGRESS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let guard = PREWARM_PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
     let elapsed_secs = if guard.state == "running" {
         guard
             .started_at
@@ -1757,7 +1756,8 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
         let backend = select_backend(&packs_dir, gpu, cfg.backend);
         let gpu_fp = probe_gpu_fingerprint(gpu);
         let backend_ver = active_backend_version(&packs_dir, backend);
-        let cache_dir = backend_cache_dir_for(&packs_dir, &gpu_fp, backend, &backend_ver, cfg.quality);
+        let cache_dir =
+            backend_cache_dir_for(&packs_dir, &gpu_fp, backend, &backend_ver, cfg.quality);
         let started = Instant::now();
         let timeout_secs = parsed
             .get("timeoutSecs")
@@ -1787,7 +1787,11 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
                     Event::log(
                         "rife",
                         "info",
-                        format!("1080p 加速缓存构建完成 (backend={}, {}s)", backend.as_str(), secs),
+                        format!(
+                            "1080p 加速缓存构建完成 (backend={}, {}s)",
+                            backend.as_str(),
+                            secs
+                        ),
                     )
                     .with_code("rife.prewarm_done"),
                 );
@@ -1796,7 +1800,11 @@ pub fn prewarm_rife_engine_async(args_json: String) -> impl Future<Output = Stri
                     Event::log(
                         "rife",
                         "error",
-                        format!("1080p 加速缓存构建失败 (backend={}, {}s)", backend.as_str(), secs),
+                        format!(
+                            "1080p 加速缓存构建失败 (backend={}, {}s)",
+                            backend.as_str(),
+                            secs
+                        ),
                     )
                     .with_code("rife.prewarm_failed")
                     .with_error(detail),
@@ -2219,12 +2227,19 @@ fn spawn_isolated_python(
         )?;
     }
     let mut child = cmd
-        .args(["-I", "-u", "-c", "import sys; exec(sys.stdin.buffer.read())"])
+        .args([
+            "-I",
+            "-u",
+            "-c",
+            "import sys; exec(sys.stdin.buffer.read())",
+        ])
         .stdin(Stdio::piped())
         .spawn()?;
     let assigned = unsafe { AssignProcessToJobObject(handle, HANDLE(child.as_raw_handle())) };
     if let Err(err) = assigned.map_err(std::io::Error::from).and_then(|_| {
-        child.stdin.take()
+        child
+            .stdin
+            .take()
             .ok_or_else(|| std::io::Error::other("missing self-test stdin"))?
             .write_all(script.as_bytes())
     }) {
@@ -2322,8 +2337,7 @@ pub fn run_ai_self_test_async(args_json: String) -> impl Future<Output = String>
             }
 
             let mut cmd = Command::new(&python_bin);
-            cmd.stdout(Stdio::piped())
-                .stderr(Stdio::piped());
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
             #[cfg(target_os = "linux")]
             {
                 let prev = std::env::var("LD_LIBRARY_PATH").unwrap_or_default();
@@ -2380,7 +2394,8 @@ pub fn run_ai_self_test_async(args_json: String) -> impl Future<Output = String>
 
                     match wait_result {
                         Ok(ChildWaitOutcome::TimedOut) => {
-                            let raw = format!("self-test subprocess timed out after {timeout_secs}s");
+                            let raw =
+                                format!("self-test subprocess timed out after {timeout_secs}s");
                             let (code, msg) = translate_rife_error(&raw);
                             make_err(code, msg, &raw, &steps)
                         }
@@ -2390,53 +2405,53 @@ pub fn run_ai_self_test_async(args_json: String) -> impl Future<Output = String>
                             make_err(code, msg, raw, &steps)
                         }
                         Ok(ChildWaitOutcome::Exited(st)) if st.success() && saw_ok => {
-                                if backend == ResolvedBackend::Vsncnn {
-                                    *VERIFIED_NCNN.lock().unwrap_or_else(|e| e.into_inner()) =
-                                        Some(script);
-                                }
-                                record(
-                                    Event::log(
-                                        "rife",
-                                        "info",
-                                        format!(
-                                            "AI 补帧隔离自检通过 (backend={}, {}ms)",
-                                            backend.as_str(),
-                                            started.elapsed().as_millis()
-                                        ),
-                                    )
-                                    .with_code("rife.self_test_ok"),
-                                );
-                                json!({
-                                    "ok": true,
-                                    "backend": backend.as_str(),
-                                    "gpuFingerprint": gpu_fp,
-                                    "steps": steps,
-                                    "errorCode": "",
-                                    "userMessage": "",
-                                    "rawDetail": "",
-                                    "elapsedMs": started.elapsed().as_millis() as u64,
-                                })
-                                .to_string()
+                            if backend == ResolvedBackend::Vsncnn {
+                                *VERIFIED_NCNN.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some(script);
+                            }
+                            record(
+                                Event::log(
+                                    "rife",
+                                    "info",
+                                    format!(
+                                        "AI 补帧隔离自检通过 (backend={}, {}ms)",
+                                        backend.as_str(),
+                                        started.elapsed().as_millis()
+                                    ),
+                                )
+                                .with_code("rife.self_test_ok"),
+                            );
+                            json!({
+                                "ok": true,
+                                "backend": backend.as_str(),
+                                "gpuFingerprint": gpu_fp,
+                                "steps": steps,
+                                "errorCode": "",
+                                "userMessage": "",
+                                "rawDetail": "",
+                                "elapsedMs": started.elapsed().as_millis() as u64,
+                            })
+                            .to_string()
                         }
                         Ok(ChildWaitOutcome::Exited(st)) => {
-                                let raw = if st.code().is_none() {
-                                    format!("subprocess crashed by signal ({st})")
-                                } else if err_vec.is_empty() {
-                                    format!("self-test exited with status {st}")
-                                } else {
-                                    err_vec
-                                        .iter()
-                                        .rev()
-                                        .take(8)
-                                        .cloned()
-                                        .collect::<Vec<_>>()
-                                        .into_iter()
-                                        .rev()
-                                        .collect::<Vec<_>>()
-                                        .join("\n")
-                                };
-                                let (code, msg) = translate_rife_error(&raw);
-                                make_err(code, msg, &raw, &steps)
+                            let raw = if st.code().is_none() {
+                                format!("subprocess crashed by signal ({st})")
+                            } else if err_vec.is_empty() {
+                                format!("self-test exited with status {st}")
+                            } else {
+                                err_vec
+                                    .iter()
+                                    .rev()
+                                    .take(8)
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .into_iter()
+                                    .rev()
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            };
+                            let (code, msg) = translate_rife_error(&raw);
+                            make_err(code, msg, &raw, &steps)
                         }
                         Err(err) => {
                             let raw = format!("wait self-test subprocess failed: {err}");
@@ -2494,7 +2509,10 @@ unsafe fn restore_hwdec_prop(handle: *mut mpv_handle) {
 
 /// Applies `Off`, `NativeSmooth`, or `Ai` interpolation on `handle`, cleanly restoring
 /// previous `hwdec` and `interpolation`/`video-sync`/`tscale` properties when switching tiers.
-pub unsafe fn apply_rife_command(handle: *mut mpv_handle, args: &JsonValue) -> Result<bool, String> {
+pub unsafe fn apply_rife_command(
+    handle: *mut mpv_handle,
+    args: &JsonValue,
+) -> Result<bool, String> {
     let cfg = RifeScriptConfig::from_json(args);
 
     match cfg.tier {
@@ -2703,10 +2721,12 @@ mod tests {
         .expect("wait cancelled child");
         assert!(matches!(cancelled, ChildWaitOutcome::Cancelled));
         assert!(cancel_started.elapsed() < Duration::from_secs(2));
-        assert!(cancel_child
-            .try_wait()
-            .expect("try_wait cancelled child")
-            .is_some());
+        assert!(
+            cancel_child
+                .try_wait()
+                .expect("try_wait cancelled child")
+                .is_some()
+        );
 
         // A second run after timeout/cancel works and preserves stderr diagnostics.
         let mut cmd = Command::new("sh");
@@ -2939,7 +2959,10 @@ mod tests {
         };
 
         let cases = [
-            (ResolvedBackend::Vstrt, "Backend.TRT(fp16=True, output_format=1"),
+            (
+                ResolvedBackend::Vstrt,
+                "Backend.TRT(fp16=True, output_format=1",
+            ),
             (ResolvedBackend::Vsov, "Backend.OV_GPU(fp16=True"),
             (ResolvedBackend::VsortDml, "Backend.ORT_DML(fp16=True"),
         ];
@@ -2950,7 +2973,10 @@ mod tests {
             assert!(script.contains("vsmlrt.models_path = _MODEL_DIR"));
             assert!(script.contains("vsmlrt.trtexec_path = _trt_cand"));
             assert!(script.contains("RIFEModel.v4_22_lite"));
-            assert!(script.contains(expected_expr), "missing {expected_expr} for {backend:?}");
+            assert!(
+                script.contains(expected_expr),
+                "missing {expected_expr} for {backend:?}"
+            );
             assert!(script.contains("clip.height > 1088"));
             assert!(!script.contains("from vsrife import"));
             assert!(!script.contains("torch_tensorrt"));
@@ -3115,9 +3141,13 @@ mod tests {
     #[test]
     fn upserts_vapoursynth_r75_toml_entry_without_clobbering_system_python() {
         let existing = "\"/usr/lib/python3.14/site-packages/vapoursynth/libvsscript.so\" = [\"/usr/bin/python\",\"/usr/lib/libpython3.14.so.1.0\",\"1796731867\"]\n";
-        let so = Path::new("/home/u/.local/share/nexus/ai-packs/runtime/2026.12.29/lib/python3.12/site-packages/vapoursynth/libvsscript.so");
+        let so = Path::new(
+            "/home/u/.local/share/nexus/ai-packs/runtime/2026.12.29/lib/python3.12/site-packages/vapoursynth/libvsscript.so",
+        );
         let py = Path::new("/home/u/.local/share/nexus/ai-packs/runtime/2026.12.29/bin/python3.12");
-        let libpy = Path::new("/home/u/.local/share/nexus/ai-packs/runtime/2026.12.29/lib/libpython3.12.so.1.0");
+        let libpy = Path::new(
+            "/home/u/.local/share/nexus/ai-packs/runtime/2026.12.29/lib/libpython3.12.so.1.0",
+        );
 
         let added = upsert_vapoursynth_toml_content(existing, so, py, libpy);
         assert!(added.contains("/usr/lib/python3.14/site-packages/vapoursynth/libvsscript.so"));

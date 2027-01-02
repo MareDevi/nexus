@@ -137,10 +137,7 @@ pub(crate) fn bit_depth_for_drm_fourcc(format: u32, rec2100_pq: bool) -> u8 {
     }
 }
 
-fn resolve_wayland_hdr(
-    rec2100_pq: bool,
-    feedback: CompositorColorFeedback,
-) -> (bool, Option<u32>) {
+fn resolve_wayland_hdr(rec2100_pq: bool, feedback: CompositorColorFeedback) -> (bool, Option<u32>) {
     if !rec2100_pq {
         return (false, None);
     }
@@ -286,12 +283,30 @@ mod tests {
 
     #[test]
     fn bit_depth_maps_common_drm_fourccs() {
-        assert_eq!(bit_depth_for_drm_fourcc(fourcc(b'A', b'R', b'2', b'4'), false), 8);
-        assert_eq!(bit_depth_for_drm_fourcc(fourcc(b'X', b'B', b'2', b'4'), false), 8);
-        assert_eq!(bit_depth_for_drm_fourcc(fourcc(b'A', b'R', b'3', b'0'), true), 10);
-        assert_eq!(bit_depth_for_drm_fourcc(fourcc(b'X', b'B', b'3', b'0'), true), 10);
-        assert_eq!(bit_depth_for_drm_fourcc(fourcc(b'A', b'B', b'4', b'H'), true), 16);
-        assert_eq!(bit_depth_for_drm_fourcc(fourcc(b'X', b'B', b'4', b'H'), true), 16);
+        assert_eq!(
+            bit_depth_for_drm_fourcc(fourcc(b'A', b'R', b'2', b'4'), false),
+            8
+        );
+        assert_eq!(
+            bit_depth_for_drm_fourcc(fourcc(b'X', b'B', b'2', b'4'), false),
+            8
+        );
+        assert_eq!(
+            bit_depth_for_drm_fourcc(fourcc(b'A', b'R', b'3', b'0'), true),
+            10
+        );
+        assert_eq!(
+            bit_depth_for_drm_fourcc(fourcc(b'X', b'B', b'3', b'0'), true),
+            10
+        );
+        assert_eq!(
+            bit_depth_for_drm_fourcc(fourcc(b'A', b'B', b'4', b'H'), true),
+            16
+        );
+        assert_eq!(
+            bit_depth_for_drm_fourcc(fourcc(b'X', b'B', b'4', b'H'), true),
+            16
+        );
         assert_eq!(bit_depth_for_drm_fourcc(0, true), 10);
         assert_eq!(bit_depth_for_drm_fourcc(0, false), 8);
     }

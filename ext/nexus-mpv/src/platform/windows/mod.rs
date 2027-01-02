@@ -144,7 +144,8 @@ impl WindowsSurface {
             thread::Builder::new()
                 .name("nexus-mpv-control".into())
                 .spawn(move || {
-                    if let Err(err) = session(&ctx, options, device, target, rx, session_alive.clone())
+                    if let Err(err) =
+                        session(&ctx, options, device, target, rx, session_alive.clone())
                     {
                         report(&ctx, "initFailed", err);
                     }
@@ -210,8 +211,7 @@ impl NativeComponent for WindowsSurface {
             }
             "cacheMaxMb" => {
                 self.options.cache_max_mb = sanitize_cache_max_mb(value);
-                let (max_bytes, max_back_bytes) =
-                    demuxer_cache_limits(self.options.cache_max_mb);
+                let (max_bytes, max_back_bytes) = demuxer_cache_limits(self.options.cache_max_mb);
                 self.send(Message::Property("demuxer-max-bytes", max_bytes));
                 self.send(Message::Property("demuxer-max-back-bytes", max_back_bytes));
             }
@@ -557,8 +557,10 @@ fn render_loop(
             }
             if visible && pending_present != 0 {
                 // An occluded, paused VO may never send a second update.
-                if matches!(updates.recv_timeout(Duration::from_millis(200)),
-                    Err(mpsc::RecvTimeoutError::Disconnected)) {
+                if matches!(
+                    updates.recv_timeout(Duration::from_millis(200)),
+                    Err(mpsc::RecvTimeoutError::Disconnected)
+                ) {
                     return Ok(());
                 }
             } else {
@@ -609,7 +611,11 @@ mod tests {
                     if stage != 0 {
                         let generation = player.gate.switch(tag, false).ok_or("no active video")?;
                         let dir = resolve_builtin_shaders_dir().ok_or("no shader directory")?;
-                        let shaders = if stage == 1 { vec!["ArtCNN_C4F16.glsl".into()] } else { vec![] };
+                        let shaders = if stage == 1 {
+                            vec!["ArtCNN_C4F16.glsl".into()]
+                        } else {
+                            vec![]
+                        };
                         unsafe { apply_builtin_shaders(h, &dir, &shaders)? };
                         player.redraw_after_switch(generation);
                     }

@@ -243,7 +243,8 @@ mod tests {
             "SSimDownscaler.glsl".to_owned(),
             "ravu-zoom-ar-r3.hook".to_owned(),
         ];
-        let paths = resolve_builtin_shader_paths(&dir, &files).expect("bundled shaders should exist");
+        let paths =
+            resolve_builtin_shader_paths(&dir, &files).expect("bundled shaders should exist");
         assert_eq!(paths.len(), 3);
         assert!(paths.iter().all(|p| p.is_file()));
 
@@ -356,10 +357,8 @@ mod tests {
 
     #[test]
     fn materialize_embedded_shaders_refreshes_same_length_content_changes() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "nexus-shader-refresh-test-{}",
-            std::process::id()
-        ));
+        let temp_dir =
+            std::env::temp_dir().join(format!("nexus-shader-refresh-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp_dir);
 
         materialize_embedded_shaders_to(&temp_dir).expect("initial materialize");

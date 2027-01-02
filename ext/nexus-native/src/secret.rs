@@ -170,7 +170,14 @@ fn store_via_os_keyring(key: &str, value: &str) -> bool {
 #[cfg(target_os = "macos")]
 fn lookup_via_os_keyring(key: &str) -> Option<String> {
     let out = Command::new("security")
-        .args(["find-generic-password", "-s", KEYRING_SERVICE, "-a", key, "-w"])
+        .args([
+            "find-generic-password",
+            "-s",
+            KEYRING_SERVICE,
+            "-a",
+            key,
+            "-w",
+        ])
         .output()
         .ok()?;
     if !out.status.success() {

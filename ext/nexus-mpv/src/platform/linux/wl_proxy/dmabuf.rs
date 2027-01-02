@@ -11,8 +11,7 @@ use wl_proxy::protocols::linux_dmabuf_v1::zwp_linux_buffer_params_v1::{
     ZwpLinuxBufferParamsV1, ZwpLinuxBufferParamsV1Flags, ZwpLinuxBufferParamsV1Handler,
 };
 use wl_proxy::protocols::linux_dmabuf_v1::zwp_linux_dmabuf_feedback_v1::{
-    ZwpLinuxDmabufFeedbackV1, ZwpLinuxDmabufFeedbackV1Handler,
-    ZwpLinuxDmabufFeedbackV1TrancheFlags,
+    ZwpLinuxDmabufFeedbackV1, ZwpLinuxDmabufFeedbackV1Handler, ZwpLinuxDmabufFeedbackV1TrancheFlags,
 };
 use wl_proxy::protocols::linux_dmabuf_v1::zwp_linux_dmabuf_v1::{
     ZwpLinuxDmabufV1, ZwpLinuxDmabufV1Handler,
@@ -146,7 +145,12 @@ impl ZwpLinuxDmabufV1Handler for DmabufHandler {
         modifier_lo: u32,
     ) {
         let modifier = ((modifier_hi as u64) << 32) | (modifier_lo as u64);
-        if self.state.borrow().allowed_formats.contains(&(format, modifier)) {
+        if self
+            .state
+            .borrow()
+            .allowed_formats
+            .contains(&(format, modifier))
+        {
             slf.send_modifier(format, modifier_hi, modifier_lo);
         }
     }

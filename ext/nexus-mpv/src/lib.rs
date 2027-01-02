@@ -9,11 +9,11 @@
 mod audio;
 pub(crate) mod danmaku;
 mod mpv;
+mod platform;
 #[cfg(any(target_os = "linux", windows))]
 mod playback;
 #[cfg(any(target_os = "linux", windows))]
 mod playback_gate;
-mod platform;
 
 use nsh_core::prelude::*;
 

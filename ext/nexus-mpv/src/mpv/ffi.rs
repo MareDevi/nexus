@@ -255,7 +255,11 @@ pub fn error_message(code: c_int) -> String {
 
 /// Safe helper for `mpv_set_option_string`.
 #[cfg(any(target_os = "linux", windows))]
-pub unsafe fn set_option_str(handle: *mut mpv_handle, name: &str, value: &str) -> Result<(), String> {
+pub unsafe fn set_option_str(
+    handle: *mut mpv_handle,
+    name: &str,
+    value: &str,
+) -> Result<(), String> {
     let c_name = CString::new(name).map_err(|_| format!("invalid option name: {name}"))?;
     let c_val = CString::new(value).map_err(|_| format!("invalid option value for {name}"))?;
     let rc = unsafe { mpv_set_option_string(handle, c_name.as_ptr(), c_val.as_ptr()) };
@@ -268,7 +272,10 @@ pub unsafe fn set_option_str(handle: *mut mpv_handle, name: &str, value: &str) -
 
 /// Safe helper for `mpv_load_config_file`.
 #[cfg(any(target_os = "linux", windows))]
-pub unsafe fn load_config_file(handle: *mut mpv_handle, path: &std::path::Path) -> Result<(), String> {
+pub unsafe fn load_config_file(
+    handle: *mut mpv_handle,
+    path: &std::path::Path,
+) -> Result<(), String> {
     let raw = path.to_string_lossy();
     let c_path = CString::new(raw.as_ref()).map_err(|_| format!("invalid config path: {raw}"))?;
     let rc = unsafe { mpv_load_config_file(handle, c_path.as_ptr()) };
@@ -339,12 +346,19 @@ pub unsafe fn set_http_header_fields(
 
 /// Safe helper for `mpv_set_property_string`.
 #[cfg(any(target_os = "linux", windows))]
-pub unsafe fn set_property_str(handle: *mut mpv_handle, name: &str, value: &str) -> Result<(), String> {
+pub unsafe fn set_property_str(
+    handle: *mut mpv_handle,
+    name: &str,
+    value: &str,
+) -> Result<(), String> {
     let c_name = CString::new(name).map_err(|_| format!("invalid property name: {name}"))?;
     let c_val = CString::new(value).map_err(|_| format!("invalid property value for {name}"))?;
     let rc = unsafe { mpv_set_property_string(handle, c_name.as_ptr(), c_val.as_ptr()) };
     if rc < 0 {
-        Err(format!("mpv property `{name}` failed: {}", error_message(rc)))
+        Err(format!(
+            "mpv property `{name}` failed: {}",
+            error_message(rc)
+        ))
     } else {
         Ok(())
     }
@@ -355,9 +369,15 @@ pub unsafe fn set_property_str(handle: *mut mpv_handle, name: &str, value: &str)
 pub unsafe fn has_next_frame(ctx: *mut mpv_render_context) -> bool {
     #[repr(C)]
     #[derive(Default)]
-    struct FrameInfo { flags: u64, target_time: i64 }
+    struct FrameInfo {
+        flags: u64,
+        target_time: i64,
+    }
     let mut info = FrameInfo::default();
-    let param = mpv_render_param { type_: 11, data: std::ptr::from_mut(&mut info).cast() };
+    let param = mpv_render_param {
+        type_: 11,
+        data: std::ptr::from_mut(&mut info).cast(),
+    };
     unsafe { mpv_render_context_get_info(ctx, param) >= 0 && info.flags & 1 != 0 }
 }
 
@@ -369,7 +389,9 @@ pub unsafe fn get_property_str(handle: *mut mpv_handle, name: &str) -> Option<St
     if raw.is_null() {
         return None;
     }
-    let text = unsafe { CStr::from_ptr(raw) }.to_string_lossy().into_owned();
+    let text = unsafe { CStr::from_ptr(raw) }
+        .to_string_lossy()
+        .into_owned();
     unsafe { mpv_free(raw.cast()) };
     Some(text)
 }
@@ -434,7 +456,12 @@ impl GlProcResolver {
         let glx_get_proc = unsafe {
             load_symbol_from_libs(&["libGL.so.1", "libGL.so"], "glXGetProcAddressARB")
                 .or_else(|| load_symbol_from_libs(&["libGL.so.1", "libGL.so"], "glXGetProcAddress"))
-                .map(|p| std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*const c_char) -> *mut c_void>(p))
+                .map(|p| {
+                    std::mem::transmute::<
+                        *mut c_void,
+                        unsafe extern "C" fn(*const c_char) -> *mut c_void,
+                    >(p)
+                })
         };
 
         let mut resolver = Self {
@@ -559,7 +586,9 @@ mod tests {
             assert_eq!(list.num, 1);
             let first_node = &*list.values;
             assert_eq!(first_node.format, MPV_FORMAT_STRING);
-            let first = CStr::from_ptr(first_node.u.string).to_string_lossy().into_owned();
+            let first = CStr::from_ptr(first_node.u.string)
+                .to_string_lossy()
+                .into_owned();
             mpv_free_node_contents(&mut node);
             mpv_terminate_destroy(handle);
 

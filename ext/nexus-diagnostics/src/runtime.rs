@@ -98,7 +98,10 @@ pub(crate) fn format_terminal(row: &Record, ansi: bool) -> String {
     if !is_issue {
         let ctx = compact_context(e);
         if ctx.is_empty() {
-            return format!("{dim}{clock}{reset} {color}{level_upper}{reset} [{}] {summary}", e.module);
+            return format!(
+                "{dim}{clock}{reset} {color}{level_upper}{reset} [{}] {summary}",
+                e.module
+            );
         }
         return format!(
             "{dim}{clock}{reset} {color}{level_upper}{reset} [{}] {summary} {dim}({ctx}){reset}",
@@ -221,7 +224,8 @@ mod tests {
     #[test]
     fn formats_info_single_line_and_error_expanded() {
         let info_rec = Record {
-            event: Event::log("playback", "info", "DirectPlay ready").with_context(json!({"ms": 38})),
+            event: Event::log("playback", "info", "DirectPlay ready")
+                .with_context(json!({"ms": 38})),
             at: 54_609_008,
             elapsed: 100,
             seq: 1,
@@ -248,9 +252,16 @@ mod tests {
         };
         let err_block = format_terminal(&err_rec, false);
         assert!(err_block.contains("ERROR [mpv] Shader compile failed"));
-        assert!(err_block.contains("├─ at   : ext/nexus-mpv/src/playback.rs:390 (mpv.shader_error · sid=A1-4)"));
+        assert!(
+            err_block.contains(
+                "├─ at   : ext/nexus-mpv/src/playback.rs:390 (mpv.shader_error · sid=A1-4)"
+            )
+        );
         assert!(err_block.contains("├─ cause: undeclared identifier 'HOOKED_tex'"));
         assert!(err_block.contains("├─ ctx  : shader=\"Anime4K.glsl\""));
-        assert!(err_block.contains("└─ stack: at apply_shader (shaders.rs:142) → at load (playback.rs:390)"));
+        assert!(
+            err_block
+                .contains("└─ stack: at apply_shader (shaders.rs:142) → at load (playback.rs:390)")
+        );
     }
 }

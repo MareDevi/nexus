@@ -311,10 +311,19 @@ impl NativeComponent for DanmakuOverlaySurface {
                 }
             }
             "syncClock" => {
-                let pos = args.get("position").and_then(JsonValue::as_f64).unwrap_or(0.0);
-                let paused = args.get("paused").and_then(JsonValue::as_bool).unwrap_or(false);
+                let pos = args
+                    .get("position")
+                    .and_then(JsonValue::as_f64)
+                    .unwrap_or(0.0);
+                let paused = args
+                    .get("paused")
+                    .and_then(JsonValue::as_bool)
+                    .unwrap_or(false);
                 let rate = args.get("rate").and_then(JsonValue::as_f64).unwrap_or(1.0);
-                let is_seek = args.get("seek").and_then(JsonValue::as_bool).unwrap_or(false);
+                let is_seek = args
+                    .get("seek")
+                    .and_then(JsonValue::as_bool)
+                    .unwrap_or(false);
                 state.cancel_wake();
                 state.engine.clock.sync(pos, paused, rate, Instant::now());
                 if is_seek {
@@ -358,8 +367,14 @@ mod tests {
         cache.touch(1);
         cache.insert_surface(MAX_CACHED_SURFACES as u64 + 1, 240, make_surface(32, 32));
 
-        assert!(cache.map.contains_key(&1), "recently touched entry must stay");
-        assert!(!cache.map.contains_key(&2), "least-recently-used entry must evict");
+        assert!(
+            cache.map.contains_key(&1),
+            "recently touched entry must stay"
+        );
+        assert!(
+            !cache.map.contains_key(&2),
+            "least-recently-used entry must evict"
+        );
         assert!(cache.map.contains_key(&(MAX_CACHED_SURFACES as u64 + 1)));
     }
 

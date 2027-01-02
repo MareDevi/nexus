@@ -111,7 +111,8 @@ impl Default for InstallStatus {
     }
 }
 
-static STATUS: LazyLock<Mutex<InstallStatus>> = LazyLock::new(|| Mutex::new(InstallStatus::default()));
+static STATUS: LazyLock<Mutex<InstallStatus>> =
+    LazyLock::new(|| Mutex::new(InstallStatus::default()));
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
@@ -239,10 +240,7 @@ pub fn load_installed_state(packs_dir: &Path) -> InstalledState {
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
-pub fn save_installed_state_atomic(
-    packs_dir: &Path,
-    state: &InstalledState,
-) -> Result<(), String> {
+pub fn save_installed_state_atomic(packs_dir: &Path, state: &InstalledState) -> Result<(), String> {
     fs::create_dir_all(packs_dir).map_err(|e| format!("create ai-packs dir failed: {e}"))?;
     let body = serde_json::to_string_pretty(state)
         .map_err(|e| format!("serialize installed.json failed: {e}"))?;
@@ -258,8 +256,7 @@ pub fn save_installed_state_atomic(
         f.sync_all()
             .map_err(|e| format!("sync installed.json.tmp failed: {e}"))?;
     }
-    fs::rename(&tmp_path, &final_path)
-        .map_err(|e| format!("commit installed.json failed: {e}"))?;
+    fs::rename(&tmp_path, &final_path).map_err(|e| format!("commit installed.json failed: {e}"))?;
     Ok(())
 }
 
@@ -402,9 +399,12 @@ fn extract_tar_gz_atomic(
             .map_err(|e| format!("tar entry path error: {e}"))?
             .into_owned();
         if rel_path.is_absolute()
-            || rel_path
-                .components()
-                .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+            || rel_path.components().any(|c| {
+                matches!(
+                    c,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
         {
             let _ = fs::remove_dir_all(&stage_dir);
             return Err(format!("unsafe archive entry path: {}", rel_path.display()));
@@ -477,8 +477,7 @@ fn download_with_resume(
             .map_err(|e| format!("open part file for resume failed: {e}"))?;
         (f, existing_len)
     } else {
-        let f = File::create(part_path)
-            .map_err(|e| format!("create part file failed: {e}"))?;
+        let f = File::create(part_path).map_err(|e| format!("create part file failed: {e}"))?;
         (f, 0u64)
     };
 
@@ -642,8 +641,7 @@ fn run_install_pipeline(
             .models
             .get("rife-v4.26")
             .ok_or_else(|| "manifest missing rife-v4.26 model pack".to_owned())?;
-        let (hq_slot, hq_dir) =
-            next_version_slot(&packs_dir.join("models/rife-v4.26"), ver_label);
+        let (hq_slot, hq_dir) = next_version_slot(&packs_dir.join("models/rife-v4.26"), ver_label);
         plan.push((
             "models-rife-hq".to_owned(),
             ComponentKind::Model("rife-v4.26".to_owned()),
@@ -736,8 +734,12 @@ fn run_install_pipeline(
         }
         staged_updates.push((kind, slot));
         record(
-            Event::log("rife", "info", format!("AI 扩展包组件已校验并安装: {label}"))
-                .with_code("rife.pack_extracted"),
+            Event::log(
+                "rife",
+                "info",
+                format!("AI 扩展包组件已校验并安装: {label}"),
+            )
+            .with_code("rife.pack_extracted"),
         );
     }
 
@@ -942,9 +944,13 @@ impl AiPackManager {
             if let Err(err) = res {
                 if err != "cancelled" {
                     record(
-                        Event::log("rife", "error", format!("AI 扩展包安装失败 (backend={backend})"))
-                            .with_code("rife.pack_install_failed")
-                            .with_error(&err),
+                        Event::log(
+                            "rife",
+                            "error",
+                            format!("AI 扩展包安装失败 (backend={backend})"),
+                        )
+                        .with_code("rife.pack_install_failed")
+                        .with_error(&err),
                     );
                 }
                 update_status(|st| {
@@ -953,7 +959,11 @@ impl AiPackManager {
                     } else {
                         "error".to_owned()
                     };
-                    st.error = if err == "cancelled" { String::new() } else { err };
+                    st.error = if err == "cancelled" {
+                        String::new()
+                    } else {
+                        err
+                    };
                 });
             }
             ACTIVE.store(false, Ordering::SeqCst);
@@ -976,8 +986,12 @@ impl AiPackManager {
             Err(err) => return json!({ "ok": false, "detail": err, "freedBytes": 0 }).to_string(),
         };
         record(
-            Event::log("rife", "info", format!("已清理 AI 引擎缓存 (freed={freed}B)"))
-                .with_code("rife.cache_cleared"),
+            Event::log(
+                "rife",
+                "info",
+                format!("已清理 AI 引擎缓存 (freed={freed}B)"),
+            )
+            .with_code("rife.cache_cleared"),
         );
         json!({ "ok": true, "freedBytes": freed, "detail": "" }).to_string()
     }
@@ -1100,10 +1114,8 @@ mod tests {
 
     #[test]
     fn install_pipeline_downloads_verifies_sha256_and_extracts_atomically() {
-        let runtime_tgz = make_tar_gz_bytes(&[
-            ("vsmlrt.py", b"# vsmlrt mock\n"),
-            ("bin/python3", b"mock"),
-        ]);
+        let runtime_tgz =
+            make_tar_gz_bytes(&[("vsmlrt.py", b"# vsmlrt mock\n"), ("bin/python3", b"mock")]);
         let backend_tgz = make_tar_gz_bytes(&[("libvstrt.so", b"ELF-mock")]);
         let model_tgz = make_tar_gz_bytes(&[("rife_v4.22_lite.onnx", b"ONNX-mock")]);
 
@@ -1228,10 +1240,8 @@ mod tests {
             .map(|b| format!("{b:02x}"))
             .collect();
 
-        let runtime_tgz = make_tar_gz_bytes(&[
-            ("vsmlrt.py", b"# vsmlrt v2\n"),
-            ("bin/python3", b"mock-v2"),
-        ]);
+        let runtime_tgz =
+            make_tar_gz_bytes(&[("vsmlrt.py", b"# vsmlrt v2\n"), ("bin/python3", b"mock-v2")]);
         let backend_tgz = make_tar_gz_bytes(&[("libvstrt.so", b"ELF-v2")]);
         let model_tgz = make_tar_gz_bytes(&[("rife_v4.22_lite.onnx", b"ONNX-v2")]);
 
@@ -1438,10 +1448,8 @@ mod tests {
             }
         });
 
-        let tmp = std::env::temp_dir().join(format!(
-            "nexus-ai-packs-badsha-{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("nexus-ai-packs-badsha-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
 
         let res = run_install_pipeline(

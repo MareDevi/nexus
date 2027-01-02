@@ -26,17 +26,17 @@ use windows::Win32::Graphics::{
         ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
     },
     Direct3D::D3D_DRIVER_TYPE_HARDWARE,
-    Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device},
+    Direct3D11::{
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
+    },
     DirectComposition::{IDCompositionDesktopDevice, IDCompositionVisual2},
     DirectWrite::{
         DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_WEIGHT_BOLD, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
-        IDWriteFactory, IDWriteTextFormat,
+        DWRITE_FONT_WEIGHT_BOLD, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory,
+        IDWriteTextFormat,
     },
     Dxgi::{
-        Common::{
-            DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
-        },
+        Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC},
         CreateDXGIFactory2, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
         DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice,
         IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
@@ -49,13 +49,8 @@ use crate::danmaku::{DanmakuEngine, VisibleDanmaku};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const MAX_TEXT_FORMATS: usize = 64;
-const OUTLINE_OFFSETS: [(f32, f32); 5] = [
-    (-1.2, 0.0),
-    (1.2, 0.0),
-    (0.0, -1.2),
-    (0.0, 1.2),
-    (1.5, 1.5),
-];
+const OUTLINE_OFFSETS: [(f32, f32); 5] =
+    [(-1.2, 0.0), (1.2, 0.0), (0.0, -1.2), (0.0, 1.2), (1.5, 1.5)];
 
 #[derive(Clone, Copy)]
 struct ClockSync {

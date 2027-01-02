@@ -90,7 +90,10 @@ impl HandlePtr {
     }
 
     fn take_shaders(&self) -> Option<Vec<String>> {
-        self.shaders.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.shaders
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     // Arm after the property write. A very fast backend may already have
@@ -103,11 +106,14 @@ impl HandlePtr {
     }
 
     fn request_redraw(&self) {
-        let result = unsafe {
-            mpv::run_command(self.raw, &["osd-overlay", "7922", "ass-events", ""])
-        };
+        let result =
+            unsafe { mpv::run_command(self.raw, &["osd-overlay", "7922", "ass-events", ""]) };
         if let Err(err) = result {
-            record(Event::log("mpv", "warn", format!("Shader redraw failed: {err}")));
+            record(Event::log(
+                "mpv",
+                "warn",
+                format!("Shader redraw failed: {err}"),
+            ));
         }
     }
 
@@ -173,13 +179,20 @@ impl PendingAfterLoads {
         if let Some(entry_id) = entry_id {
             if let Some(pending) = self.by_entry.get(&entry_id) {
                 if pending.tag == tag {
-                    return self.by_entry.remove(&entry_id).map(|pending| pending.selection);
+                    return self
+                        .by_entry
+                        .remove(&entry_id)
+                        .map(|pending| pending.selection);
                 }
                 // Entry ids can be reused after replacement; never hand a newer
                 // tag's selection to a delayed event for an older load.
                 return None;
             }
-            if self.fallback.as_ref().is_some_and(|pending| pending.tag == tag) {
+            if self
+                .fallback
+                .as_ref()
+                .is_some_and(|pending| pending.tag == tag)
+            {
                 return self.fallback.take().map(|pending| pending.selection);
             }
             return None;
@@ -393,8 +406,7 @@ pub(crate) fn initialize_player(
         let _ = mpv::set_option_str(handle, "ytdl", "no");
         // Allow `show-text` feedback from user's input.conf (e.g. shader switching),
         // while keeping Nexus's own transport commands silent via `no-osd`.
-        let _ =
-            mpv::set_option_str(handle, "osd-level", if has_input_conf { "1" } else { "0" });
+        let _ = mpv::set_option_str(handle, "osd-level", if has_input_conf { "1" } else { "0" });
         mpv::configure_keyboard(handle, custom_conf.is_some());
     }
 
@@ -407,13 +419,11 @@ pub(crate) fn initialize_player(
     unsafe {
         let _ = mpv::set_property_str(handle, "vo", "libmpv");
         let _ = mpv::set_property_str(handle, "osc", "no");
-        let _ =
-            mpv::set_property_str(handle, "osd-level", if has_input_conf { "1" } else { "0" });
+        let _ = mpv::set_property_str(handle, "osd-level", if has_input_conf { "1" } else { "0" });
         if !is_external && !initial_shaders.is_empty() {
             match mpv::resolve_builtin_shaders_dir() {
                 Some(dir) => {
-                    if let Err(err) = mpv::apply_builtin_shaders(handle, &dir, initial_shaders)
-                    {
+                    if let Err(err) = mpv::apply_builtin_shaders(handle, &dir, initial_shaders) {
                         ctx.emit(
                             "debug",
                             json!({ "kind": "initShaders", "ok": false, "error": err }),
@@ -460,7 +470,9 @@ pub(crate) fn playback_command(client: &HandlePtr, name: &str, args: &JsonValue)
             gate.user_paused = if name == "togglePause" {
                 !gate.user_paused
             } else {
-                args.get("paused").and_then(JsonValue::as_bool).unwrap_or(false)
+                args.get("paused")
+                    .and_then(JsonValue::as_bool)
+                    .unwrap_or(false)
             };
             unsafe { mpv_wakeup(h) };
             return;
@@ -472,8 +484,7 @@ pub(crate) fn playback_command(client: &HandlePtr, name: &str, args: &JsonValue)
                 .get("paused")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let _ =
-                unsafe { mpv::set_property_str(h, "pause", if paused { "yes" } else { "no" }) };
+            let _ = unsafe { mpv::set_property_str(h, "pause", if paused { "yes" } else { "no" }) };
         }
         "togglePause" => {
             let _ = unsafe { mpv::run_command(h, &["no-osd", "cycle", "pause"]) };
@@ -499,8 +510,7 @@ pub(crate) fn playback_command(client: &HandlePtr, name: &str, args: &JsonValue)
         }
         "setMute" => {
             let muted = args.get("muted").and_then(|v| v.as_bool()).unwrap_or(false);
-            let _ =
-                unsafe { mpv::set_property_str(h, "mute", if muted { "yes" } else { "no" }) };
+            let _ = unsafe { mpv::set_property_str(h, "mute", if muted { "yes" } else { "no" }) };
         }
         "setSpeed" => {
             if let Some(speed) = args.get("speed").and_then(|v| v.as_f64()) {
@@ -714,9 +724,16 @@ pub(crate) fn run_mpv_event_loop(
 
 fn shader_failure(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
-    ["shader compilation failed", "failed to compile shader", "failed to compile fragment",
-        "failed to compile compute", "failed to compile vertex", "shader failed to compile"]
-        .iter().any(|pattern| lower.contains(pattern))
+    [
+        "shader compilation failed",
+        "failed to compile shader",
+        "failed to compile fragment",
+        "failed to compile compute",
+        "failed to compile vertex",
+        "shader failed to compile",
+    ]
+    .iter()
+    .any(|pattern| lower.contains(pattern))
 }
 
 fn run_mpv_event_loop_inner(
@@ -744,7 +761,8 @@ fn run_mpv_event_loop_inner(
     let mut initial_position = None;
     let mut buffering_since = None;
     let mut active_shaders = if unsafe { get_property_str(handle.raw, "glsl-shaders") }
-        .is_some_and(|list| !list.is_empty()) {
+        .is_some_and(|list| !list.is_empty())
+    {
         handle.initial_shaders.clone()
     } else {
         Vec::new()
@@ -759,9 +777,14 @@ fn run_mpv_event_loop_inner(
                 continue;
             }
             // Validate before arming a wait. Rejected paths never cause a redraw.
-            if !shaders.is_empty() && !resolve_builtin_shaders_dir()
-                .is_some_and(|dir| resolve_builtin_shader_paths(&dir, &shaders).is_ok()) {
-                ctx.emit("debug", json!({"kind":"setShaders","ok":false,"error":"Invalid shader paths"}));
+            if !shaders.is_empty()
+                && !resolve_builtin_shaders_dir()
+                    .is_some_and(|dir| resolve_builtin_shader_paths(&dir, &shaders).is_ok())
+            {
+                ctx.emit(
+                    "debug",
+                    json!({"kind":"setShaders","ok":false,"error":"Invalid shader paths"}),
+                );
                 continue;
             }
             let mut switch_generation = None;
@@ -770,8 +793,8 @@ fn run_mpv_event_loop_inner(
                 gate.tag == current_tag && !gate.audio_only
             };
             if video {
-                let paused = unsafe { get_property_str(handle.raw, "pause") }
-                    .is_some_and(|p| p == "yes");
+                let paused =
+                    unsafe { get_property_str(handle.raw, "pause") }.is_some_and(|p| p == "yes");
                 if let Err(err) = unsafe { set_property_str(handle.raw, "pause", "yes") } {
                     ctx.emit("debug", json!({"kind":"setShaders","ok":false,"error":err}));
                     continue;
@@ -794,8 +817,10 @@ fn run_mpv_event_loop_inner(
                 handle.redraw_after_switch(generation);
             }
             if result.is_ok() && !active_shaders.is_empty() {
-                record(Event::new("mpv.shader_applied", current_tag.diagnostic_id)
-                    .with_context(json!({"shaders": active_shaders})));
+                record(
+                    Event::new("mpv.shader_applied", current_tag.diagnostic_id)
+                        .with_context(json!({"shaders": active_shaders})),
+                );
             }
             ctx.emit(
                 "debug",
@@ -806,7 +831,11 @@ fn run_mpv_event_loop_inner(
             );
         }
         // GTK snapshots publish via atomics only, without retaining an mpv handle.
-        let timeout = if cfg!(target_os = "linux") && state.internal_hold { 0.016 } else { 0.2 };
+        let timeout = if cfg!(target_os = "linux") && state.internal_hold {
+            0.016
+        } else {
+            0.2
+        };
         let ev_ptr = unsafe { mpv::mpv_wait_event(handle.raw, timeout) };
         if ev_ptr.is_null() {
             continue;
@@ -835,7 +864,9 @@ fn run_mpv_event_loop_inner(
                         if is_err || is_render_warn {
                             let text = unsafe { CStr::from_ptr(msg.text) }.to_string_lossy();
                             let trimmed = text.trim();
-                            if is_err && loaded && !active_shaders.is_empty()
+                            if is_err
+                                && loaded
+                                && !active_shaders.is_empty()
                                 && (prefix.starts_with("vo") || prefix.contains("gpu"))
                                 && shader_failure(trimmed)
                             {
@@ -844,7 +875,10 @@ fn run_mpv_event_loop_inner(
                                 } else {
                                     std::mem::take(&mut last_good)
                                 });
-                                ctx.emit("debug", json!({"kind":"setShaders","ok":false,"error":trimmed}));
+                                ctx.emit(
+                                    "debug",
+                                    json!({"kind":"setShaders","ok":false,"error":trimmed}),
+                                );
                             }
                             if !trimmed.is_empty() {
                                 let lvl = if is_err { "error" } else { "warn" };
@@ -924,10 +958,7 @@ fn run_mpv_event_loop_inner(
                         let title = sub.title.as_deref().unwrap_or("");
                         let lang = sub.lang.as_deref().unwrap_or("");
                         let _ = unsafe {
-                            mpv::run_command(
-                                handle.raw,
-                                &["sub-add", &sub.url, flag, title, lang],
-                            )
+                            mpv::run_command(handle.raw, &["sub-add", &sub.url, flag, title, lang])
                         };
                     }
                 }
@@ -957,8 +988,10 @@ fn run_mpv_event_loop_inner(
                 if gate.tag == current_tag {
                     gate.restarted = true;
                     // A short file may have rendered before FILE_LOADED was dequeued.
-                    if gate.started.is_some() && !gate.audio_only
-                        && !handle.gate.is_submitted(gate.generation) {
+                    if gate.started.is_some()
+                        && !gate.audio_only
+                        && !handle.gate.is_submitted(gate.generation)
+                    {
                         drop(gate);
                         handle.request_redraw();
                     }
@@ -1017,7 +1050,12 @@ fn run_mpv_event_loop_inner(
                 match name.as_ref() {
                     "time-pos" if prop.format == MPV_FORMAT_DOUBLE && !prop.data.is_null() => {
                         state.position = unsafe { *(prop.data as *const f64) }.max(0.0);
-                        if loaded && !state.internal_hold && !state.playing && !state.paused && !state.buffering {
+                        if loaded
+                            && !state.internal_hold
+                            && !state.playing
+                            && !state.paused
+                            && !state.buffering
+                        {
                             let first = initial_position.get_or_insert(state.position);
                             if state.position > *first {
                                 state.playing = true;
@@ -1118,7 +1156,9 @@ fn run_mpv_event_loop_inner(
 
         if state.internal_hold && alive.load(Ordering::Acquire) {
             let mut gate = handle.gate.lock();
-            if gate.tag == current_tag && let Some(start) = gate.started {
+            if gate.tag == current_tag
+                && let Some(start) = gate.started
+            {
                 if state.paused != gate.user_paused {
                     state.paused = gate.user_paused;
                     state_dirty = true;
@@ -1130,30 +1170,52 @@ fn run_mpv_event_loop_inner(
                     } else {
                         drop(gate);
                         handle.gate.cancel(Some(current_tag));
-                        ctx.emit("error", error_payload("renderContextFailed",
-                            "Video frame submission failed", current_tag));
+                        ctx.emit(
+                            "error",
+                            error_payload(
+                                "renderContextFailed",
+                                "Video frame submission failed",
+                                current_tag,
+                            ),
+                        );
                     }
                     continue;
                 }
                 if !gate.warned && start.elapsed() >= Duration::from_secs(30) {
                     gate.warned = true;
-                    record(Event::new("mpv.render_slow", current_tag.diagnostic_id)
-                        .with_level("warn").with_message("Waiting for video presentation"));
+                    record(
+                        Event::new("mpv.render_slow", current_tag.diagnostic_id)
+                            .with_level("warn")
+                            .with_message("Waiting for video presentation"),
+                    );
                 }
-                if loaded && fallback.is_none()
-                    && handle.shaders.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+                if loaded
+                    && fallback.is_none()
+                    && handle
+                        .shaders
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .is_none()
                     && handle.gate.release(&mut gate, current_tag)
                 {
                     state.switching_shaders = false;
                     last_good.clone_from(&active_shaders);
                     state.internal_hold = false;
                     let elapsed = start.elapsed().as_millis();
-                    record(Event::new("mpv.gate_released", current_tag.diagnostic_id)
-                        .with_context(json!({"elapsedMs": elapsed, "audioOnly": gate.audio_only,
-                            "renderGeneration": gate.generation})));
-                    if !state.paused && let Err(err) = unsafe { set_property_str(handle.raw, "pause", "no") } {
+                    record(
+                        Event::new("mpv.gate_released", current_tag.diagnostic_id).with_context(
+                            json!({"elapsedMs": elapsed, "audioOnly": gate.audio_only,
+                            "renderGeneration": gate.generation}),
+                        ),
+                    );
+                    if !state.paused
+                        && let Err(err) = unsafe { set_property_str(handle.raw, "pause", "no") }
+                    {
                         state.paused = true;
-                        ctx.emit("error", error_payload("playbackInterrupted", &err, current_tag));
+                        ctx.emit(
+                            "error",
+                            error_payload("playbackInterrupted", &err, current_tag),
+                        );
                     }
                     drop(gate);
                     emit_state(&state, current_tag, &ctx);
@@ -1525,7 +1587,10 @@ mod load_tests {
         assert_eq!(sanitize_cache_max_mb(Some(&json!(16))), MIN_CACHE_MAX_MB);
         assert_eq!(sanitize_cache_max_mb(Some(&json!(512))), 512);
         assert_eq!(sanitize_cache_max_mb(Some(&json!(9999))), MAX_CACHE_MAX_MB);
-        assert_eq!(sanitize_cache_max_mb(Some(&json!("bad"))), DEFAULT_CACHE_MAX_MB);
+        assert_eq!(
+            sanitize_cache_max_mb(Some(&json!("bad"))),
+            DEFAULT_CACHE_MAX_MB
+        );
 
         assert_eq!(
             demuxer_cache_limits(150),

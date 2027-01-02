@@ -144,7 +144,10 @@ fn default_volume() -> f64 {
 #[serde(tag = "type", rename_all = "camelCase")]
 #[cfg_attr(
     not(target_os = "linux"),
-    expect(dead_code, reason = "Only MPRIS currently produces the full command set")
+    expect(
+        dead_code,
+        reason = "Only MPRIS currently produces the full command set"
+    )
 )]
 pub(crate) enum MediaCommand {
     Play,

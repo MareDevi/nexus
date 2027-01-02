@@ -153,7 +153,9 @@ impl MonotonicClock {
         if self.paused {
             return self.anchor_media_sec.max(0.0);
         }
-        let elapsed = now.saturating_duration_since(self.anchor_instant).as_secs_f64();
+        let elapsed = now
+            .saturating_duration_since(self.anchor_instant)
+            .as_secs_f64();
         (self.anchor_media_sec + elapsed * self.rate).max(0.0)
     }
 
@@ -414,7 +416,9 @@ impl DanmakuEngine {
         }
         // Source IDs preserve input order when comments share a timestamp.
         parsed.sort_unstable_by(|a, b| {
-            a.time_sec.total_cmp(&b.time_sec).then_with(|| a.id.cmp(&b.id))
+            a.time_sec
+                .total_cmp(&b.time_sec)
+                .then_with(|| a.id.cmp(&b.id))
         });
         let count = parsed.len();
         self.items = parsed;
@@ -536,8 +540,9 @@ impl DanmakuEngine {
         self.last_media_sec = effective_sec;
 
         // Drop expired comments and enforce live keyword filter
-        self.active
-            .retain(|c| effective_sec >= c.spawn_time && effective_sec <= c.spawn_time + c.duration);
+        self.active.retain(|c| {
+            effective_sec >= c.spawn_time && effective_sec <= c.spawn_time + c.duration
+        });
         self.prune_blocked_active();
 
         let metrics = self.layout_metrics(viewport_h);
@@ -718,7 +723,9 @@ mod tests {
     #[test]
     fn engine_applies_display_settings_and_clears_visible_comments() {
         let mut engine = DanmakuEngine::default();
-        engine.config.apply_json(&json!({"opacity": 0.5, "fontScale": 1.5}));
+        engine
+            .config
+            .apply_json(&json!({"opacity": 0.5, "fontScale": 1.5}));
         engine.load_json(&json!([
             {"time": 1.0, "text": "Test", "color": 0xff0000, "fontSize": 20}
         ]));
@@ -756,13 +763,18 @@ mod tests {
         let frame = engine.step(1280.0, 720.0, t0);
         // Spoiler filtered out -> 3 visible comments
         assert_eq!(frame.len(), 3);
-        let scrolls: Vec<&VisibleDanmaku> = frame.iter().filter(|d| d.text.contains("comment")).collect();
+        let scrolls: Vec<&VisibleDanmaku> = frame
+            .iter()
+            .filter(|d| d.text.contains("comment"))
+            .collect();
         assert_eq!(scrolls.len(), 2);
         // Non-overlapping distinct lanes
         assert_ne!(scrolls[0].y, scrolls[1].y);
 
         // Seeking back clears active comments cleanly
-        engine.clock.sync(1.0, false, 1.0, t0 + Duration::from_millis(50));
+        engine
+            .clock
+            .sync(1.0, false, 1.0, t0 + Duration::from_millis(50));
         let after_seek = engine.step(1280.0, 720.0, t0 + Duration::from_millis(50));
         assert!(after_seek.is_empty());
     }
@@ -956,7 +968,9 @@ mod tests {
         assert_eq!(before.len(), 2);
 
         // Update keywords while paused via config.apply_json and step()
-        engine.config.apply_json(&json!({ "blockedKeywords": ["spoiler"] }));
+        engine
+            .config
+            .apply_json(&json!({ "blockedKeywords": ["spoiler"] }));
         let after = engine.step(1280.0, 720.0, t0 + Duration::from_millis(100));
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].text, "Safe comment");

@@ -19,8 +19,7 @@ const CONNECT_TIMEOUT_SECS: u64 = 10;
 const GLOBAL_TIMEOUT_SECS: u64 = 15;
 const MAX_RESPONSE_BYTES: u64 = 32 * 1024 * 1024;
 
-const BASE64_TABLE: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CredentialSource {
@@ -229,8 +228,8 @@ fn compute_signature(
 fn percent_encode_query_component(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.as_bytes() {
-        let is_unreserved = byte.is_ascii_alphanumeric()
-            || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        let is_unreserved =
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
         if is_unreserved {
             out.push(*byte as char);
         } else {
@@ -1080,7 +1079,8 @@ impl DanmakuClient {
                 query.push_str("&episode=");
                 query.push_str(&percent_encode_query_component(trimmed_episode));
             }
-            execute_signed_request("search", "/api/v2/search/episodes", Some(&query), None).to_json()
+            execute_signed_request("search", "/api/v2/search/episodes", Some(&query), None)
+                .to_json()
         })
         .await
     }
@@ -1089,13 +1089,8 @@ impl DanmakuClient {
     pub async fn fetch_comments(episode_id: i64, with_related: bool, ch_convert: i32) -> String {
         run_on_thread(move || {
             if episode_id <= 0 {
-                return ClientEnvelope::err(
-                    0,
-                    "invalid_response",
-                    None,
-                    "Invalid episodeId",
-                )
-                .to_json();
+                return ClientEnvelope::err(0, "invalid_response", None, "Invalid episodeId")
+                    .to_json();
             }
             let path = format!("/api/v2/comment/{episode_id}");
             let normalized_convert = match ch_convert {

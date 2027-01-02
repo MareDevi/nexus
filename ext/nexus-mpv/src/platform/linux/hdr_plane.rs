@@ -22,7 +22,9 @@ use wayland_client::{
 };
 use wayland_protocols::wp::{
     color_management::v1::client::{
-        wp_color_management_surface_feedback_v1::{self as feedback, WpColorManagementSurfaceFeedbackV1},
+        wp_color_management_surface_feedback_v1::{
+            self as feedback, WpColorManagementSurfaceFeedbackV1,
+        },
         wp_color_management_surface_v1::WpColorManagementSurfaceV1,
         wp_color_manager_v1::{self as color, WpColorManagerV1},
         wp_image_description_creator_params_v1::WpImageDescriptionCreatorParamsV1,

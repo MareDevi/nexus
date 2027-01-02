@@ -235,7 +235,8 @@ impl Event {
             self.code = redact::truncate_str(&self.code, 128);
         }
         if !self.message.is_empty() {
-            self.message = redact::truncate_str(&redact::redact_text(&self.message), MAX_MESSAGE_BYTES);
+            self.message =
+                redact::truncate_str(&redact::redact_text(&self.message), MAX_MESSAGE_BYTES);
         }
         if let Some(err) = self.error.take() {
             let cleaned = redact::truncate_str(&redact::redact_text(&err), MAX_ERROR_BYTES);
@@ -379,7 +380,10 @@ pub fn record_json(input: &str) -> bool {
         return false;
     }
     // Lifecycle markers reserved for the native host.
-    if matches!(event.code.as_str(), "app.quit" | "app.gap" | "app.unfinished") {
+    if matches!(
+        event.code.as_str(),
+        "app.quit" | "app.gap" | "app.unfinished"
+    ) {
         return false;
     }
     record(event)
@@ -504,13 +508,11 @@ fn worker(events: Receiver<Record>, important: Receiver<Record>, requests: Recei
                 batch.clear();
                 String::new()
             } else if filter.clear {
-                db.clear()
-                    .unwrap_or_else(|_| error("clear_failed"))
+                db.clear().unwrap_or_else(|_| error("clear_failed"))
             } else if filter.runtime {
                 runtime::tail()
             } else {
-                db.query(&filter)
-                    .unwrap_or_else(|_| error("query_failed"))
+                db.query(&filter).unwrap_or_else(|_| error("query_failed"))
             };
             let _ = reply.send(response);
         }

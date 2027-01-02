@@ -96,7 +96,9 @@ impl InFlightSlot {
 
     fn wait(&self) -> ChunkFetchResult {
         let Ok(mut guard) = self.result.lock() else {
-            return Err(UpstreamFetchError::Network("in-flight lock poisoned".into()));
+            return Err(UpstreamFetchError::Network(
+                "in-flight lock poisoned".into(),
+            ));
         };
         while guard.is_none() {
             guard = match self.condvar.wait(guard) {
@@ -138,8 +140,9 @@ impl Drop for InFlightGuard<'_> {
             if let Ok(mut map) = self.state.inflight.lock() {
                 map.remove(&self.key);
             }
-            self.slot
-                .complete(Err(UpstreamFetchError::Network("in-flight fetch aborted".into())));
+            self.slot.complete(Err(UpstreamFetchError::Network(
+                "in-flight fetch aborted".into(),
+            )));
         }
     }
 }
@@ -615,7 +618,10 @@ fn resolve_redirect_url(base: &str, location: &str) -> Option<String> {
     if loc.is_empty() {
         return None;
     }
-    if loc.len() >= 7 && (loc[..7].eq_ignore_ascii_case("http://") || (loc.len() >= 8 && loc[..8].eq_ignore_ascii_case("https://"))) {
+    if loc.len() >= 7
+        && (loc[..7].eq_ignore_ascii_case("http://")
+            || (loc.len() >= 8 && loc[..8].eq_ignore_ascii_case("https://")))
+    {
         return Some(loc.to_owned());
     }
     let base_uri: ureq::http::Uri = base.parse().ok()?;
@@ -660,10 +666,7 @@ fn execute_range_get_with_redirects(
                     "exceeded maximum redirect hops".into(),
                 ));
             }
-            let Some(location) = resp
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
+            let Some(location) = resp.headers().get("location").and_then(|v| v.to_str().ok())
             else {
                 return Err(UpstreamFetchError::RedirectError(
                     "redirect missing Location header".into(),
@@ -693,10 +696,7 @@ fn execute_range_get_with_redirects(
     ))
 }
 
-fn lookup_cached_chunk(
-    state: &TransportState,
-    key: &ChunkKey,
-) -> Option<FetchedChunk> {
+fn lookup_cached_chunk(state: &TransportState, key: &ChunkKey) -> Option<FetchedChunk> {
     let data = state.cache.lock().ok()?.get(key)?;
     let (total_size, content_type) = state
         .streams
@@ -1202,15 +1202,15 @@ fn handle_client_inner(state: &TransportState, stream: &mut TcpStream) {
         return;
     };
     if total_size == 0 {
-        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let _ =
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
     }
 
     let (is_partial, req_start, req_end) = if let Some(ref rh) = range_hdr {
         let Some((s, e_opt)) = parse_range_header(rh) else {
-            let _ = stream.write_all(
-                b"HTTP/1.1 416 Range Not Satisfiable\r\nConnection: close\r\n\r\n",
-            );
+            let _ = stream
+                .write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nConnection: close\r\n\r\n");
             return;
         };
         if s >= total_size {
@@ -1224,9 +1224,8 @@ fn handle_client_inner(state: &TransportState, stream: &mut TcpStream) {
         }
         let e = e_opt.unwrap_or(total_size - 1).min(total_size - 1);
         if e < s {
-            let _ = stream.write_all(
-                b"HTTP/1.1 416 Range Not Satisfiable\r\nConnection: close\r\n\r\n",
-            );
+            let _ = stream
+                .write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nConnection: close\r\n\r\n");
             return;
         }
         (true, s, e)
@@ -1388,7 +1387,10 @@ mod tests {
         );
         assert!(local_url.starts_with("http://127.0.0.1:"));
 
-        assert!(StreamTransport::prefetch(stream_id.clone(), 2 * 1024 * 1024));
+        assert!(StreamTransport::prefetch(
+            stream_id.clone(),
+            2 * 1024 * 1024
+        ));
         for _ in 0..40 {
             let stats: serde_json::Value =
                 serde_json::from_str(&StreamTransport::stream_stats(stream_id.clone())).unwrap();
@@ -1530,18 +1532,20 @@ mod tests {
 
         // Request chunk 1 -> upstream returns 200 OK; must fail with UnexpectedFullResponse and NOT cache!
         let err = get_or_fetch_chunk(&TRANSPORT, &stream_id, stream_gen, 1).unwrap_err();
-        assert_eq!(err, UpstreamFetchError::UnexpectedFullResponse { status: 200 });
+        assert_eq!(
+            err,
+            UpstreamFetchError::UnexpectedFullResponse { status: 200 }
+        );
 
-        let chunk1_cached = TRANSPORT
-            .cache
-            .lock()
-            .unwrap()
-            .get(&ChunkKey {
-                stream_id: stream_id.clone(),
-                generation: stream_gen,
-                chunk_index: 1,
-            });
-        assert!(chunk1_cached.is_none(), "chunk 1 must not be cached from 200 OK");
+        let chunk1_cached = TRANSPORT.cache.lock().unwrap().get(&ChunkKey {
+            stream_id: stream_id.clone(),
+            generation: stream_gen,
+            chunk_index: 1,
+        });
+        assert!(
+            chunk1_cached.is_none(),
+            "chunk 1 must not be cached from 200 OK"
+        );
 
         // Local HTTP client requesting offset in chunk 1 must get 502, never byte-0 data
         let agent = ureq::Agent::new_with_config(
@@ -1551,7 +1555,10 @@ mod tests {
         );
         let resp = agent
             .get(&local_url)
-            .header("Range", &format!("bytes={}-{}", CHUNK_SIZE, CHUNK_SIZE + 1023))
+            .header(
+                "Range",
+                &format!("bytes={}-{}", CHUNK_SIZE, CHUNK_SIZE + 1023),
+            )
             .call()
             .expect("local call");
         assert_eq!(resp.status().as_u16(), 502);
@@ -1655,16 +1662,18 @@ mod tests {
             get_or_fetch_chunk(&TRANSPORT, &stream_id, gen1, 1),
             Err(UpstreamFetchError::InvalidPartialResponse(_))
         ));
-        assert!(TRANSPORT
-            .cache
-            .lock()
-            .unwrap()
-            .get(&ChunkKey {
-                stream_id: stream_id.clone(),
-                generation: gen1,
-                chunk_index: 1,
-            })
-            .is_none());
+        assert!(
+            TRANSPORT
+                .cache
+                .lock()
+                .unwrap()
+                .get(&ChunkKey {
+                    stream_id: stream_id.clone(),
+                    generation: gen1,
+                    chunk_index: 1,
+                })
+                .is_none()
+        );
 
         // Mode 2: truncated body -> rejected, not cached
         mode.store(2, Ordering::Release);
@@ -1780,7 +1789,13 @@ mod tests {
         );
         // Generation stays gen1 and chunk 0 remains cached
         assert_eq!(
-            TRANSPORT.streams.lock().unwrap().get(&stream_id).unwrap().generation,
+            TRANSPORT
+                .streams
+                .lock()
+                .unwrap()
+                .get(&stream_id)
+                .unwrap()
+                .generation,
             gen1
         );
 
@@ -1803,16 +1818,18 @@ mod tests {
             .unwrap()
             .generation;
         assert!(gen2 > gen1, "shrink must invalidate old generation");
-        assert!(TRANSPORT
-            .cache
-            .lock()
-            .unwrap()
-            .get(&ChunkKey {
-                stream_id: stream_id.clone(),
-                generation: gen1,
-                chunk_index: 0,
-            })
-            .is_none());
+        assert!(
+            TRANSPORT
+                .cache
+                .lock()
+                .unwrap()
+                .get(&ChunkKey {
+                    stream_id: stream_id.clone(),
+                    generation: gen1,
+                    chunk_index: 0,
+                })
+                .is_none()
+        );
 
         // Case C: 403 expiry is recorded in stream_stats.lastStatus
         force_status.store(403, Ordering::Release);
@@ -1977,26 +1994,30 @@ mod tests {
         assert_eq!(slow_res.unwrap_err(), UpstreamFetchError::StaleGeneration);
 
         // Neither gen1 nor gen2 cache should contain v1 bytes, and total_size must still be None
-        assert!(TRANSPORT
-            .cache
-            .lock()
-            .unwrap()
-            .get(&ChunkKey {
-                stream_id: stream_id.clone(),
-                generation: gen1,
-                chunk_index: 0,
-            })
-            .is_none());
-        assert!(TRANSPORT
-            .cache
-            .lock()
-            .unwrap()
-            .get(&ChunkKey {
-                stream_id: stream_id.clone(),
-                generation: gen2,
-                chunk_index: 0,
-            })
-            .is_none());
+        assert!(
+            TRANSPORT
+                .cache
+                .lock()
+                .unwrap()
+                .get(&ChunkKey {
+                    stream_id: stream_id.clone(),
+                    generation: gen1,
+                    chunk_index: 0,
+                })
+                .is_none()
+        );
+        assert!(
+            TRANSPORT
+                .cache
+                .lock()
+                .unwrap()
+                .get(&ChunkKey {
+                    stream_id: stream_id.clone(),
+                    generation: gen2,
+                    chunk_index: 0,
+                })
+                .is_none()
+        );
         assert_eq!(
             TRANSPORT
                 .streams
@@ -2063,8 +2084,7 @@ mod tests {
                         );
                         let _ = conn.write_all(hdr.as_bytes());
                     } else if path == "/same" {
-                        let hdr =
-                            "HTTP/1.1 302 Found\r\nLocation: /same-target\r\nConnection: close\r\n\r\n";
+                        let hdr = "HTTP/1.1 302 Found\r\nLocation: /same-target\r\nConnection: close\r\n\r\n";
                         let _ = conn.write_all(hdr.as_bytes());
                     } else {
                         *cap.lock().unwrap() = headers;
@@ -2110,7 +2130,10 @@ mod tests {
             assert!(!seen.contains_key("x-mediabrowser-token"));
             assert!(!seen.contains_key("x-emby-authorization"));
             assert!(!seen.contains_key("cookie"));
-            assert_eq!(seen.get("x-custom-safe").map(String::as_str), Some("keep-me"));
+            assert_eq!(
+                seen.get("x-custom-safe").map(String::as_str),
+                Some("keep-me")
+            );
         }
         StreamTransport::unregister_stream(cross_id);
 
@@ -2140,7 +2163,10 @@ mod tests {
                 seen.get("x-emby-token").map(String::as_str),
                 Some("emby-secret")
             );
-            assert_eq!(seen.get("x-custom-safe").map(String::as_str), Some("keep-me"));
+            assert_eq!(
+                seen.get("x-custom-safe").map(String::as_str),
+                Some("keep-me")
+            );
         }
         StreamTransport::unregister_stream(same_id);
     }
@@ -2162,7 +2188,10 @@ mod tests {
         );
         assert_eq!(parse_content_range_full("bytes 200-100/4096"), None);
         assert_eq!(parse_content_range_full("bytes 0-4096/4096"), None);
-        assert_eq!(parse_content_range_unsatisfiable("bytes */4096"), Some(4096));
+        assert_eq!(
+            parse_content_range_unsatisfiable("bytes */4096"),
+            Some(4096)
+        );
         assert_eq!(parse_content_range_unsatisfiable("bytes 0-10/4096"), None);
         assert!(is_same_origin(
             "http://example.com:80/a",

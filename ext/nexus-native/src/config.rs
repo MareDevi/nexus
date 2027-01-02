@@ -165,7 +165,14 @@ fn pick_directory_sync(title: &str, initial_dir: &str) -> String {
         }";
 
     let Ok(out) = Command::new("powershell")
-        .args(["-NoProfile", "-STA", "-WindowStyle", "Hidden", "-Command", SCRIPT])
+        .args([
+            "-NoProfile",
+            "-STA",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            SCRIPT,
+        ])
         .env("NEXUS_DIALOG_TITLE", title.trim())
         .env("NEXUS_INITIAL_DIR", initial_dir.trim())
         .creation_flags(CREATE_NO_WINDOW)

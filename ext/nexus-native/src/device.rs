@@ -113,7 +113,9 @@ fn resolve_hostname() -> Option<String> {
         }
     }
     #[cfg(target_os = "macos")]
-    if let Ok(out) = Command::new("scutil").args(["--get", "ComputerName"]).output()
+    if let Ok(out) = Command::new("scutil")
+        .args(["--get", "ComputerName"])
+        .output()
         && out.status.success()
     {
         let trimmed = String::from_utf8_lossy(&out.stdout).trim().to_owned();

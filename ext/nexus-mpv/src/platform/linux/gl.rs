@@ -2,33 +2,32 @@
 
 #![cfg(target_os = "linux")]
 
+use crate::playback::{
+    DEFAULT_CACHE_MAX_MB, HandlePtr, LoadRequest, PendingAfterLoads, SessionTag,
+    apply_load_request_raw, demuxer_cache_limits, parse_load_request, parse_shader_list,
+    run_mpv_event_loop, sanitize_cache_max_mb,
+};
+use nexus_diagnostics::{Event, record};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use nexus_diagnostics::{record, Event};
 use std::ffi::{CString, c_int, c_void};
 use std::ptr;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use crate::playback::{
-    DEFAULT_CACHE_MAX_MB, HandlePtr, LoadRequest, PendingAfterLoads, SessionTag,
-    apply_load_request_raw, demuxer_cache_limits, parse_load_request, parse_shader_list,
-    run_mpv_event_loop, sanitize_cache_max_mb,
-};
 
 use nsh_platform_linux::gtk4::{self as gtk, glib, prelude::*};
 use nsh_platform_linux::{ComponentContext, NativeComponent};
 use serde_json::{Value as JsonValue, json};
 
-use crate::mpv::{
-    self, GlProcResolver,
-    MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_PARAM_FLIP_Y, MPV_RENDER_PARAM_INVALID,
-    MPV_RENDER_PARAM_OPENGL_FBO, MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, MPV_RENDER_UPDATE_FRAME,
-    mpv_opengl_fbo,
-    mpv_opengl_init_params, mpv_render_context, mpv_render_param,
-};
 use super::output::OutputTracker;
+use crate::mpv::{
+    self, GlProcResolver, MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_PARAM_FLIP_Y,
+    MPV_RENDER_PARAM_INVALID, MPV_RENDER_PARAM_OPENGL_FBO, MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
+    MPV_RENDER_UPDATE_FRAME, mpv_opengl_fbo, mpv_opengl_init_params, mpv_render_context,
+    mpv_render_param,
+};
 
 struct RenderCtxPtr(*mut mpv_render_context);
 unsafe impl Send for RenderCtxPtr {}
@@ -182,17 +181,24 @@ impl NativeComponent for MpvGlSurface {
                 }
             }
             "subFontsDir" => {
-                let dir = value.and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
+                let dir = value
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
                 let mut guard = self.inner.borrow_mut();
                 guard.sub_fonts_dir = dir.clone();
                 if let Some(live) = guard.live.as_ref() {
-                    let _ = unsafe {
-                        mpv::set_property_str(live.handle.raw, "sub-fonts-dir", &dir)
-                    };
+                    let _ =
+                        unsafe { mpv::set_property_str(live.handle.raw, "sub-fonts-dir", &dir) };
                 }
             }
             "mpvConfigDir" => {
-                let dir = value.and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
+                let dir = value
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
                 self.inner.borrow_mut().mpv_config_dir = dir;
             }
             "initialShaders" => {
@@ -221,7 +227,9 @@ impl NativeComponent for MpvGlSurface {
                 }
                 guard.initial_shaders = shaders;
             }
-            _ => with_live_handle(&self.inner, |h| crate::playback::playback_command(h, name, args)),
+            _ => with_live_handle(&self.inner, |h| {
+                crate::playback::playback_command(h, name, args)
+            }),
         }
     }
 }
@@ -236,7 +244,11 @@ fn with_live_handle<F: FnOnce(&HandlePtr)>(inner: &Rc<RefCell<SurfaceInner>>, f:
 fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     area.make_current();
     if let Some(err) = area.error() {
-        let sid = inner.borrow().pending_load.as_ref().map_or(0, |req| req.diagnostic_id);
+        let sid = inner
+            .borrow()
+            .pending_load
+            .as_ref()
+            .map_or(0, |req| req.diagnostic_id);
         let detail = format!("{err}");
         record(
             Event::new("mpv.error", sid)
@@ -272,9 +284,12 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
     let handle = unsafe { mpv::mpv_create() };
     if handle.is_null() {
         record(
-            Event::new("mpv.error", pending_load.as_ref().map_or(0, |req| req.diagnostic_id))
-                .with_message("mpv_create() 返回空指针")
-                .with_location(concat!(file!(), ":", line!())),
+            Event::new(
+                "mpv.error",
+                pending_load.as_ref().map_or(0, |req| req.diagnostic_id),
+            )
+            .with_message("mpv_create() 返回空指针")
+            .with_location(concat!(file!(), ":", line!())),
         );
         ctx.emit("error", json!({ "code": "createPlayerFailed" }));
         return;
@@ -293,10 +308,13 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         Err(msg) => {
             unsafe { mpv::mpv_terminate_destroy(handle) };
             record(
-                Event::new("mpv.error", pending_load.as_ref().map_or(0, |req| req.diagnostic_id))
-                    .with_message("libmpv 初始化失败")
-                    .with_error(&msg)
-                    .with_location(concat!(file!(), ":", line!())),
+                Event::new(
+                    "mpv.error",
+                    pending_load.as_ref().map_or(0, |req| req.diagnostic_id),
+                )
+                .with_message("libmpv 初始化失败")
+                .with_error(&msg)
+                .with_location(concat!(file!(), ":", line!())),
             );
             ctx.emit("error", json!({ "code": "initFailed", "detail": msg }));
             return;
@@ -332,11 +350,14 @@ fn init_mpv_on_realize(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         let msg = mpv::error_message(rc);
         unsafe { mpv::mpv_terminate_destroy(handle) };
         record(
-            Event::new("mpv.error", pending_load.as_ref().map_or(0, |req| req.diagnostic_id))
-                .with_message("mpv OpenGL 渲染上下文创建失败")
-                .with_error(&msg)
-                .with_location(concat!(file!(), ":", line!()))
-                .with_context(json!({ "rc": rc })),
+            Event::new(
+                "mpv.error",
+                pending_load.as_ref().map_or(0, |req| req.diagnostic_id),
+            )
+            .with_message("mpv OpenGL 渲染上下文创建失败")
+            .with_error(&msg)
+            .with_location(concat!(file!(), ":", line!()))
+            .with_context(json!({ "rc": rc })),
         );
         ctx.emit(
             "error",
@@ -460,8 +481,12 @@ fn render_mpv_frame(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
         let ticket = live.handle.gate.ticket();
         let flags = mpv::mpv_render_context_update(live.render_ctx.0);
         if (flags & MPV_RENDER_UPDATE_FRAME) != 0 || width > 0 {
-            let present = ticket != 0 && area.is_mapped() && area.width() > 0 && area.height() > 0
-                && flags & MPV_RENDER_UPDATE_FRAME != 0 && mpv::has_next_frame(live.render_ctx.0);
+            let present = ticket != 0
+                && area.is_mapped()
+                && area.width() > 0
+                && area.height() > 0
+                && flags & MPV_RENDER_UPDATE_FRAME != 0
+                && mpv::has_next_frame(live.render_ctx.0);
             let rc = mpv::mpv_render_context_render(live.render_ctx.0, params.as_mut_ptr());
             if rc >= 0 && present {
                 let gate = live.handle.gate.clone();
@@ -471,7 +496,9 @@ fn render_mpv_frame(area: &gtk::GLArea, inner: &Rc<RefCell<SurfaceInner>>) {
             } else if rc < 0 {
                 live.handle.gate.fail(ticket);
                 nexus_diagnostics::record(nexus_diagnostics::Event::log(
-                    "mpv", "error", mpv::error_message(rc),
+                    "mpv",
+                    "error",
+                    mpv::error_message(rc),
                 ));
             }
         }

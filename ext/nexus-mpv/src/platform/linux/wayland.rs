@@ -23,19 +23,19 @@ use nexus_diagnostics::{Event, record};
 use nsh_platform_linux::{ComponentContext, NativeComponent};
 use serde_json::{Value as JsonValue, json};
 
-use crate::playback::{
-    HandlePtr, LoadRequest, PendingAfterLoads, SessionTag, apply_load_request_raw,
-    parse_load_request, run_mpv_event_loop,
-};
 use super::hdr_plane::HdrPlane;
 use super::output::{
     CompositorColorFeedback, FrameOutputState, OutputTracker, bit_depth_for_drm_fourcc,
 };
+use super::wl_proxy::{FrameCallbacks, SurfaceContentUpdate, SurfaceUpdate, WlProxySession};
 use crate::mpv::{
     self, MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64, MPV_FORMAT_NONE, MPV_FORMAT_STRING,
     mpv_handle,
 };
-use super::wl_proxy::{FrameCallbacks, SurfaceContentUpdate, SurfaceUpdate, WlProxySession};
+use crate::playback::{
+    HandlePtr, LoadRequest, PendingAfterLoads, SessionTag, apply_load_request_raw,
+    parse_load_request, run_mpv_event_loop,
+};
 
 pub(crate) unsafe fn configure_wayland_output(handle: *mut mpv_handle) {
     unsafe {
@@ -142,14 +142,12 @@ mod paintable_imp {
                     )
                     .upcast()
                 });
-                snapshot.append_texture(
-                    texture,
-                    &gtk::graphene::Rect::new(0.0, 0.0, 1.0, 1.0),
-                );
+                snapshot.append_texture(texture, &gtk::graphene::Rect::new(0.0, 0.0, 1.0, 1.0));
             }
             // Do not release playback just because GTK imported a DMA-BUF.
             // Hidden widgets only snapshot the pending image after being mapped.
-            if width > 0.0 && height > 0.0
+            if width > 0.0
+                && height > 0.0
                 && let Some((gate, ticket)) = self.pending_frame.take()
             {
                 gate.submit(ticket);
@@ -508,8 +506,7 @@ impl NativeComponent for MpvWaylandSurface {
                 let mut guard = self.inner.borrow_mut();
                 guard.cache_max_mb = max_mb;
                 if let Some(live) = guard.live.as_ref() {
-                    let (max_bytes, max_back_bytes) =
-                        crate::playback::demuxer_cache_limits(max_mb);
+                    let (max_bytes, max_back_bytes) = crate::playback::demuxer_cache_limits(max_mb);
                     let _ = unsafe {
                         mpv::set_property_str(live.handle.raw, "demuxer-max-bytes", &max_bytes)
                     };
@@ -523,17 +520,24 @@ impl NativeComponent for MpvWaylandSurface {
                 }
             }
             "subFontsDir" => {
-                let dir = value.and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
+                let dir = value
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
                 let mut guard = self.inner.borrow_mut();
                 guard.sub_fonts_dir = dir.clone();
                 if let Some(live) = guard.live.as_ref() {
-                    let _ = unsafe {
-                        mpv::set_property_str(live.handle.raw, "sub-fonts-dir", &dir)
-                    };
+                    let _ =
+                        unsafe { mpv::set_property_str(live.handle.raw, "sub-fonts-dir", &dir) };
                 }
             }
             "mpvConfigDir" => {
-                let dir = value.and_then(|v| v.as_str()).unwrap_or("").trim().to_owned();
+                let dir = value
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_owned();
                 self.inner.borrow_mut().mpv_config_dir = dir;
             }
             "initialShaders" => {
@@ -568,7 +572,9 @@ impl NativeComponent for MpvWaylandSurface {
                 });
                 self.inner.borrow().paintable.clear();
             }
-            _ => with_live_handle(&self.inner, |h| crate::playback::playback_command(h, name, args)),
+            _ => with_live_handle(&self.inner, |h| {
+                crate::playback::playback_command(h, name, args)
+            }),
         }
     }
 }
@@ -612,7 +618,6 @@ fn init_wayland_mpv_on_realize(
         ctx.emit("error", json!({ "code": "waylandProxyFailed" }));
         return;
     };
-
 
     mpv::ensure_c_numeric_locale();
     let handle = unsafe { mpv::mpv_create() };
@@ -662,11 +667,7 @@ fn init_wayland_mpv_on_realize(
         let _ = mpv::set_option_str(handle, "osc", "no");
         let _ = mpv::set_option_str(handle, "load-scripts", "no");
         let _ = mpv::set_option_str(handle, "ytdl", "no");
-        let _ = mpv::set_option_str(
-            handle,
-            "osd-level",
-            if has_input_conf { "1" } else { "0" },
-        );
+        let _ = mpv::set_option_str(handle, "osd-level", if has_input_conf { "1" } else { "0" });
         mpv::configure_keyboard(handle, custom_conf.is_some());
     }
 
@@ -693,11 +694,7 @@ fn init_wayland_mpv_on_realize(
 
     unsafe {
         let _ = mpv::set_property_str(handle, "osc", "no");
-        let _ = mpv::set_property_str(
-            handle,
-            "osd-level",
-            if has_input_conf { "1" } else { "0" },
-        );
+        let _ = mpv::set_property_str(handle, "osd-level", if has_input_conf { "1" } else { "0" });
         if !is_external && !initial_shaders.is_empty() {
             match mpv::resolve_builtin_shaders_dir() {
                 Some(dir) => {
@@ -771,12 +768,19 @@ fn init_wayland_mpv_on_realize(
             if !frame_alive.load(Ordering::Relaxed) {
                 break;
             }
-            let Some(widget) = widget_weak.upgrade() else { break };
-            let Some(paintable) = widget.imp().paintable.upgrade() else { break };
+            let Some(widget) = widget_weak.upgrade() else {
+                break;
+            };
+            let Some(paintable) = widget.imp().paintable.upgrade() else {
+                break;
+            };
             let ticket = update.ticket;
             let is_frame = matches!(&update.content, SurfaceContentUpdate::Frame(_));
             if paintable.apply_update(&widget, update) && ticket != 0 {
-                paintable.imp().pending_frame.replace(Some((frame_gate.clone(), ticket)));
+                paintable
+                    .imp()
+                    .pending_frame
+                    .replace(Some((frame_gate.clone(), ticket)));
             } else if is_frame && ticket != 0 {
                 frame_gate.fail(ticket);
             }
@@ -791,9 +795,8 @@ fn init_wayland_mpv_on_realize(
     let event_ctx = ctx.clone();
     let event_post_load = Arc::clone(&pending_after_load);
     let event_sessions = Arc::clone(&sessions);
-    let event_output = OutputTracker::wayland(Arc::clone(
-        &inner.borrow().paintable.imp().output_state,
-    ));
+    let event_output =
+        OutputTracker::wayland(Arc::clone(&inner.borrow().paintable.imp().output_state));
     let event_thread = thread::Builder::new()
         .name("nexus-mpv-wl-events".to_owned())
         .spawn(move || {
@@ -852,10 +855,7 @@ fn finish_wayland_teardown(mut live: WaylandLiveState) {
     }
 }
 
-fn teardown_wayland_mpv(
-    container: &NexusVideoContainer,
-    inner: &Rc<RefCell<WaylandSurfaceInner>>,
-) {
+fn teardown_wayland_mpv(container: &NexusVideoContainer, inner: &Rc<RefCell<WaylandSurfaceInner>>) {
     container.set_viewport_sender(None);
     let (live, paintable) = {
         let mut guard = inner.borrow_mut();
@@ -893,10 +893,7 @@ fn teardown_wayland_mpv(
                 "error",
                 format!("Wayland teardown worker failed to start: {err}"),
             ));
-            let live = cleanup
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .take();
+            let live = cleanup.lock().unwrap_or_else(|err| err.into_inner()).take();
             if let Some(live) = live {
                 finish_wayland_teardown(live);
             }
@@ -962,7 +959,12 @@ mod vulkan_probe_tests {
                 if pq_frames == 0 {
                     eprintln!(
                         "waylandvk frame: {}x{} fourcc={} modifier={:#x} rec2100_pq={} depth={}",
-                        frame.width, frame.height, fourcc_str, frame.modifier, frame.rec2100_pq, depth
+                        frame.width,
+                        frame.height,
+                        fourcc_str,
+                        frame.modifier,
+                        frame.rec2100_pq,
+                        depth
                     );
                 }
                 if frame.rec2100_pq {
@@ -981,7 +983,10 @@ mod vulkan_probe_tests {
         proxy.shutdown();
         unsafe { mpv::mpv_terminate_destroy(handle) };
 
-        assert!(pq_frames >= 8, "expected continuous rec2100_pq frames, got {pq_frames}");
+        assert!(
+            pq_frames >= 8,
+            "expected continuous rec2100_pq frames, got {pq_frames}"
+        );
         assert!(resized_frame, "expected resized 800x450 waylandvk frame");
         assert!(
             depth >= 10,

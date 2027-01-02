@@ -213,7 +213,11 @@ fn insert(db: &Connection, r: &Record) -> Result<()> {
     }
 
     let message = e.summary();
-    let context_str = e.context.as_ref().map(|v| v.to_string()).unwrap_or_default();
+    let context_str = e
+        .context
+        .as_ref()
+        .map(|v| v.to_string())
+        .unwrap_or_default();
 
     db.prepare_cached(
         "INSERT OR IGNORE INTO events(sid,seq,at,elapsed,module,level,code,message,error,location,stack,context,data)
@@ -353,8 +357,7 @@ impl Storage {
             if self.db.is_some() && !f.sessions && !f.export && f.before == 0 && f.since == 0 {
                 let newest: i64 =
                     db.query_row("SELECT coalesce(max(id),0) FROM events", [], |r| r.get(0))?;
-                let total: i64 =
-                    db.query_row("SELECT count(*) FROM events", [], |r| r.get(0))?;
+                let total: i64 = db.query_row("SELECT count(*) FROM events", [], |r| r.get(0))?;
                 let revision = format!("{}-{newest}-{total}", db.total_changes());
                 if f.revision == revision {
                     json!({"unchanged":true})
@@ -543,7 +546,10 @@ mod tests {
 
         let result = read(&fresh, &Filter::default())?;
         assert_eq!(result["counts"]["error"], 1);
-        assert_eq!(result["rows"][0]["location"], "ext/nexus-mpv/src/playback.rs:390");
+        assert_eq!(
+            result["rows"][0]["location"],
+            "ext/nexus-mpv/src/playback.rs:390"
+        );
         assert_eq!(result["rows"][0]["context"]["api_key"], "<redacted>");
         assert_eq!(result["rows"][0]["context"]["shader"], "Anime4K.glsl");
 
@@ -561,7 +567,13 @@ mod tests {
         ));
         fs::write(&path, b"not a valid sqlite database file at all").unwrap();
         let fresh = open_at_path(&path)?;
-        let counts = read(&fresh, &Filter { counts_only: true, ..Filter::default() })?;
+        let counts = read(
+            &fresh,
+            &Filter {
+                counts_only: true,
+                ..Filter::default()
+            },
+        )?;
         assert_eq!(counts["counts"]["total"], 0);
         drop(fresh);
         let _ = remove_db_files(&path);

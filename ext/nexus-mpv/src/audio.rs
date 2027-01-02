@@ -119,8 +119,9 @@ impl LoadArgs {
 
         let replaygain = match obj.get("replaygain") {
             None | Some(JsonValue::Null) => ReplayGain::default(),
-            Some(JsonValue::String(raw)) => ReplayGain::parse(raw)
-                .ok_or_else(|| format!("invalid `replaygain`: {raw}"))?,
+            Some(JsonValue::String(raw)) => {
+                ReplayGain::parse(raw).ok_or_else(|| format!("invalid `replaygain`: {raw}"))?
+            }
             Some(_) => return Err("`replaygain` must be a string".to_owned()),
         };
 
@@ -343,8 +344,7 @@ struct AudioRequest {
 const AUDIO_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const AUDIO_COMMAND_EXPIRED: &str = "headless audio command expired before execution";
 const AUDIO_COMMAND_STALE: &str = "headless audio command generation is stale";
-const AUDIO_COMMAND_TIMEOUT_ERROR: &str =
-    "headless audio command timed out waiting for the audio thread; current state is still readable via MpvAudio.getState";
+const AUDIO_COMMAND_TIMEOUT_ERROR: &str = "headless audio command timed out waiting for the audio thread; current state is still readable via MpvAudio.getState";
 
 /// Dispatches a queued command after rejecting requests whose deadline elapsed or
 /// whose target playback generation is no longer active.
@@ -784,10 +784,7 @@ mod backend {
 
         fn publish_generation(&self) {
             if let Some(sink) = &self.generation_sink {
-                sink.store(
-                    self.active_generation.unwrap_or(0),
-                    Ordering::Release,
-                );
+                sink.store(self.active_generation.unwrap_or(0), Ordering::Release);
             }
         }
 
@@ -902,8 +899,8 @@ mod backend {
                     Ok(())
                 }
                 AudioCommand::SetVolume(volume) => {
-                    let clamped =
-                        sanitize_volume(volume).ok_or_else(|| "volume must be finite".to_owned())?;
+                    let clamped = sanitize_volume(volume)
+                        .ok_or_else(|| "volume must be finite".to_owned())?;
                     let text = format!("{clamped:.3}");
                     // SAFETY: called on the dedicated audio thread.
                     unsafe { set_property_str(handle, "volume", &text) }?;
@@ -935,7 +932,9 @@ mod backend {
                         .and_then(|raw| raw.trim().parse::<i64>().ok());
                     self.begin_load_tracking(args.generation_id);
                     self.register_loaded_entry(args.generation_id, entry_id);
-                    update_state(state, |s| s.begin_load(args.generation_id, args.start_seconds));
+                    update_state(state, |s| {
+                        s.begin_load(args.generation_id, args.start_seconds)
+                    });
                 }
                 Err(err) => {
                     // SAFETY: called on the dedicated audio thread.
@@ -967,11 +966,7 @@ mod backend {
             Ok(())
         }
 
-        fn handle_event(
-            &mut self,
-            state: &Arc<Mutex<AudioStateSnapshot>>,
-            event: &mpv_event,
-        ) {
+        fn handle_event(&mut self, state: &Arc<Mutex<AudioStateSnapshot>>, event: &mpv_event) {
             match event.event_id {
                 MPV_EVENT_START_FILE if !event.data.is_null() => {
                     // SAFETY: `mpv_event_start_file` starts with `playlist_entry_id: i64`.
@@ -1135,7 +1130,11 @@ mod backend {
             return None;
         }
         // SAFETY: mpv provides a NUL-terminated string valid during the event.
-        Some(unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned())
+        Some(
+            unsafe { CStr::from_ptr(ptr) }
+                .to_string_lossy()
+                .into_owned(),
+        )
     }
 }
 
@@ -1157,7 +1156,9 @@ mod backend {
         }
 
         pub(super) fn load_json(&self, _args_json: &str) -> String {
-            load_reply(Err("headless audio is not supported on this platform".to_owned()))
+            load_reply(Err(
+                "headless audio is not supported on this platform".to_owned()
+            ))
         }
 
         pub(super) fn play(&self) -> bool {
@@ -1304,14 +1305,11 @@ mod tests {
                 .is_err()
         );
         assert!(
-            LoadArgs::parse(r#"{ "url": "https://x", "generationId": 1, "headers": [] }"#)
-                .is_err()
+            LoadArgs::parse(r#"{ "url": "https://x", "generationId": 1, "headers": [] }"#).is_err()
         );
         assert!(
-            LoadArgs::parse(
-                r#"{ "url": "https://x", "generationId": 1, "startSeconds": "5" }"#
-            )
-            .is_err()
+            LoadArgs::parse(r#"{ "url": "https://x", "generationId": 1, "startSeconds": "5" }"#)
+                .is_err()
         );
     }
 
@@ -1423,8 +1421,8 @@ mod tests {
         use std::ffi::{CString, c_int};
         use std::sync::{Arc, Mutex};
 
-        use super::super::backend::{Runtime, SharedHandle, initialize_headless};
         use super::super::AudioStateSnapshot;
+        use super::super::backend::{Runtime, SharedHandle, initialize_headless};
         use super::super::{AudioStatus, update_state};
         use crate::mpv::ffi::{
             MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_FORMAT_INT64, mpv_event_property,
@@ -1530,7 +1528,11 @@ mod tests {
 
             // Outgoing-track properties before the active START_FILE are ignored.
             let stale_time = 99.0_f64;
-            runtime.apply_property("time-pos", &double_property(&time_name, &stale_time), &state);
+            runtime.apply_property(
+                "time-pos",
+                &double_property(&time_name, &stale_time),
+                &state,
+            );
             let stale_duration = 123.0_f64;
             runtime.apply_property(
                 "duration",
@@ -1575,7 +1577,11 @@ mod tests {
             // After END_FILE, stale outgoing properties are rejected again.
             assert_eq!(runtime.on_end_file(404), Some(4));
             let trailing_time = 777.0_f64;
-            runtime.apply_property("time-pos", &double_property(&time_name, &trailing_time), &state);
+            runtime.apply_property(
+                "time-pos",
+                &double_property(&time_name, &trailing_time),
+                &state,
+            );
             assert_eq!(state.lock().expect("state lock").position_seconds, 42.25);
 
             // Global volume changes are still accepted while no track is active.
@@ -1639,8 +1645,11 @@ mod tests {
             // Old generation pause is dequeued while the worker is blocked past
             // its deadline; a new load is then active. It must neither apply to
             // the new generation nor report success.
-            let (stale_pause, stale_reply) =
-                new_request(AudioCommand::Pause, 1, Instant::now() + Duration::from_millis(30));
+            let (stale_pause, stale_reply) = new_request(
+                AudioCommand::Pause,
+                1,
+                Instant::now() + Duration::from_millis(30),
+            );
             request_tx.send(stale_pause).unwrap();
             ready_rx.recv().unwrap();
             std::thread::sleep(Duration::from_millis(60));
@@ -1650,8 +1659,11 @@ mod tests {
             assert!(error.contains(AUDIO_COMMAND_EXPIRED), "{error}");
 
             // An unexpired request for the old generation is rejected as stale.
-            let (old_generation_pause, old_reply) =
-                new_request(AudioCommand::Pause, 1, Instant::now() + Duration::from_secs(5));
+            let (old_generation_pause, old_reply) = new_request(
+                AudioCommand::Pause,
+                1,
+                Instant::now() + Duration::from_secs(5),
+            );
             request_tx.send(old_generation_pause).unwrap();
             ready_rx.recv().unwrap();
             gate_tx.send(()).unwrap();
@@ -1659,8 +1671,11 @@ mod tests {
             assert!(error.contains(AUDIO_COMMAND_STALE), "{error}");
 
             // The active generation's pause still executes.
-            let (current_pause, current_reply) =
-                new_request(AudioCommand::Pause, 2, Instant::now() + Duration::from_secs(5));
+            let (current_pause, current_reply) = new_request(
+                AudioCommand::Pause,
+                2,
+                Instant::now() + Duration::from_secs(5),
+            );
             request_tx.send(current_pause).unwrap();
             ready_rx.recv().unwrap();
             gate_tx.send(()).unwrap();
@@ -1672,11 +1687,9 @@ mod tests {
             // A caller timeout reports an explicit error while the state
             // snapshot remains independently readable.
             let (reply_tx, reply_rx) = mpsc::channel::<Result<(), String>>();
-            let timeout = await_command_reply(
-                &reply_rx,
-                Instant::now() + Duration::from_millis(20),
-            )
-            .unwrap_err();
+            let timeout =
+                await_command_reply(&reply_rx, Instant::now() + Duration::from_millis(20))
+                    .unwrap_err();
             assert!(timeout.contains("timed out"), "{timeout}");
             assert!(timeout.contains("getState"), "{timeout}");
             drop(reply_tx);

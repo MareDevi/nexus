@@ -89,7 +89,9 @@ fn acquire_platform(reason: &str) -> Option<ActiveLock> {
         const INHIBIT_IDLE: u32 = 8;
         let mut options: HashMap<&str, Value<'_>> = HashMap::new();
         options.insert("reason", Value::from(reason));
-        if let Ok(path) = portal.call::<_, _, OwnedObjectPath>("Inhibit", &("", INHIBIT_IDLE, options)) {
+        if let Ok(path) =
+            portal.call::<_, _, OwnedObjectPath>("Inhibit", &("", INHIBIT_IDLE, options))
+        {
             return Some(ActiveLock::Portal {
                 request_path: path.as_str().to_owned(),
             });

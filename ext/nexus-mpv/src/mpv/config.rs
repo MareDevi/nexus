@@ -66,7 +66,11 @@ pub unsafe fn apply_builtin_quality_baseline(handle: *mut mpv_handle) {
 #[cfg(any(target_os = "linux", windows))]
 pub unsafe fn configure_shader_cache(handle: *mut mpv_handle, backend: &str) {
     use std::{env, path::PathBuf};
-    let absolute = |key| env::var_os(key).map(PathBuf::from).filter(|p| p.is_absolute());
+    let absolute = |key| {
+        env::var_os(key)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
     #[cfg(windows)]
     let base = absolute("LOCALAPPDATA").map(|p| p.join("nexus/cache"));
     #[cfg(target_os = "linux")]
@@ -75,7 +79,10 @@ pub unsafe fn configure_shader_cache(handle: *mut mpv_handle, backend: &str) {
         .map(|p| p.join("nexus"));
 
     let configure = || -> Result<(), String> {
-        let dir = base.ok_or("no absolute cache directory")?.join("mpv/shaders").join(backend);
+        let dir = base
+            .ok_or("no absolute cache directory")?
+            .join("mpv/shaders")
+            .join(backend);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let path = dir.to_str().ok_or("non-UTF8 cache path")?;
         unsafe {
@@ -86,7 +93,9 @@ pub unsafe fn configure_shader_cache(handle: *mut mpv_handle, backend: &str) {
     };
     if let Err(err) = configure() {
         nexus_diagnostics::record(nexus_diagnostics::Event::log(
-            "mpv", "warn", format!("Shader cache unavailable ({backend}): {err}"),
+            "mpv",
+            "warn",
+            format!("Shader cache unavailable ({backend}): {err}"),
         ));
     }
 }

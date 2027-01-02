@@ -89,7 +89,9 @@ pub struct DmabufFrame {
 
 impl Drop for DmabufFrame {
     fn drop(&mut self) {
-        let _ = self.event_tx.send(ProxyEvent::ReleaseBuffer(self.buffer_id));
+        let _ = self
+            .event_tx
+            .send(ProxyEvent::ReleaseBuffer(self.buffer_id));
     }
 }
 
@@ -223,7 +225,9 @@ impl WlProxySession {
     }
 
     pub fn restore_wayland_display(&mut self) {
-        let Some(previous) = self.previous.take() else { return };
+        let Some(previous) = self.previous.take() else {
+            return;
+        };
         for (key, value) in [
             ("WAYLAND_DISPLAY", previous.display),
             ("WAYLAND_SOCKET", previous.socket),
@@ -640,10 +644,7 @@ mod tests {
                 "[wl-proxy-shader-test] +{:.3}s stage: {stage}",
                 self.start.elapsed().as_secs_f64()
             );
-            *self
-                .last
-                .lock()
-                .unwrap_or_else(|err| err.into_inner()) = stage;
+            *self.last.lock().unwrap_or_else(|err| err.into_inner()) = stage;
         }
 
         fn last(&self) -> String {
@@ -845,20 +846,23 @@ mod tests {
                     ));
                     let switch_handle = pending_switch.take().expect("shader switch thread");
                     let applied = match switch_rx.recv_deadline(tracker.deadline()) {
-                        Ok(Ok(applied)) => match join_thread_before(switch_handle, tracker.deadline()) {
-                            Ok(()) => applied,
-                            Err(handle) => {
-                                pending_switch = Some(handle);
-                                return Err(format!(
-                                    "round {index}: shader switch thread did not exit in time (last stage `{}`)",
-                                    tracker.last()
-                                ));
+                        Ok(Ok(applied)) => {
+                            match join_thread_before(switch_handle, tracker.deadline()) {
+                                Ok(()) => applied,
+                                Err(handle) => {
+                                    pending_switch = Some(handle);
+                                    return Err(format!(
+                                        "round {index}: shader switch thread did not exit in time (last stage `{}`)",
+                                        tracker.last()
+                                    ));
+                                }
                             }
-                        },
+                        }
                         Ok(Err(err)) => {
-                            if let Err(handle) =
-                                join_thread_before(switch_handle, Instant::now() + Duration::from_secs(1))
-                            {
+                            if let Err(handle) = join_thread_before(
+                                switch_handle,
+                                Instant::now() + Duration::from_secs(1),
+                            ) {
                                 pending_switch = Some(handle);
                             }
                             return Err(format!("round {index}: shader switch failed: {err}"));
@@ -888,13 +892,14 @@ mod tests {
                     };
                     tracker.stage(format!("round {index}: verifying round results"));
                     if paused {
-                        let pos = unsafe { mpv::get_property_str(handle, "time-pos") }
-                            .ok_or_else(|| {
+                        let pos = unsafe { mpv::get_property_str(handle, "time-pos") }.ok_or_else(
+                            || {
                                 format!(
                                     "round {index}: time-pos unavailable at stage `{}`",
                                     tracker.last()
                                 )
-                            })?;
+                            },
+                        )?;
                         let pos = pos.parse::<f64>().map_err(|err| {
                             format!(
                                 "round {index}: invalid time-pos `{pos}`: {err} (last stage `{}`)",
@@ -992,10 +997,7 @@ mod tests {
                     .map(|s| (*s).to_owned())
                     .or_else(|| payload.downcast_ref::<String>().cloned())
                     .unwrap_or_else(|| "unknown panic".to_owned());
-                Some(format!(
-                    "panic at stage `{}`: {message}",
-                    tracker.last()
-                ))
+                Some(format!("panic at stage `{}`: {message}", tracker.last()))
             }
         };
 
@@ -1045,8 +1047,9 @@ mod tests {
                         let _ = join.join();
                     }
                 }
-                Err(err) => residual_threads
-                    .push(format!("mpv teardown thread failed to spawn: {err}")),
+                Err(err) => {
+                    residual_threads.push(format!("mpv teardown thread failed to spawn: {err}"))
+                }
             }
         }
 
