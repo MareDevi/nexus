@@ -22,7 +22,7 @@ import { MusicMeshBackdrop } from "./MusicMeshBackdrop";
 
 type OverlayTab = "lyrics" | "queue";
 
-const OVERLAY_TAB_INDICATOR = "inset-y-1 rounded-full bg-secondary";
+const OVERLAY_TAB_INDICATOR = "inset-y-1 rounded-lg bg-secondary";
 
 function formatOverlayTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return "00:00";
@@ -226,7 +226,7 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
   });
 
   const tabClass = (selected: boolean) =>
-    `h-8 px-3.5 items-center justify-center rounded-full focus-visible:ring-2 focus-visible:ring-ring active:opacity-70 ${
+    `h-8 px-3.5 items-center justify-center rounded-lg focus-visible:ring-2 focus-visible:ring-ring active:opacity-70 ${
       selected ? (reducedMotion() ? "bg-secondary" : "") : "hover:bg-accent/40"
     }`;
 
@@ -632,7 +632,7 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
         <View class="w-full flex-row items-center justify-end">
           <Tabs
             orientation="horizontal"
-            class="flex-row items-center gap-1 rounded-full border border-border/70 bg-card/70 p-1"
+            class="flex-row items-center gap-1 rounded-xl border border-border/70 bg-card/70 p-1"
             indicatorClass={reducedMotion() ? null : OVERLAY_TAB_INDICATOR}
           >
             {(["lyrics", "queue"] as const).map((tab) => {

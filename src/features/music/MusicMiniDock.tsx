@@ -136,7 +136,7 @@ export function MusicMiniDock(props: MusicMiniDockProps) {
       }}
     >
       <View
-        class="w-full flex-row items-center gap-6 rounded-2xl border border-border bg-card/95 px-4 shadow-xl"
+        class="w-full flex-row items-center gap-6 rounded-xl border border-border bg-card/95 px-4 shadow-xl"
         style={{
           height: uiLayout.music.miniDock.height,
           pointerEvents: "auto",
@@ -145,14 +145,14 @@ export function MusicMiniDock(props: MusicMiniDockProps) {
       >
         {/* Track summary: click to expand Now Playing */}
         <View
-          class="flex-1 min-w-0 flex-row items-center gap-3 rounded-xl px-2 py-1 hover:bg-secondary/40"
+          class="flex-1 min-w-0 flex-row items-center gap-3 rounded-lg px-2 py-1 hover:bg-secondary/40"
           style={transition()}
           role="button"
           accessibilityLabel={t("music.expand")}
           onPress={props.onExpand}
         >
           <View
-            class="shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border bg-secondary"
+            class="shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-secondary"
             style={{
               width: uiLayout.music.miniDock.coverSize,
               height: uiLayout.music.miniDock.coverSize,

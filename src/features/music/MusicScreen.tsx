@@ -609,15 +609,15 @@ export function MusicScreen() {
         <View class="w-full flex-row flex-wrap items-center justify-between gap-4">
           <Tabs
             orientation="horizontal"
-            class="flex-row items-center gap-1 rounded-full border border-border bg-card/85 p-1"
-            indicatorClass={reducedMotion() ? null : "inset-y-1 rounded-full bg-secondary"}
+            class="flex-row items-center gap-1 rounded-xl border border-border bg-card/85 p-1"
+            indicatorClass={reducedMotion() ? null : "inset-y-1 rounded-lg bg-secondary"}
           >
             {SUB_TABS.map((tab) => {
               const selected = () => musicSubTab() === tab;
               return (
                 <Tab
                   selected={selected()}
-                  class={`h-8 px-3.5 items-center justify-center rounded-full focus-visible:ring-2 focus-visible:ring-ring active:opacity-70 ${
+                  class={`h-8 px-3.5 items-center justify-center rounded-lg focus-visible:ring-2 focus-visible:ring-ring active:opacity-70 ${
                     selected() ? (reducedMotion() ? "bg-secondary" : "") : "hover:bg-accent/40"
                   }`}
                   style={transition("opacity")}
