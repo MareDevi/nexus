@@ -14,7 +14,7 @@ import { t } from "nsh/i18n";
 import { Tab, Tabs } from "nsh/base";
 import { Button, Slider, Spinner } from "nsh-shadcn";
 import { uiLayout } from "../../theme/layout";
-import { animateLocalLayout, contentMotion, reducedMotion, transition } from "../../theme/motion";
+import { animateLocalLayout, musicSheetMotion, musicViewTransition, reducedMotion, transition } from "../../theme/motion";
 import type { MusicLyricsResult, MusicLyricLine } from "../../lib/mediabrowser/music";
 import type { AudioEngineState, MusicQueueItem, RepeatMode } from "./types";
 import { musicIcons } from "./MusicMiniDock";
@@ -49,6 +49,7 @@ function queueEntrySubtitle(entry: MusicQueueItem): string {
 }
 
 export interface NowPlayingOverlayProps {
+  open?: boolean;
   track: MusicQueueItem | null;
   coverUrl: string | null;
   status: AudioEngineState["status"];
@@ -80,8 +81,9 @@ export interface NowPlayingOverlayProps {
 
 export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
   const activeTab = signal<OverlayTab>("lyrics");
-  const entrance = contentMotion();
-  const tabContentMotion = contentMotion(activeTab);
+  const isOpen = () => props.open ?? true;
+  const sheet = musicSheetMotion(isOpen);
+  const tabContentMotion = musicViewTransition(activeTab);
   const scrubPreview = linkedSignal<number | null>(() => {
     props.track?.queueEntryId;
     return null;
@@ -234,7 +236,9 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
       : "text-sm font-normal text-foreground/80";
 
   return (
-    <View class="absolute inset-0" style={{ pointerEvents: "auto", ...entrance }}>
+    <>
+      {sheet.mounted() ? (
+    <View class="absolute inset-0" style={sheet.style()}>
       {/* Cover-sampled GPU gradient mesh backdrop */}
       <View class="absolute inset-0 overflow-hidden" style={{ pointerEvents: "none" }}>
         <MusicMeshBackdrop coverUrl={props.coverUrl} />
@@ -652,5 +656,7 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
         </View>
       </View>
     </View>
+      ) : null}
+    </>
   );
 }

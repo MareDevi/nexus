@@ -2,7 +2,7 @@ import { Image, linkedSignal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Button, Slider } from "nsh-shadcn";
 import { uiLayout } from "../../theme/layout";
-import { contentMotion, transition } from "../../theme/motion";
+import { musicViewTransition, transition } from "../../theme/motion";
 import type { AudioEngineState, MusicQueueItem, RepeatMode } from "./types";
 
 function svgIcon(body: string): string {
@@ -81,7 +81,7 @@ export interface MusicMiniDockProps {
 }
 
 export function MusicMiniDock(props: MusicMiniDockProps) {
-  const dockEntrance = contentMotion();
+  const dockEntrance = musicViewTransition();
   const scrubPreview = linkedSignal<number | null>(() => {
     props.track?.queueEntryId;
     return null;

@@ -715,6 +715,104 @@ export function dialogPanelMotion(open: () => boolean) {
   };
 }
 
+export function musicViewTransition(key?: () => unknown, initialOffset = 14) {
+  const opacity = createAnimatedValue(untracked(reducedMotion) ? 1 : 0);
+  const translateY = createAnimatedValue(untracked(reducedMotion) ? 0 : initialOffset);
+  let previous: unknown;
+  let initial = true;
+
+  effect(() => {
+    const next = key?.();
+    const changed = initial || next !== previous;
+    initial = false;
+    previous = next;
+    if (reducedMotion() || !changed) {
+      opacity.set(1);
+      translateY.set(0);
+      return;
+    }
+    opacity.set(0);
+    translateY.set(initialOffset);
+    const anim = Animated.parallel([
+      Animated.spring(opacity, {
+        toValue: 1,
+        ...springs.effects.standard,
+      }),
+      Animated.spring(translateY, {
+        toValue: 0,
+        ...springs.spatial.standard,
+      }),
+    ]);
+    void anim.start();
+    return () => {
+      anim.stop();
+    };
+  });
+
+  return {
+    opacity,
+    transform: [{ translateY }],
+  };
+}
+
+export function musicSheetMotion(open: () => boolean, enterOffset = 42, exitOffset = 28) {
+  const mounted = signal(untracked(open));
+  const opacity = createAnimatedValue(untracked(open) ? 1 : 0);
+  const translateY = createAnimatedValue(untracked(open) || untracked(reducedMotion) ? 0 : enterOffset);
+  const scale = createAnimatedValue(untracked(open) || untracked(reducedMotion) ? 1 : 0.985);
+  let revision = 0;
+
+  effect(() => {
+    const isOpen = open();
+    const rev = ++revision;
+    if (reducedMotion()) {
+      mounted.set(isOpen);
+      opacity.set(isOpen ? 1 : 0);
+      translateY.set(0);
+      scale.set(1);
+      return;
+    }
+    if (isOpen) {
+      mounted.set(true);
+      opacity.set(0);
+      translateY.set(enterOffset);
+      scale.set(0.985);
+      const anim = Animated.parallel([
+        Animated.spring(opacity, { toValue: 1, ...springs.effects.standard }),
+        Animated.spring(translateY, { toValue: 0, ...springs.spatial.standard }),
+        Animated.spring(scale, { toValue: 1, ...springs.spatial.standard }),
+      ]);
+      void anim.start();
+      return () => {
+        anim.stop();
+      };
+    }
+    if (!untracked(mounted)) return;
+    const anim = Animated.parallel([
+      Animated.spring(opacity, { toValue: 0, ...springs.effects.fast }),
+      Animated.spring(translateY, { toValue: exitOffset, ...springs.spatial.returnFast }),
+      Animated.spring(scale, { toValue: 0.985, ...springs.spatial.returnFast }),
+    ]);
+    void anim.start(({ finished }) => {
+      if (finished && rev === revision && !untracked(open)) {
+        mounted.set(false);
+      }
+    });
+    return () => {
+      anim.stop();
+    };
+  });
+
+  return {
+    mounted,
+    style: () => ({
+      opacity,
+      transform: [{ translateY }, { scale }],
+      pointerEvents: open() ? ("auto" as const) : ("none" as const),
+    }),
+  };
+}
+
 export function transientFeedbackMotion() {
   const mounted = signal(false);
   const label = signal("");

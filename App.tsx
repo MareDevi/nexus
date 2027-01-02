@@ -681,8 +681,9 @@ function App() {
         />
       ) : null}
 
-      {showNowPlaying() ? (
+      {showMiniDock() ? (
         <NowPlayingOverlay
+          open={showNowPlaying()}
           track={currentTrack()}
           coverUrl={currentMusicCoverUrl()}
           status={playbackStatus()}

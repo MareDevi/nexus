@@ -11,7 +11,7 @@ import type {
 } from "../../lib/mediabrowser/music";
 import { ticksToSeconds } from "../../lib/mediabrowser/playback";
 import { uiLayout } from "../../theme/layout";
-import { cardFeedback, contentMotion, reducedMotion, transition } from "../../theme/motion";
+import { cardFeedback, musicViewTransition, reducedMotion, transition } from "../../theme/motion";
 import { musicIcons } from "./MusicMiniDock";
 import { MusicPlaylistDialog } from "./MusicPlaylistDialog";
 import { MusicTrackList } from "./MusicTrackList";
@@ -136,9 +136,17 @@ function sortOptions() {
 }
 
 export function MusicScreen() {
-  const screenMotion = contentMotion(
-    () => `${musicSubTab()}-${activeMusicDetail()?.kind ?? "root"}`,
-  );
+  const screenMotion = musicViewTransition(() => {
+    const detail = activeMusicDetail();
+    if (!detail) return `root:${musicSubTab()}`;
+    const id =
+      detail.kind === "album"
+        ? detail.album.Id
+        : detail.kind === "artist"
+          ? detail.artist.Id
+          : detail.playlist.Id;
+    return `${detail.kind}:${id}`;
+  });
   const playlistDialogOpen = signal(false);
   const playlistDialogTrackIds = signal<string[]>([]);
   const playlistDialogError = signal<string | null>(null);
