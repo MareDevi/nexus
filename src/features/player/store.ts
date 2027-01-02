@@ -1,4 +1,8 @@
 import { nextSession, record } from "../../lib/diagnostics";
+import {
+  notifyVideoPlaybackStarting,
+  notifyVideoPlaybackStopped,
+} from "../music/store";
 import { extractErrorInfo } from "../../lib/logger";
 import { StreamTransport } from "nexus-native";
 import { t } from "nsh/i18n";
@@ -1346,6 +1350,9 @@ export async function startPlaybackSession(
     return null;
   }
 
+  await notifyVideoPlaybackStarting();
+  if (generation !== playbackGeneration) return null;
+
   const { session, identity, accountGeneration } = resolved;
   const sourceRef: SourceItemRef = { ...identity, itemId: item.Id };
 
@@ -1421,6 +1428,7 @@ export async function startPlaybackSession(
         playerActiveSource.set(null);
         playerLoadGeneration.set(0);
         playerError.set(t("player.startingError"));
+        notifyVideoPlaybackStopped();
         return null;
       }
       record(playbackInfo ? "playback.info" : "playback.fallback", sid, {
@@ -1588,6 +1596,7 @@ export async function startPlaybackSession(
     pokePlayerOsd();
     return plan;
   } catch (err) {
+    if (generation === playbackGeneration) notifyVideoPlaybackStopped();
     if (err instanceof PlaybackSourceUnavailableError) {
       playerSourceUnavailable.set({
         mediaSourceId: err.mediaSourceId,
@@ -1706,6 +1715,7 @@ async function clearPlaybackSession(
     playerSeriesEpisodesLoading.set(false);
   }
   trackerSyncedForSession = false;
+  notifyVideoPlaybackStopped();
   return stopped;
 }
 

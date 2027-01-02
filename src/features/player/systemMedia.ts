@@ -2,6 +2,7 @@ import { PowerInhibit, SystemMedia } from "nexus-native";
 import { buildImageUrl, type EmbyMediaItem } from "../../lib/emby/media";
 import { resolveServerKind, type EmbyServerConfig } from "../../lib/emby/types";
 import { resolveActiveRouteUrl } from "../../lib/mediabrowser/routes";
+import type { MusicQueueItem } from "../music/types";
 
 export type SystemPlaybackStatus = "playing" | "paused" | "stopped";
 
@@ -151,6 +152,89 @@ export function buildSystemMediaSnapshot(input: {
     volume: input.muted ? 0 : Math.max(0, Math.min(150, input.volume)),
     canGoNext: input.canGoNext,
     canGoPrevious: false,
+    canSeek: durationSeconds > 0,
+  };
+}
+
+export interface MusicSystemMediaInput {
+  track: MusicQueueItem | null;
+  server: EmbyServerConfig | null;
+  status?: SystemPlaybackStatus;
+  paused?: boolean;
+  loading?: boolean;
+  error?: string | null;
+  durationSeconds?: number;
+  positionSeconds?: number;
+  volume: number;
+  muted?: boolean;
+  canGoNext?: boolean;
+  canGoPrevious?: boolean;
+}
+
+export function buildMusicSystemMediaSnapshot(input: MusicSystemMediaInput): SystemMediaSnapshot {
+  const { track, server } = input;
+  if (!track || input.error) {
+    return {
+      status: "stopped",
+      title: "",
+      artist: "",
+      album: "",
+      artUrl: "",
+      trackId: "",
+      durationSeconds: 0,
+      positionSeconds: 0,
+      rate: 1,
+      volume: 100,
+      canGoNext: false,
+      canGoPrevious: false,
+      canSeek: false,
+    };
+  }
+
+  let artUrl = "";
+  if (server) {
+    const serverKind = resolveServerKind(server);
+    const baseUrl = resolveActiveRouteUrl(server);
+    const tag = track.albumPrimaryImageTag ?? track.imageTag;
+    const artItemId = track.albumId || track.itemId;
+    if (artItemId && (tag || track.albumId)) {
+      artUrl = buildImageUrl(baseUrl, artItemId, "Primary", tag, 512, serverKind);
+    }
+  }
+
+  const status: SystemPlaybackStatus =
+    input.status === "playing" || input.status === "paused" || input.status === "stopped"
+      ? input.status
+      : input.paused || input.loading
+        ? "paused"
+        : "playing";
+  const rawDuration =
+    typeof input.durationSeconds === "number" && Number.isFinite(input.durationSeconds)
+      ? input.durationSeconds
+      : track.durationSeconds;
+  const durationSeconds = rawDuration > 0 ? rawDuration : 0;
+  const rawPosition =
+    typeof input.positionSeconds === "number" && Number.isFinite(input.positionSeconds)
+      ? input.positionSeconds
+      : 0;
+  const positionSeconds = rawPosition > 0 ? rawPosition : 0;
+  const artist = track.artists
+    .filter((name) => typeof name === "string" && name.trim().length > 0)
+    .join(", ");
+
+  return {
+    status,
+    title: track.name,
+    artist,
+    album: track.albumName ?? "",
+    artUrl,
+    trackId: track.itemId,
+    durationSeconds,
+    positionSeconds,
+    rate: 1,
+    volume: input.muted ? 0 : Math.max(0, Math.min(150, input.volume)),
+    canGoNext: Boolean(input.canGoNext),
+    canGoPrevious: Boolean(input.canGoPrevious),
     canSeek: durationSeconds > 0,
   };
 }

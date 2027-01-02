@@ -120,6 +120,32 @@ export const uiLayout = {
     infoLabelSize: 11,
     infoValueSize: 12.5,
   },
+  music: {
+    miniDock: {
+      bottom: 18,
+      insetX: 72,
+      maxWidth: 960,
+      height: 84,
+      coverSize: 52,
+      timeMinWidth: 48,
+      volumeWidth: 96,
+      playButtonSize: 40,
+      playButtonRadius: 999,
+    },
+    nowPlaying: {
+      coverSize: 340,
+      coverRadius: 24,
+      maxContentWidth: 1120,
+      playButtonSize: 56,
+      playButtonRadius: 999,
+      timeMinWidth: 56,
+      progressWidth: 460,
+    },
+    playlistDialog: {
+      maxWidth: 460,
+      maxListHeight: 280,
+    },
+  },
   playerBuffer: {
     trackHeight: 6,
     trackRadius: 99,
