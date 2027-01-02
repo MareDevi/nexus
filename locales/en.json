@@ -568,7 +568,7 @@
     "subDescDiagnostics": "Live logs, error counts, and export",
     "subDescAbout": "Version, copyable environment info, and links",
     "themeColorsSummary": "Mode: %{mode} · Light: %{light} · Dark: %{dark}",
-    "dualPalettesTitle": "Independent Palettes (mix and match freely)",
+    "dualPalettesTitle": "Independent Palettes",
     "lightPaletteTitle": "Light Palette",
     "lightPaletteHint": "Active in light mode",
     "darkPaletteTitle": "Dark Palette",

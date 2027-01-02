@@ -568,7 +568,7 @@
     "subDescDiagnostics": "实时日志、错误计数与导出",
     "subDescAbout": "版本信息、环境复制与仓库链接",
     "themeColorsSummary": "当前模式：%{mode} · 浅色：%{light} · 深色：%{dark}",
-    "dualPalettesTitle": "独立配色方案（支持跨系列混搭）",
+    "dualPalettesTitle": "独立配色方案",
     "lightPaletteTitle": "浅色色板",
     "lightPaletteHint": "Light Palette",
     "darkPaletteTitle": "深色色板",
