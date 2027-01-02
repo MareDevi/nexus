@@ -1,5 +1,6 @@
 import { expect, test } from "nsh/test";
-import { DeviceInfo, StateStore } from "nexus-native";
+import { t } from "nsh/i18n";
+import { DeviceInfo, SecretStore, StateStore } from "nexus-native";
 import {
   persistActiveSourceRef,
   reloadSourcesFromStore,
@@ -7,9 +8,13 @@ import {
 } from "../../lib/config";
 import { deleteCredential, saveCredential } from "../../lib/credentials";
 import { setDiagnosticsSinkForTest } from "../../lib/diagnostics";
+import type { FetchLike } from "../../lib/http";
+import type { MpvTrackItem } from "./MpvSurface";
 import {
+  createPlaybackReporter as realCreatePlaybackReporter,
   PlaybackSourceUnavailableError,
   resolvePlaybackPlan,
+  type ReporterStateSnapshot,
 } from "../../lib/emby/playback";
 import {
   invalidateAccountGeneration,
@@ -21,11 +26,18 @@ import {
   setActiveRouteForServer,
 } from "../../lib/mediabrowser/routes";
 import {
+  bindTrackerRemoteId,
+  hydrateTrackerPreferences,
+  saveTrackerTokens,
+  updateTrackerAccountConfig,
+} from "../../lib/trackers/store";
+import {
   activeVisibleSkipSegment,
   applyMpvState,
   applyMpvStats,
   applyMpvTracks,
   clearOsdHideTimer,
+  clearSeriesTrackMemory,
   clearOsdHoverRegion,
   dismissSkipSegment,
   findActiveChapter,
@@ -37,30 +49,40 @@ import {
   handlePlaybackInterruption,
   hasMeaningfulPointerMove,
   notePlayerSeek,
+  playNextEpisodeNow,
   playbackDiagnosticId,
   playerActiveSource,
+  playerConfirmedPaused,
+  playerCurrentItem,
   playerDismissedSkipKey,
   playerError,
   playerLoadGeneration,
   playerInternalHold,
+  playerNextEpisode,
   playerOsdVisible,
   playerPaused,
   playerPlan,
   playerPointerInOsd,
   playerPosition,
+  playerPrepareFailure,
   playerRecoveryNotice,
   playerRecoveryState,
   playerSelectedAudioId,
   playerSelectedSubId,
+  playerSeriesEpisodes,
   playerSkipSegments,
   playerSourceUnavailable,
   playerStats,
   pokePlayerOsd,
   resetOsdInteractionState,
   resetPlaybackStoreDepsForTest,
+  refreshTemporaryPlaybackLink,
   resolvePlayerShortcut,
   retryCurrentPlaybackRoute,
+  retryPreparedPlayback,
   rewritePlanForRoute,
+  selectPlayerAudioTrack,
+  selectPlayerSubtitleTrack,
   setActivePlayerPopover,
   setOsdFocus,
   setPlaybackStoreDepsForTest,
@@ -69,7 +91,13 @@ import {
   stopPlaybackSession,
   switchPlaybackRoute,
 } from "./store";
-import { clearPreloadedNext, prepareNextEpisodePreload } from "./preload";
+import {
+  clearPreloadedNext,
+  prepareNextEpisodePreload,
+  preloadedNextState,
+  prefetchPauseActive,
+  resetPrefetchPauseState,
+} from "./preload";
 import {
   hydratePlaybackPreferences,
   snapshotPlaybackPreferences,
@@ -370,6 +398,7 @@ test("startPlaybackSession binds to explicit targetSource, handles unavailable s
         return {
           start: async () => {},
           reportEvent: async () => {},
+          dispose: () => {},
           stop: async () => {},
         };
       },
@@ -501,6 +530,7 @@ test("switchPlaybackRoute preserves task/session and increments loadGeneration e
         return {
           start: async () => {},
           reportEvent: async () => {},
+          dispose: () => {},
           stop: async () => {
             stopCount += 1;
           },
@@ -621,6 +651,7 @@ test("stopping playback after switching activeServer targets original account, a
       createPlaybackReporter: (session) => ({
         start: async () => {},
         reportEvent: async () => {},
+        dispose: () => {},
         stop: async () => {
           stoppedTargets.push(`${session.url}|${session.token}`);
         },
@@ -717,6 +748,7 @@ test("playback diagnostics emit anonymized sourceId/serverKind/step context with
       createPlaybackReporter: () => ({
         start: async () => {},
         reportEvent: async () => {},
+        dispose: () => {},
         stop: async () => {},
       }),
       probeRoute: async (_server, route) => ({
@@ -875,6 +907,7 @@ test("stale MpvErrorEvent, MpvTracksEvent, MpvStateEvent, and MpvStatsEvent from
       createPlaybackReporter: () => ({
         start: async () => {},
         reportEvent: async () => {},
+        dispose: () => {},
         stop: async () => {},
       }),
     });
@@ -1015,6 +1048,7 @@ test("retryCurrentPlaybackRoute preserves paused=true and activeReporter while i
         return {
           start: async () => {},
           reportEvent: async () => {},
+          dispose: () => {},
           stop: async () => {
             reporterStopped += 1;
           },
@@ -1172,6 +1206,7 @@ test("proxy-stream route failover updates upstream via updateUpstream or falls b
       createPlaybackReporter: () => ({
         start: async () => {},
         reportEvent: async () => {},
+        dispose: () => {},
         stop: async () => {},
       }),
       probeRoute: async (_server, route) => ({
@@ -1268,6 +1303,7 @@ test("applyMpvStats records route throughput during active direct playback and s
       createPlaybackReporter: () => ({
         start: async () => {},
         reportEvent: async () => {},
+        dispose: () => {},
         stop: async () => {},
       }),
     });
@@ -1362,6 +1398,1083 @@ test("applyMpvStats records route throughput during active direct playback and s
     expect(typeof sampled).toBe("number");
     expect((sampled ?? 0) > 40).toBe(true);
   } finally {
+    await stopPlaybackSession();
+    resetPlaybackStoreDepsForTest();
+    deleteCredential(credId);
+    cleanupTestSources([srvId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+function makeMpvState(overrides: Partial<{
+  diagnosticId: number;
+  loadGeneration: number;
+  position: number;
+  duration: number;
+  paused: boolean;
+  eof: boolean;
+  buffering: boolean;
+  bufferPercent: number;
+  cacheDuration: number;
+  volume: number;
+  muted: boolean;
+  speed: number;
+}> = {}) {
+  return {
+    diagnosticId: playbackDiagnosticId(),
+    loadGeneration: playerLoadGeneration(),
+    position: 0,
+    duration: 1000,
+    paused: false,
+    eof: false,
+    buffering: false,
+    bufferPercent: 100,
+    cacheDuration: 20,
+    volume: 100,
+    muted: false,
+    speed: 1,
+    ...overrides,
+  };
+}
+
+test("V12 account invalidation disposes the old reporter and freezes task-bound snapshots", async () => {
+  const srvId = `test-v12-${crypto.randomUUID()}`;
+  const credId = crypto.randomUUID();
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+  let disposeCount = 0;
+  let reporterDisposed = false;
+  let stopCount = 0;
+  let stopSnapshot: ReporterStateSnapshot | undefined;
+  let getSnapshot: (() => ReporterStateSnapshot) | null = null;
+
+  try {
+    expect(saveCredential(credId, { type: "token", token: "tok-v12" })).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvId,
+        externalId: `ext-${srvId}`,
+        kind: "emby",
+        name: "V12 Server",
+        url: "https://v12.example.com",
+        userId: "u-v12",
+        username: "v12",
+        credentialId: credId,
+      }),
+    ).toBe(true);
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async () => ({
+        PlaySessionId: "ps-v12",
+        MediaSources: [{ Id: "ms-v12" }],
+      }),
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [],
+      createPlaybackReporter: (_session, _plan, snapshot) => {
+        getSnapshot = snapshot;
+        reporterDisposed = false;
+        return {
+          start: async () => {},
+          reportEvent: async () => {},
+          stop: async (snapshotArg) => {
+            stopCount += 1;
+            stopSnapshot = snapshotArg;
+          },
+          dispose: () => {
+            if (!reporterDisposed) {
+              reporterDisposed = true;
+              disposeCount += 1;
+            }
+          },
+        };
+      },
+    });
+    const targetSource = {
+      sourceId: srvId,
+      sourceName: "V12 Server",
+      serverKind: "emby" as const,
+      userId: "u-v12",
+    };
+    const plan = await startPlaybackSession(
+      { Id: "m-v12", Name: "V12 Movie", Type: "Movie" },
+      { fromStart: true, targetSource },
+    );
+    expect(plan).not.toBeNull();
+    applyMpvState(makeMpvState({ position: 5 }));
+    playerPosition.set(5);
+    expect(getSnapshot).not.toBeNull();
+    expect(getSnapshot!().positionSeconds).toBe(5);
+
+    invalidateAccountGeneration(srvId, "u-v12");
+    await stopPlaybackSession();
+    expect(disposeCount).toBe(1);
+    expect(stopCount).toBe(0);
+
+    // Even if later state changes, the stale task snapshot stays frozen on the old task.
+    playerPosition.set(321);
+    expect(getSnapshot!().positionSeconds).toBe(5);
+
+    // A live account still sends the final stopped request with the fixed snapshot.
+    await startPlaybackSession(
+      { Id: "m-v12-2", Name: "V12 Movie 2", Type: "Movie" },
+      { fromStart: true, targetSource },
+    );
+    applyMpvState(makeMpvState({ position: 42 }));
+    playerPosition.set(42);
+    await stopPlaybackSession();
+    expect(stopCount).toBe(1);
+    expect(stopSnapshot?.positionSeconds).toBe(42);
+  } finally {
+    await stopPlaybackSession();
+    resetPlaybackStoreDepsForTest();
+    deleteCredential(credId);
+    cleanupTestSources([srvId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("V13 route switch reuses the logical reporter and sends subsequent progress/stopped to the new route", async () => {
+  const srvAId = `test-v13-a-${crypto.randomUUID()}`;
+  const srvBId = `test-v13-b-${crypto.randomUUID()}`;
+  const credA = crypto.randomUUID();
+  const credB = crypto.randomUUID();
+  const userA = `u-v13-a-${crypto.randomUUID()}`;
+  const userB = `u-v13-b-${crypto.randomUUID()}`;
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+  const requests: Array<{ url: string; body?: string }> = [];
+  let resolveStartSeen: (() => void) | undefined;
+  const startSeen = new Promise<void>((resolve) => {
+    resolveStartSeen = resolve;
+  });
+  const fakeFetch: FetchLike = async (url, init) => {
+    requests.push({
+      url: String(url),
+      body: typeof init?.body === "string" ? init.body : undefined,
+    });
+    if (String(url).endsWith("/Sessions/Playing")) resolveStartSeen?.();
+    return { ok: true, status: 204 } as Response;
+  };
+
+  try {
+    expect(saveCredential(credA, { type: "token", token: "tok-a" })).toBe(true);
+    expect(saveCredential(credB, { type: "token", token: "tok-b" })).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvAId,
+        externalId: `ext-v13-a-${crypto.randomUUID()}`,
+        kind: "emby",
+        name: "Server A",
+        url: "http://10.0.0.1:8096",
+        userId: userA,
+        username: "alice",
+        credentialId: credA,
+      }),
+    ).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvBId,
+        externalId: `ext-v13-b-${crypto.randomUUID()}`,
+        kind: "emby",
+        name: "Server B",
+        url: "https://route1.example.com",
+        routes: [
+          { id: "r1", name: "Route 1", url: "https://route1.example.com" },
+          { id: "r2", name: "Route 2", url: "https://route2.example.com" },
+        ],
+        userId: userB,
+        username: "bob",
+        credentialId: credB,
+      }),
+    ).toBe(true);
+    expect(persistActiveSourceRef({ kind: "emby", id: srvAId })).toBe(true);
+    setActiveRouteForServer(srvBId, "r1");
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async () => ({
+        PlaySessionId: "ps-v13",
+        MediaSources: [{ Id: "ms-v13" }],
+      }),
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [],
+      createPlaybackReporter: (session, plan, getSnapshot, options) =>
+        realCreatePlaybackReporter(session, plan, getSnapshot, {
+          ...options,
+          fetcher: fakeFetch,
+        }),
+      probeRoute: async (_server, route) => ({
+        route,
+        ok: true,
+        identityMismatch: false,
+        metrics: {
+          routeId: route.id,
+          url: route.url,
+          latencyMs: 10,
+          verified: true,
+          checkedAt: Date.now(),
+          successCount: 1,
+          failureCount: 0,
+          consecutiveFailures: 0,
+        },
+      }),
+    });
+    const targetSource = {
+      sourceId: srvBId,
+      sourceName: "Server B",
+      serverKind: "emby" as const,
+      userId: userB,
+    };
+    const plan = await startPlaybackSession(
+      { Id: "ep-v13", Name: "V13 Episode", Type: "Episode" },
+      { fromStart: true, targetSource },
+    );
+    expect(plan).not.toBeNull();
+    applyMpvState(makeMpvState({ position: 10, duration: 1000 }));
+    await startSeen;
+
+    const switched = await switchPlaybackRoute("r2", { reason: "manual" });
+    expect(switched.ok).toBe(true);
+    applyMpvState(makeMpvState({ position: 20, paused: true, loadGeneration: 2 }));
+    await stopPlaybackSession();
+
+    const startUrls = requests.filter((r) => r.url.endsWith("/Sessions/Playing"));
+    expect(startUrls.length).toBe(1);
+    expect(startUrls[0]?.url.startsWith("https://route1.example.com")).toBe(true);
+
+    const progressUrls = requests.filter((r) => r.url.endsWith("/Progress"));
+    expect(progressUrls.length).toBe(1);
+    expect(progressUrls[0]?.url.startsWith("https://route2.example.com")).toBe(true);
+    expect(JSON.parse(progressUrls[0]?.body ?? "{}").EventName).toBe("Pause");
+
+    const stoppedUrls = requests.filter((r) => r.url.endsWith("/Stopped"));
+    expect(stoppedUrls.length).toBe(1);
+    expect(stoppedUrls[0]?.url.startsWith("https://route2.example.com")).toBe(true);
+  } finally {
+    await stopPlaybackSession();
+    resetPlaybackStoreDepsForTest();
+    persistActiveSourceRef(null);
+    deleteCredential(credA);
+    deleteCredential(credB);
+    cleanupTestSources([srvAId, srvBId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("V15 confirmed pause transitions report Pause/Unpause once regardless of UI desired state", async () => {
+  const srvId = `test-v15-${crypto.randomUUID()}`;
+  const credId = crypto.randomUUID();
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+  const events: string[] = [];
+
+  try {
+    expect(saveCredential(credId, { type: "token", token: "tok-v15" })).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvId,
+        externalId: `ext-${srvId}`,
+        kind: "emby",
+        name: "V15 Server",
+        url: "https://v15.example.com",
+        userId: "u-v15",
+        username: "v15",
+        credentialId: credId,
+      }),
+    ).toBe(true);
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async () => ({
+        PlaySessionId: "ps-v15",
+        MediaSources: [{ Id: "ms-v15" }],
+      }),
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [],
+      createPlaybackReporter: () => ({
+        start: async () => {},
+        reportEvent: async (eventName) => {
+          events.push(eventName);
+        },
+        stop: async () => {},
+        dispose: () => {},
+      }),
+    });
+    const plan = await startPlaybackSession(
+      { Id: "m-v15", Name: "V15 Movie", Type: "Movie" },
+      {
+        fromStart: true,
+        targetSource: {
+          sourceId: srvId,
+          sourceName: "V15 Server",
+          serverKind: "emby",
+          userId: "u-v15",
+        },
+      },
+    );
+    expect(plan).not.toBeNull();
+    applyMpvState(makeMpvState({ position: 1, paused: false }));
+    expect(playerConfirmedPaused()).toBe(false);
+    expect(events).toEqual([]);
+
+    // UI sets desired paused first; the native confirmation must still emit Pause.
+    playerPaused.set(true);
+    applyMpvState(makeMpvState({ position: 2, paused: true }));
+    expect(playerConfirmedPaused()).toBe(true);
+    expect(events).toEqual(["Pause"]);
+
+    // Duplicate native pause confirmations do not duplicate the event.
+    applyMpvState(makeMpvState({ position: 3, paused: true }));
+    expect(events).toEqual(["Pause"]);
+
+    // Native resume emits Unpause exactly once.
+    applyMpvState(makeMpvState({ position: 4, paused: false }));
+    expect(events).toEqual(["Pause", "Unpause"]);
+    applyMpvState(makeMpvState({ position: 5, paused: false }));
+    expect(events).toEqual(["Pause", "Unpause"]);
+
+    // Native-only pause (system/external mpv) also triggers Pause.
+    applyMpvState(makeMpvState({ position: 6, paused: true }));
+    expect(events).toEqual(["Pause", "Unpause", "Pause"]);
+    expect(playerConfirmedPaused()).toBe(true);
+  } finally {
+    await stopPlaybackSession();
+    resetPlaybackStoreDepsForTest();
+    deleteCredential(credId);
+    cleanupTestSources([srvId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("V16 retry, route switch, and link refresh remap confirmed audio/subtitle intents by stream index", async () => {
+  const srvId = `test-v16-${crypto.randomUUID()}`;
+  const credId = crypto.randomUUID();
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+  const baseStreams = [
+    { Index: 0, Type: "Video", Codec: "hevc" },
+    { Index: 1, Type: "Audio", Language: "jpn", DisplayTitle: "Japanese", IsDefault: true },
+    { Index: 2, Type: "Audio", Language: "eng", DisplayTitle: "English", IsDefault: false },
+    { Index: 3, Type: "Subtitle", Codec: "ass", Language: "zh", DisplayTitle: "Chinese", IsDefault: true },
+    { Index: 4, Type: "Subtitle", Codec: "srt", Language: "eng", DisplayTitle: "English SDH", IsExternal: true },
+  ];
+  const reorderedStreams = [
+    { Index: 0, Type: "Video", Codec: "hevc" },
+    { Index: 2, Type: "Audio", Language: "eng", DisplayTitle: "English", IsDefault: true },
+    { Index: 1, Type: "Audio", Language: "jpn", DisplayTitle: "Japanese", IsDefault: false },
+    { Index: 3, Type: "Subtitle", Codec: "ass", Language: "zh", DisplayTitle: "Chinese", IsDefault: true },
+    { Index: 4, Type: "Subtitle", Codec: "srt", Language: "eng", DisplayTitle: "English SDH", IsExternal: true },
+  ];
+  let playbackInfoCalls = 0;
+
+  try {
+    expect(saveCredential(credId, { type: "token", token: "tok-v16" })).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvId,
+        externalId: `ext-${srvId}`,
+        kind: "emby",
+        name: "V16 Server",
+        url: "https://v16-r1.example.com",
+        routes: [
+          { id: "r1", name: "Route 1", url: "https://v16-r1.example.com" },
+          { id: "r2", name: "Route 2", url: "https://v16-r2.example.com" },
+        ],
+        userId: "u-v16",
+        username: "v16",
+        credentialId: credId,
+      }),
+    ).toBe(true);
+    setActiveRouteForServer(srvId, "r1");
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async () => {
+        playbackInfoCalls += 1;
+        return {
+          PlaySessionId: "ps-v16",
+          MediaSources: [
+            {
+              Id: "ms-v16",
+              MediaStreams: playbackInfoCalls > 1 ? reorderedStreams : baseStreams,
+            },
+          ],
+        };
+      },
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [],
+      createPlaybackReporter: () => ({
+        start: async () => {},
+        reportEvent: async () => {},
+        stop: async () => {},
+        dispose: () => {},
+      }),
+      probeRoute: async (_server, route) => ({
+        route,
+        ok: true,
+        identityMismatch: false,
+        metrics: {
+          routeId: route.id,
+          url: route.url,
+          latencyMs: 10,
+          verified: true,
+          checkedAt: Date.now(),
+          successCount: 1,
+          failureCount: 0,
+          consecutiveFailures: 0,
+        },
+      }),
+    });
+    const targetSource = {
+      sourceId: srvId,
+      sourceName: "V16 Server",
+      serverKind: "emby" as const,
+      userId: "u-v16",
+    };
+    const plan = await startPlaybackSession(
+      { Id: "ep-v16", Name: "V16 Episode", Type: "Episode" },
+      { fromStart: true, targetSource },
+    );
+    expect(plan).not.toBeNull();
+
+    const embeddedLiveTracks: MpvTrackItem[] = [
+      { id: 1, type: "audio", title: "Japanese", lang: "jpn", selected: false, external: false },
+      { id: 2, type: "audio", title: "English", lang: "eng", selected: true, external: false },
+      { id: 1, type: "sub", title: "Chinese", lang: "zh", selected: true, external: false },
+      { id: 2, type: "sub", title: "English SDH", lang: "eng", selected: false, external: true },
+    ];
+    applyMpvTracks(embeddedLiveTracks);
+    expect(retryCurrentPlaybackRoute()).toBe(true);
+    expect(playerPlan()?.initialAudioEmbyIndex).toBe(2);
+    expect(playerPlan()?.initialAudioMpvId).toBe(2);
+    expect(playerPlan()?.initialSubtitleEmbyIndex).toBe(3);
+    expect(playerPlan()?.initialSubtitleMpvId).toBe("1");
+
+    // Rebuild confirmed mapping after retry, then switch route and verify same remap.
+    applyMpvTracks(embeddedLiveTracks);
+    const switched = await switchPlaybackRoute("r2", { reason: "manual" });
+    expect(switched.ok).toBe(true);
+    expect(playerPlan()?.initialAudioEmbyIndex).toBe(2);
+    expect(playerPlan()?.initialAudioMpvId).toBe(2);
+    expect(playerPlan()?.initialSubtitleEmbyIndex).toBe(3);
+    expect(playerPlan()?.initialSubtitleMpvId).toBe("1");
+
+    // Choose external subtitle, then refresh link whose stream order changed:
+    // embyIndex 2 now maps to mpv id 1 instead of 2.
+    applyMpvTracks([
+      { id: 1, type: "audio", title: "Japanese", lang: "jpn", selected: false, external: false },
+      { id: 2, type: "audio", title: "English", lang: "eng", selected: true, external: false },
+      { id: 1, type: "sub", title: "Chinese", lang: "zh", selected: false, external: false },
+      { id: 2, type: "sub", title: "English SDH", lang: "eng", selected: true, external: true },
+    ]);
+    const refreshed = await refreshTemporaryPlaybackLink();
+    expect(refreshed).toBe(true);
+    expect(playerPlan()?.initialAudioEmbyIndex).toBe(2);
+    expect(playerPlan()?.initialAudioMpvId).toBe(1);
+    expect(playerPlan()?.initialSubtitleEmbyIndex).toBe(4);
+    expect(playerPlan()?.initialSubtitleMpvId).toBe("no");
+    expect(playerPlan()?.externalSubtitles.find((sub) => sub.embyIndex === 4)?.select).toBe(true);
+    expect(playerPlan()?.externalSubtitles.find((sub) => sub.embyIndex === 4)?.url).toContain(
+      "/Subtitles/4/Stream",
+    );
+
+    // Turn subtitles off via confirmed native state and retry: off intent must survive.
+    applyMpvTracks([
+      { id: 1, type: "audio", title: "English", lang: "eng", selected: true, external: false },
+      { id: 2, type: "audio", title: "Japanese", lang: "jpn", selected: false, external: false },
+      { id: 1, type: "sub", title: "Chinese", lang: "zh", selected: false, external: false },
+      { id: 2, type: "sub", title: "English SDH", lang: "eng", selected: false, external: true },
+    ]);
+    expect(playerSelectedSubId()).toBe("no");
+    expect(retryCurrentPlaybackRoute()).toBe(true);
+    expect(playerPlan()?.initialSubtitleMpvId).toBe("no");
+    expect(playerPlan()?.initialSubtitleEmbyIndex).toBeNull();
+    expect(playerPlan()?.externalSubtitles.every((sub) => !sub.select)).toBe(true);
+  } finally {
+    await stopPlaybackSession();
+    resetPlaybackStoreDepsForTest();
+    deleteCredential(credId);
+    cleanupTestSources([srvId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("V17 prepare failures keep the original target and retry with a valid version or show account guidance", async () => {
+  const srvId = `test-v17-${crypto.randomUUID()}`;
+  const credId = crypto.randomUUID();
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+  const fetchedSources: Array<string | undefined> = [];
+
+  try {
+    expect(saveCredential(credId, { type: "token", token: "tok-v17" })).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvId,
+        externalId: `ext-${srvId}`,
+        kind: "emby",
+        name: "V17 Server",
+        url: "https://v17.example.com",
+        userId: "u-v17",
+        username: "v17",
+        credentialId: credId,
+      }),
+    ).toBe(true);
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async (_session, _itemId, options) => {
+        fetchedSources.push(options?.mediaSourceId);
+        return {
+          PlaySessionId: "ps-v17",
+          MediaSources: [{ Id: "ms-a" }, { Id: "ms-b" }],
+        };
+      },
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [],
+      createPlaybackReporter: () => ({
+        start: async () => {},
+        reportEvent: async () => {},
+        stop: async () => {},
+        dispose: () => {},
+      }),
+    });
+    const targetSource = {
+      sourceId: srvId,
+      sourceName: "V17 Server",
+      serverKind: "emby" as const,
+      userId: "u-v17",
+    };
+    const item = { Id: "m-v17", Name: "V17 Movie", Type: "Movie" as const };
+
+    // Version disappeared during preparation -> retry re-resolves with an available version.
+    const unavailable = await startPlaybackSession(item, {
+      sourceId: "ms-gone",
+      fromStart: true,
+      targetSource,
+    });
+    expect(unavailable).toBeNull();
+    expect(playerPrepareFailure()?.kind).toBe("source-unavailable");
+    expect(playerPrepareFailure()?.retryable).toBe(true);
+    expect(playerSourceUnavailable()?.availableSourceIds).toEqual(["ms-a", "ms-b"]);
+    expect(Boolean(playerError())).toBe(true);
+
+    const retried = await retryPreparedPlayback();
+    expect(retried).toBe(true);
+    expect(fetchedSources).toEqual(["ms-gone", "ms-a"]);
+    expect(playerPlan()?.mediaSourceId).toBe("ms-a");
+    expect(playerPrepareFailure()).toBeNull();
+
+    await stopPlaybackSession();
+    fetchedSources.length = 0;
+
+    // Account session invalid during preparation -> explicit reconnect guidance, no dead retry.
+    deleteCredential(credId);
+    const accountFailed = await startPlaybackSession(item, { fromStart: true, targetSource });
+    expect(accountFailed).toBeNull();
+    expect(playerPrepareFailure()?.kind).toBe("account");
+    expect(playerPrepareFailure()?.retryable).toBe(false);
+    expect(playerError()).toBe(t("emby.sessionExpired"));
+    expect(await retryPreparedPlayback()).toBe(false);
+    expect(fetchedSources.length).toBe(0);
+  } finally {
+    await stopPlaybackSession();
+    resetPlaybackStoreDepsForTest();
+    deleteCredential(credId);
+    cleanupTestSources([srvId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("V18 cancelling during preload handoff releases the consumed preload stream exactly once", async () => {
+  const srvId = `test-v18-${crypto.randomUUID()}`;
+  const credId = crypto.randomUUID();
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+  let releaseOldStop: (() => void) | undefined;
+  const oldStopPromise = new Promise<void>((resolve) => {
+    releaseOldStop = resolve;
+  });
+  const releasedStreams: string[] = [];
+
+  try {
+    expect(saveCredential(credId, { type: "token", token: "tok-v18" })).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvId,
+        externalId: `ext-${srvId}`,
+        kind: "emby",
+        name: "V18 Server",
+        url: "https://v18.example.com",
+        userId: "u-v18",
+        username: "v18",
+        credentialId: credId,
+      }),
+    ).toBe(true);
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async (_session, itemId) => ({
+        PlaySessionId: `ps-${itemId}`,
+        MediaSources: [{ Id: `ms-${itemId}` }],
+      }),
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [],
+      createPlaybackReporter: () => ({
+        start: async () => {},
+        reportEvent: async () => {},
+        stop: () => oldStopPromise,
+        dispose: () => {},
+      }),
+      releaseTransportStream: (streamId) => {
+        if (streamId) releasedStreams.push(streamId);
+      },
+    });
+    const targetSource = {
+      sourceId: srvId,
+      sourceName: "V18 Server",
+      serverKind: "emby" as const,
+      userId: "u-v18",
+    };
+    const ep1 = { Id: "ep-v18-1", Name: "Ep 1", Type: "Episode" as const };
+    const ep2 = { Id: "ep-v18-2", Name: "Ep 2", Type: "Episode" as const };
+    const plan1 = await startPlaybackSession(ep1, { fromStart: true, targetSource });
+    expect(plan1).not.toBeNull();
+
+    const preloaded = await prepareNextEpisodePreload(
+      {
+        kind: "emby",
+        url: "https://v18.example.com",
+        userId: "u-v18",
+        token: "tok-v18",
+        deviceId: "dev-1",
+        deviceName: "Nexus",
+      },
+      ep2,
+      {
+        sourceIdentity: targetSource,
+        accountGeneration: 0,
+        fromStart: true,
+        fetchInfo: async () => ({
+          PlaySessionId: "ps-ep-v18-2",
+          MediaSources: [{ Id: "ms-ep-v18-2" }],
+        }),
+        fetchSegments: async () => [],
+        onPlanResolved: (plan) => ({
+          plan: { ...plan, streamUrl: "http://127.0.0.1:9000/stream/v18" },
+          transportStreamId: "pre-v18-stream",
+          upstreamUrl: plan.streamUrl,
+        }),
+      },
+    );
+    expect(preloaded?.transportStreamId).toBe("pre-v18-stream");
+
+    // Starting the next episode consumes the preload, then waits for old session stop.
+    const pendingNext = startPlaybackSession(ep2, { fromStart: true, targetSource });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Cancel while the old stop is still pending (simulates exit/reselect/account switch).
+    const cancelled = stopPlaybackSession();
+    releaseOldStop?.();
+    await cancelled;
+    await pendingNext;
+
+    expect(releasedStreams).toEqual(["pre-v18-stream"]);
+    expect(preloadedNextState()).toBeNull();
+    expect(getActivePlaybackTask()).toBeNull();
+  } finally {
+    releaseOldStop?.();
+    await stopPlaybackSession();
+    resetPrefetchPauseState();
+    clearPreloadedNext();
+    resetPlaybackStoreDepsForTest();
+    deleteCredential(credId);
+    cleanupTestSources([srvId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("V19 buffering pauses next-episode prefetch persistently and only resumes after cache stabilizes", async () => {
+  const srvId = `test-v19-${crypto.randomUUID()}`;
+  const credId = crypto.randomUUID();
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+  resetPrefetchPauseState();
+  let prepareCalls = 0;
+
+  try {
+    expect(saveCredential(credId, { type: "token", token: "tok-v19" })).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvId,
+        externalId: `ext-${srvId}`,
+        kind: "emby",
+        name: "V19 Server",
+        url: "https://v19.example.com",
+        userId: "u-v19",
+        username: "v19",
+        credentialId: credId,
+      }),
+    ).toBe(true);
+    const ep1 = {
+      Id: "ep-v19-1",
+      Name: "Ep 1",
+      Type: "Episode" as const,
+      SeriesId: "series-v19",
+      SeriesName: "V19 Series",
+      ParentIndexNumber: 1,
+      IndexNumber: 1,
+      RunTimeTicks: 14_400_000_000,
+    };
+    const ep2 = {
+      Id: "ep-v19-2",
+      Name: "Ep 2",
+      Type: "Episode" as const,
+      SeriesId: "series-v19",
+      SeriesName: "V19 Series",
+      ParentIndexNumber: 1,
+      IndexNumber: 2,
+      RunTimeTicks: 14_400_000_000,
+    };
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async (_session, itemId) => ({
+        PlaySessionId: `ps-${itemId}`,
+        MediaSources: [{ Id: `ms-${itemId}` }],
+      }),
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [ep1, ep2],
+      createPlaybackReporter: () => ({
+        start: async () => {},
+        reportEvent: async () => {},
+        stop: async () => {},
+        dispose: () => {},
+      }),
+      prepareNextEpisodePreload: async () => {
+        prepareCalls += 1;
+        return null;
+      },
+    });
+    const plan = await startPlaybackSession(ep1, {
+      fromStart: true,
+      targetSource: {
+        sourceId: srvId,
+        sourceName: "V19 Server",
+        serverKind: "emby",
+        userId: "u-v19",
+      },
+    });
+    expect(plan).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(playerNextEpisode()?.Id).toBe("ep-v19-2");
+
+    // Within the trigger window with healthy cache -> preload starts once.
+    applyMpvState(makeMpvState({ position: 1350, duration: 1440, cacheDuration: 20 }), 500);
+    expect(prepareCalls).toBe(1);
+
+    // Sustained buffering holds the pause state and suppresses repeated registrations.
+    applyMpvState(makeMpvState({ position: 1355, duration: 1440, buffering: true, cacheDuration: 1 }), 1000);
+    expect(prefetchPauseActive()).toBe(true);
+    expect(prepareCalls).toBe(1);
+    applyMpvState(makeMpvState({ position: 1356, duration: 1440, buffering: true, cacheDuration: 1 }), 1200);
+    expect(prepareCalls).toBe(1);
+
+    // Low cache / backoff window still blocks resume.
+    applyMpvState(makeMpvState({ position: 1357, duration: 1440, buffering: false, cacheDuration: 4 }), 3000);
+    expect(prefetchPauseActive()).toBe(true);
+    expect(prepareCalls).toBe(1);
+    applyMpvState(makeMpvState({ position: 1358, duration: 1440, buffering: false, cacheDuration: 8 }), 2000);
+    expect(prefetchPauseActive()).toBe(true);
+    expect(prepareCalls).toBe(1);
+
+    // Stable cache past backoff releases and allows one fresh prefetch.
+    applyMpvState(makeMpvState({ position: 1360, duration: 1440, buffering: false, cacheDuration: 8 }), 3000);
+    expect(prefetchPauseActive()).toBe(false);
+    expect(prepareCalls).toBe(2);
+  } finally {
+    await stopPlaybackSession();
+    resetPrefetchPauseState();
+    clearPreloadedNext();
+    resetPlaybackStoreDepsForTest();
+    deleteCredential(credId);
+    cleanupTestSources([srvId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("V22 manual audio/subtitle changes are remembered across automatically played next episodes", async () => {
+  const srvId = `test-v22-${crypto.randomUUID()}`;
+  const credId = crypto.randomUUID();
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+  clearSeriesTrackMemory();
+
+  try {
+    expect(saveCredential(credId, { type: "token", token: "tok-v22" })).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvId,
+        externalId: `ext-${srvId}`,
+        kind: "emby",
+        name: "V22 Server",
+        url: "https://v22.example.com",
+        userId: "u-v22",
+        username: "v22",
+        credentialId: credId,
+      }),
+    ).toBe(true);
+    const ep1 = {
+      Id: "ep-v22-1",
+      Name: "Ep 1",
+      Type: "Episode" as const,
+      SeriesId: "series-v22",
+      SeriesName: "V22 Series",
+      ParentIndexNumber: 1,
+      IndexNumber: 1,
+      RunTimeTicks: 14_400_000_000,
+      UserData: { Played: true, PlaybackPositionTicks: 0 },
+    };
+    const ep2 = {
+      Id: "ep-v22-2",
+      Name: "Ep 2",
+      Type: "Episode" as const,
+      SeriesId: "series-v22",
+      SeriesName: "V22 Series",
+      ParentIndexNumber: 1,
+      IndexNumber: 2,
+      RunTimeTicks: 14_400_000_000,
+      UserData: { Played: false, PlaybackPositionTicks: 0 },
+    };
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async (_session, itemId) => ({
+        PlaySessionId: `ps-${itemId}`,
+        MediaSources: [
+          {
+            Id: `ms-${itemId}`,
+            MediaStreams:
+              itemId === "ep-v22-1"
+                ? [
+                    { Index: 1, Type: "Audio", Language: "eng", DisplayTitle: "English", IsDefault: true },
+                    { Index: 2, Type: "Audio", Language: "jpn", DisplayTitle: "Japanese", IsDefault: false },
+                    { Index: 3, Type: "Subtitle", Codec: "ass", Language: "zh", DisplayTitle: "Chinese", IsDefault: true },
+                  ]
+                : [
+                    { Index: 5, Type: "Audio", Language: "jpn", DisplayTitle: "Japanese", IsDefault: false },
+                    { Index: 6, Type: "Audio", Language: "eng", DisplayTitle: "English", IsDefault: false },
+                    { Index: 7, Type: "Subtitle", Codec: "ass", Language: "zh", DisplayTitle: "Chinese", IsDefault: true },
+                  ],
+          },
+        ],
+      }),
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [ep1, ep2],
+      createPlaybackReporter: () => ({
+        start: async () => {},
+        reportEvent: async () => {},
+        stop: async () => {},
+        dispose: () => {},
+      }),
+    });
+    const targetSource = {
+      sourceId: srvId,
+      sourceName: "V22 Server",
+      serverKind: "emby" as const,
+      userId: "u-v22",
+    };
+    const plan1 = await startPlaybackSession(ep1, { fromStart: true, targetSource });
+    expect(plan1).not.toBeNull();
+    expect(plan1?.initialAudioEmbyIndex).toBe(1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(playerNextEpisode()?.Id).toBe("ep-v22-2");
+
+    applyMpvTracks([
+      { id: 1, type: "audio", title: "English", lang: "eng", selected: false, external: false },
+      { id: 2, type: "audio", title: "Japanese", lang: "jpn", selected: true, external: false },
+      { id: 1, type: "sub", title: "Chinese", lang: "zh", selected: true, external: false },
+    ]);
+    selectPlayerAudioTrack(2);
+    selectPlayerSubtitleTrack("no");
+
+    await playNextEpisodeNow();
+    expect(playerCurrentItem()?.Id).toBe("ep-v22-2");
+    expect(playerPlan()?.initialAudioEmbyIndex).toBe(5);
+    expect(playerPlan()?.initialAudioMpvId).toBe(1);
+    expect(playerPlan()?.initialSubtitleMpvId).toBe("no");
+    expect(playerPlan()?.initialSubtitleEmbyIndex).toBeNull();
+    expect(playerSelectedAudioId()).toBe(1);
+    expect(playerSelectedSubId()).toBe("no");
+  } finally {
+    await stopPlaybackSession();
+    clearSeriesTrackMemory();
+    resetPlaybackStoreDepsForTest();
+    deleteCredential(credId);
+    cleanupTestSources([srvId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("V15 confirmed pause also routes tracker scrobble through the active task source identity", async () => {
+  const srvId = `test-v15-tracker-${crypto.randomUUID()}`;
+  const credId = crypto.randomUUID();
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+  const prevTrakt = SecretStore.getSecret("tracker:trakt:access");
+  const originalFetch = globalThis.fetch;
+  const scrobbleUrls: string[] = [];
+
+  try {
+    expect(saveCredential(credId, { type: "token", token: "tok-v15t" })).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvId,
+        externalId: `ext-${srvId}`,
+        kind: "emby",
+        name: "V15 Tracker Server",
+        url: "https://v15t.example.com",
+        userId: "u-v15t",
+        username: "v15t",
+        credentialId: credId,
+      }),
+    ).toBe(true);
+    expect(persistActiveSourceRef({ kind: "emby", id: srvId })).toBe(true);
+    hydrateTrackerPreferences({
+      autoSyncEnabled: true,
+      autoSyncThresholdPercent: 85,
+      bindings: {},
+      retryQueue: [],
+    });
+    updateTrackerAccountConfig("trakt", { enabled: true, clientId: "trakt-cid" });
+    saveTrackerTokens("trakt", { accessToken: "{{SECRET_v15trakt}}" });
+    expect(bindTrackerRemoteId("m-v15t", "trakt", "movie:991")).toBe(true);
+
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      scrobbleUrls.push(String(url));
+      return new Response(JSON.stringify({ action: "pause" }), { status: 201 });
+    }) as typeof fetch;
+
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async () => ({
+        PlaySessionId: "ps-v15t",
+        MediaSources: [{ Id: "ms-v15t" }],
+      }),
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [],
+      createPlaybackReporter: () => ({
+        start: async () => {},
+        reportEvent: async () => {},
+        stop: async () => {},
+        dispose: () => {},
+      }),
+    });
+    const plan = await startPlaybackSession(
+      { Id: "m-v15t", Name: "V15 Tracker Movie", Type: "Movie" },
+      {
+        fromStart: true,
+        targetSource: {
+          sourceId: srvId,
+          sourceName: "V15 Tracker Server",
+          serverKind: "emby",
+          userId: "u-v15t",
+        },
+      },
+    );
+    expect(plan).not.toBeNull();
+    applyMpvState(makeMpvState({ position: 10, duration: 100 }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    scrobbleUrls.length = 0;
+
+    playerPaused.set(true);
+    applyMpvState(makeMpvState({ position: 11, duration: 100, paused: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(scrobbleUrls.filter((url) => url.endsWith("/scrobble/pause")).length).toBe(1);
+
+    // Duplicate confirmation does not emit another tracker pause.
+    applyMpvState(makeMpvState({ position: 12, duration: 100, paused: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(scrobbleUrls.filter((url) => url.endsWith("/scrobble/pause")).length).toBe(1);
+
+    applyMpvState(makeMpvState({ position: 13, duration: 100, paused: false }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(scrobbleUrls.filter((url) => url.endsWith("/scrobble/start")).length).toBe(1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    await stopPlaybackSession();
+    resetPlaybackStoreDepsForTest();
+    persistActiveSourceRef(null);
+    hydrateTrackerPreferences(null);
+    if (prevTrakt) SecretStore.setSecret("tracker:trakt:access", prevTrakt);
+    else SecretStore.deleteSecret("tracker:trakt:access");
+    deleteCredential(credId);
+    cleanupTestSources([srvId]);
+    resetRouteRuntimeState();
+    resetAccountGenerations();
+  }
+});
+
+test("V12/V14 delayed reporter start does not cancel the queued final stop when teardown runs first", async () => {
+  const srvId = `test-v12-late-${crypto.randomUUID()}`;
+  const credId = crypto.randomUUID();
+  resetRouteRuntimeState();
+  resetAccountGenerations();
+  let releaseStart: (() => void) | undefined;
+  const startGate = new Promise<void>((resolve) => {
+    releaseStart = resolve;
+  });
+  let disposeCount = 0;
+  const stopSnapshots: Array<ReporterStateSnapshot | undefined> = [];
+
+  try {
+    expect(saveCredential(credId, { type: "token", token: "tok-late" })).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvId,
+        externalId: `ext-${srvId}`,
+        kind: "emby",
+        name: "Late Start Server",
+        url: "https://late.example.com",
+        userId: "u-late",
+        username: "late",
+        credentialId: credId,
+      }),
+    ).toBe(true);
+    setPlaybackStoreDepsForTest({
+      fetchPlaybackInfo: async () => ({
+        PlaySessionId: "ps-late",
+        MediaSources: [{ Id: "ms-late" }],
+      }),
+      fetchSkipSegments: async () => [],
+      fetchSeriesEpisodes: async () => [],
+      createPlaybackReporter: () => ({
+        start: () => startGate,
+        reportEvent: async () => {},
+        stop: async (snapshot) => {
+          stopSnapshots.push(snapshot);
+        },
+        dispose: () => {
+          disposeCount += 1;
+        },
+      }),
+    });
+    const plan = await startPlaybackSession(
+      { Id: "m-late", Name: "Late Movie", Type: "Movie" },
+      {
+        fromStart: true,
+        targetSource: {
+          sourceId: srvId,
+          sourceName: "Late Start Server",
+          serverKind: "emby",
+          userId: "u-late",
+        },
+      },
+    );
+    expect(plan).not.toBeNull();
+    applyMpvState(makeMpvState({ position: 7 }));
+    const stopping = stopPlaybackSession();
+    releaseStart?.();
+    await stopping;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(disposeCount).toBe(0);
+    expect(stopSnapshots.length).toBe(1);
+    expect(stopSnapshots[0]?.positionSeconds).toBe(7);
+  } finally {
+    releaseStart?.();
     await stopPlaybackSession();
     resetPlaybackStoreDepsForTest();
     deleteCredential(credId);

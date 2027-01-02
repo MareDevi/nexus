@@ -122,6 +122,7 @@ test("playerSeriesEpisodes loads once per series, switches via playEpisodeFromLi
       createPlaybackReporter: () => ({
         start: async () => {},
         reportEvent: async () => {},
+        dispose: () => {},
         stop: async () => {},
       }),
     });

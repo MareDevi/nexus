@@ -647,7 +647,10 @@ export interface ReporterStateSnapshot {
 export interface PlaybackReporter {
   start: () => Promise<void>;
   reportEvent: (eventName: string) => Promise<void>;
-  stop: () => Promise<void>;
+  /** Synchronously tears down local timers/state without sending a final request. */
+  dispose: () => void;
+  /** Locally stops reporting and queues the final Stopped request after prior events. */
+  stop: (snapshot?: ReporterStateSnapshot) => Promise<void>;
 }
 
 /**
@@ -655,6 +658,9 @@ export interface PlaybackReporter {
  * - `/Sessions/Playing` on start
  * - `/Sessions/Playing/Progress` every 10s and on discrete events (pause/seek/track)
  * - `/Sessions/Playing/Stopped` once on exit
+ *
+ * Lifecycle requests are serialized per reporter so a delayed start cannot land
+ * after stop, and dense TimeUpdate events are coalesced while one is pending.
  */
 export function createPlaybackReporter(
   session: MediaSessionAuth,
@@ -664,28 +670,38 @@ export function createPlaybackReporter(
     intervalMs?: number;
     fetcher?: FetchLike;
     observe?: (code: EventCode, fields: Measurements) => void;
+    /** Reads the task's latest verified session/route at each queued request. */
+    getSession?: () => MediaSessionAuth;
   },
 ): PlaybackReporter {
   const fetcher = options?.fetcher ?? fetch;
   const intervalMs = options?.intervalMs ?? 10_000;
+  const resolveSession = () => options?.getSession?.() ?? session;
   let timer: ReturnType<typeof setInterval> | null = null;
   let started = false;
   let stopped = false;
+  let aborted = false;
+  let stopRequested = false;
+  let stopPromise: Promise<void> | null = null;
+  let timeUpdatePending = false;
+  let queue: Promise<void> = Promise.resolve();
 
-  const buildPayload = (eventName?: string): PlaybackReportPayload => {
-    const snap = getSnapshot();
+  const buildPayload = (
+    eventName: string | undefined,
+    snapshot: ReporterStateSnapshot = getSnapshot(),
+  ): PlaybackReportPayload => {
     return {
       ItemId: plan.itemId,
       MediaSourceId: plan.mediaSourceId,
       PlaySessionId: plan.playSessionId,
-      PositionTicks: secondsToTicks(snap.positionSeconds),
-      IsPaused: snap.paused,
-      IsMuted: snap.muted,
-      VolumeLevel: Math.round(Math.min(100, Math.max(0, snap.volume))),
+      PositionTicks: secondsToTicks(snapshot.positionSeconds),
+      IsPaused: snapshot.paused,
+      IsMuted: snapshot.muted,
+      VolumeLevel: Math.round(Math.min(100, Math.max(0, snapshot.volume))),
       PlayMethod: "DirectPlay",
       CanSeek: true,
-      AudioStreamIndex: snap.audioStreamIndex ?? undefined,
-      SubtitleStreamIndex: snap.subtitleStreamIndex ?? undefined,
+      AudioStreamIndex: snapshot.audioStreamIndex ?? undefined,
+      SubtitleStreamIndex: snapshot.subtitleStreamIndex ?? undefined,
       EventName: eventName,
     };
   };
@@ -697,27 +713,41 @@ export function createPlaybackReporter(
     }
   };
 
+  const enqueue = (task: () => Promise<void>): Promise<void> => {
+    const next = queue.then(task, task);
+    queue = next.catch(() => {});
+    return next;
+  };
+
   let issued = 0;
   let settled = 0;
   let lastAck: { time: number; position: number } | undefined;
   let failures = 0;
   let successes = 0;
 
-  async function send(kind: "start" | "progress" | "stop", eventName?: string) {
+  async function send(
+    kind: "start" | "progress" | "stop",
+    payload: PlaybackReportPayload,
+  ) {
+    if (aborted) return;
     const request = ++issued;
     const began = Date.now();
-    const payload = buildPayload(eventName);
     const position = Math.floor(payload.PositionTicks / TICKS_PER_SECOND);
     const fields: Measurements = { request, position };
+    const currentSession = resolveSession();
     let ok = false;
     try {
       if (kind === "stop") {
         const { ItemId, MediaSourceId, PlaySessionId, PositionTicks } = payload;
-        await reportPlaybackStopped(session, { ItemId, MediaSourceId, PlaySessionId, PositionTicks }, fetcher);
+        await reportPlaybackStopped(
+          currentSession,
+          { ItemId, MediaSourceId, PlaySessionId, PositionTicks },
+          fetcher,
+        );
       } else if (kind === "start") {
-        await reportPlaybackStart(session, payload, fetcher);
+        await reportPlaybackStart(currentSession, payload, fetcher);
       } else {
-        await reportPlaybackProgress(session, payload, fetcher);
+        await reportPlaybackProgress(currentSession, payload, fetcher);
       }
       ok = true;
     } catch (err) {
@@ -725,7 +755,7 @@ export function createPlaybackReporter(
     }
     const now = Date.now();
     fields.ms = Math.max(0, now - began);
-    const late = request < settled || (stopped && kind !== "stop");
+    const late = request < settled || (stopRequested && kind !== "stop");
     if (!late) {
       settled = request;
       if (ok) lastAck = { time: now, position };
@@ -754,27 +784,69 @@ export function createPlaybackReporter(
     }
   }
 
+  const schedule = (
+    kind: "start" | "progress" | "stop",
+    eventName: string | undefined,
+    payload: PlaybackReportPayload,
+  ): Promise<void> =>
+    enqueue(async () => {
+      if (aborted) return;
+      if (kind === "progress" && eventName === "TimeUpdate" && stopRequested) return;
+      await send(kind, payload);
+    });
+
+  const reportProgress = (eventName: string): Promise<void> => {
+    if (!started || stopped || aborted) return Promise.resolve();
+    if (eventName === "TimeUpdate") {
+      if (timeUpdatePending) return Promise.resolve();
+      timeUpdatePending = true;
+      const payload = buildPayload(eventName);
+      return schedule("progress", eventName, payload).finally(() => {
+        timeUpdatePending = false;
+      });
+    }
+    return schedule("progress", eventName, buildPayload(eventName));
+  };
+
   return {
     async start() {
-      if (started || stopped) return;
+      if (started || stopped || aborted) return;
       started = true;
-      await send("start");
-      if (stopped) return;
+      await schedule("start", undefined, buildPayload(undefined));
+      if (stopped || aborted) return;
       timer = setInterval(() => {
-        if (!stopped) void send("progress", "TimeUpdate");
+        if (!stopped && !aborted) void reportProgress("TimeUpdate");
       }, intervalMs);
     },
 
-    async reportEvent(eventName: string) {
-      if (!started || stopped) return;
-      await send("progress", eventName);
+    reportEvent(eventName: string) {
+      return reportProgress(eventName);
     },
 
-    async stop() {
-      if (stopped) return;
+    dispose() {
+      // A queued final stop must not be cancelled by a later local teardown.
+      if (aborted || stopRequested) return;
+      aborted = true;
       stopped = true;
       clearTimer();
-      if (started) await send("stop");
+    },
+
+    stop(snapshot?: ReporterStateSnapshot) {
+      if (stopPromise) return stopPromise;
+      if (aborted) {
+        stopPromise = Promise.resolve();
+        return stopPromise;
+      }
+      stopped = true;
+      stopRequested = true;
+      clearTimer();
+      if (!started) {
+        stopPromise = Promise.resolve();
+        return stopPromise;
+      }
+      const payload = buildPayload(undefined, snapshot ?? getSnapshot());
+      stopPromise = schedule("stop", undefined, payload);
+      return stopPromise;
     },
   };
 }

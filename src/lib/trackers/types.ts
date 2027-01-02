@@ -85,6 +85,9 @@ export interface TrackerRetryJob {
   attempts: number;
   lastError?: string;
   createdAt: number;
+  /** Source/account scope for retry isolation; persisted via the source row. */
+  sourceId?: string;
+  userId?: string;
 }
 
 export interface TrackerPreferences {

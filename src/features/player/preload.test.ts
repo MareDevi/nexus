@@ -2,8 +2,12 @@ import { expect, test } from "nsh/test";
 import {
   clearPreloadedNext,
   consumePreloadedNext,
+  observeNextEpisodePrefetchBuffer,
+  pauseNextEpisodePrefetch,
   preloadedNextState,
+  prefetchPauseActive,
   prepareNextEpisodePreload,
+  resetPrefetchPauseState,
   shouldTriggerNextPreload,
 } from "./preload";
 import type { EmbyMediaItem, EmbySessionAuth } from "../../lib/emby/media";
@@ -253,4 +257,81 @@ test("consumePreloadedNext rejects mediaSourceId, fromStart, accountGeneration, 
   expect(matched).not.toBeNull();
   expect(matched?.plan.mediaSourceId).toBe("ms-1080p");
   expect(preloadedNextState()).toBeNull();
+});
+
+test("pause-prefetch is a persistent state, cancels a preloaded stream once, and resumes only after cache threshold and backoff", async () => {
+  clearPreloadedNext();
+  resetPrefetchPauseState();
+  const cleared: string[] = [];
+
+  try {
+    expect(
+      shouldTriggerNextPreload({
+        hasNextEpisode: true,
+        paused: false,
+        hasError: false,
+        buffering: true,
+        durationSeconds: 1440,
+        positionSeconds: 1360,
+        cacheDurationSeconds: 0,
+      }),
+    ).toBe(false);
+    expect(
+      shouldTriggerNextPreload({
+        hasNextEpisode: true,
+        paused: false,
+        hasError: false,
+        durationSeconds: 1440,
+        positionSeconds: 1360,
+        cacheDurationSeconds: 0,
+      }),
+    ).toBe(false);
+
+    await prepareNextEpisodePreload(SESSION, NEXT_EP, {
+      fetchInfo: async () => ({ MediaSources: [{ Id: "ms-1" }], PlaySessionId: "ps-1" }),
+      fetchSegments: async () => [],
+      onPlanResolved: (plan) => ({
+        plan: { ...plan, streamUrl: "http://127.0.0.1:9999/stream/next" },
+        transportStreamId: "stream-next",
+      }),
+      onClearTransport: (id) => {
+        cleared.push(id);
+      },
+    });
+    expect(preloadedNextState()?.status).toBe("caching");
+
+    // Repeated buffering samples must only cancel/register once.
+    expect(pauseNextEpisodePrefetch(1000)).toBe(true);
+    expect(preloadedNextState()).toBeNull();
+    expect(cleared).toEqual(["stream-next"]);
+    expect(pauseNextEpisodePrefetch(1100)).toBe(false);
+    expect(cleared.length).toBe(1);
+    expect(prefetchPauseActive()).toBe(true);
+
+    // Cannot resume while buffering, with low cache, or during backoff.
+    expect(
+      observeNextEpisodePrefetchBuffer({ nowMs: 1500, buffering: true, cacheDurationSeconds: 20 }),
+    ).toBe(false);
+    expect(
+      observeNextEpisodePrefetchBuffer({ nowMs: 1500, buffering: false, cacheDurationSeconds: 4 }),
+    ).toBe(false);
+    expect(
+      observeNextEpisodePrefetchBuffer({ nowMs: 2000, buffering: false, cacheDurationSeconds: 10 }),
+    ).toBe(false);
+    // Paused state blocks direct preload registration.
+    expect(
+      await prepareNextEpisodePreload(SESSION, NEXT_EP, {
+        fetchInfo: async () => ({ MediaSources: [] }),
+      }),
+    ).toBeNull();
+
+    // Cache stable past backoff releases the pause.
+    expect(
+      observeNextEpisodePrefetchBuffer({ nowMs: 3000, buffering: false, cacheDurationSeconds: 10 }),
+    ).toBe(true);
+    expect(prefetchPauseActive()).toBe(false);
+  } finally {
+    resetPrefetchPauseState();
+    clearPreloadedNext();
+  }
 });

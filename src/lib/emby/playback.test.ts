@@ -215,9 +215,10 @@ test("a late heartbeat cannot move the confirmed snapshot after a seek", async (
   position = 12;
   const pending = reporter.reportEvent("TimeUpdate");
   position = 5;
-  await reporter.reportEvent("Seek");
+  const seeking = reporter.reportEvent("Seek");
   release(success);
   await pending;
+  await seeking;
   position = 8;
   await reporter.stop();
   expect(confirmed).toBe(5);
@@ -282,4 +283,115 @@ test("findNextEpisode orders seasons with specials last and advances across seas
   expect(findNextEpisode(episodes, { Id: "s1e2" })?.Id).toBe("s2e1");
   expect(findNextEpisode(episodes, { Id: "s2e1" })?.Id).toBe("sp1");
   expect(findNextEpisode(episodes, { Id: "sp1" })).toBeNull();
+});
+
+test("playback reporter dispose clears timers and suppresses further requests without a final stop", async () => {
+  const urls: string[] = [];
+  const fetcher: FetchLike = async (url) => {
+    urls.push(String(url));
+    return { ok: true, status: 204 } as Response;
+  };
+  const reporter = createPlaybackReporter(
+    SESSION,
+    { itemId: "mv-1", mediaSourceId: "src-1", playSessionId: "ps-1" },
+    () => ({ positionSeconds: 10, paused: false, muted: false, volume: 100 }),
+    { intervalMs: 5, fetcher },
+  );
+  await reporter.start();
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  reporter.dispose();
+  const countAfterDispose = urls.length;
+  await reporter.reportEvent("Pause");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await reporter.stop();
+  expect(urls.length).toBe(countAfterDispose);
+  expect(urls.some((url) => url.endsWith("/Stopped"))).toBe(false);
+});
+
+test("playback reporter resolves the latest session for each queued request and serializes start before stop", async () => {
+  let currentSession = SESSION;
+  const urls: string[] = [];
+  const bodies: Array<Record<string, unknown>> = [];
+  let releaseStart: (() => void) | undefined;
+  let startCalled = 0;
+  const fetcher: FetchLike = async (url, init) => {
+    const text = String(url);
+    urls.push(text);
+    if (init?.body && typeof init.body === "string") {
+      bodies.push(JSON.parse(init.body) as Record<string, unknown>);
+    }
+    if (text.endsWith("/Sessions/Playing") && startCalled++ === 0) {
+      await new Promise<void>((resolve) => {
+        releaseStart = resolve;
+      });
+    }
+    return { ok: true, status: 204 } as Response;
+  };
+  const reporter = createPlaybackReporter(
+    SESSION,
+    { itemId: "mv-1", mediaSourceId: "src-1", playSessionId: "ps-1" },
+    () => ({ positionSeconds: 1, paused: false, muted: false, volume: 100 }),
+    { intervalMs: 60_000, fetcher, getSession: () => currentSession },
+  );
+
+  const starting = reporter.start();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  currentSession = { ...SESSION, url: "https://backup.example.com:8920/" };
+  const stopping = reporter.stop({
+    positionSeconds: 321,
+    paused: true,
+    muted: false,
+    volume: 90,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(urls).toEqual(["https://media.example.com:8920/emby/Sessions/Playing"]);
+  releaseStart?.();
+  await starting;
+  await stopping;
+
+  expect(urls).toEqual([
+    "https://media.example.com:8920/emby/Sessions/Playing",
+    "https://backup.example.com:8920/emby/Sessions/Playing/Stopped",
+  ]);
+  expect(bodies[1]?.PositionTicks).toBe(secondsToTicks(321));
+});
+
+test("playback reporter coalesces dense TimeUpdate events and uses the switched route for subsequent progress", async () => {
+  let currentSession = SESSION;
+  const urls: string[] = [];
+  let releaseProgress: (() => void) | undefined;
+  let progressCount = 0;
+  const fetcher: FetchLike = async (url) => {
+    const text = String(url);
+    urls.push(text);
+    if (text.endsWith("/Progress") && progressCount++ === 0) {
+      await new Promise<void>((resolve) => {
+        releaseProgress = resolve;
+      });
+    }
+    return { ok: true, status: 204 } as Response;
+  };
+  const reporter = createPlaybackReporter(
+    SESSION,
+    { itemId: "mv-1", mediaSourceId: "src-1", playSessionId: "ps-1" },
+    () => ({ positionSeconds: 20, paused: false, muted: false, volume: 100 }),
+    { intervalMs: 60_000, fetcher, getSession: () => currentSession },
+  );
+  await reporter.start();
+  const pending = reporter.reportEvent("TimeUpdate");
+  await reporter.reportEvent("TimeUpdate");
+  await reporter.reportEvent("TimeUpdate");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(urls.filter((url) => url.endsWith("/Progress")).length).toBe(1);
+  releaseProgress?.();
+  await pending;
+
+  currentSession = { ...SESSION, url: "https://backup.example.com:8920/" };
+  await reporter.reportEvent("Pause");
+  await reporter.stop();
+  const progressUrls = urls.filter((url) => url.endsWith("/Progress"));
+  expect(progressUrls.length).toBe(2);
+  expect(progressUrls[0]?.startsWith("https://media.example.com:8920/")).toBe(true);
+  expect(progressUrls[1]?.startsWith("https://backup.example.com:8920/")).toBe(true);
+  expect(urls.filter((url) => url.endsWith("/Stopped"))[0]?.startsWith("https://backup.example.com:8920/")).toBe(true);
 });

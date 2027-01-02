@@ -594,6 +594,140 @@ export function selectPreferredTracks(
   };
 }
 
+export interface ConfirmedTrackSelection {
+  audioEmbyIndex: number | null;
+  subtitle: { off: true } | { off: false; embyIndex: number | null };
+}
+
+/**
+ * Extracts the last confirmed server-side stream indices from a runtime mapping.
+ * The mapping must belong to the same plan; otherwise falls back to plan initial values.
+ */
+export function extractConfirmedTrackSelection(
+  plan: ResolvedPlaybackPlan,
+  mapping: RuntimeTrackMapping | null,
+  selectedAudioId: number | null,
+  selectedSubId: string,
+): ConfirmedTrackSelection {
+  const mappingMatches =
+    mapping !== null &&
+    mapping.itemId === plan.itemId &&
+    mapping.mediaSourceId === plan.mediaSourceId;
+
+  let audioEmbyIndex: number | null = null;
+  if (mappingMatches && selectedAudioId !== null) {
+    audioEmbyIndex = mapping.audioByMpvId.get(selectedAudioId) ?? null;
+  }
+  if (audioEmbyIndex === null) {
+    audioEmbyIndex = plan.initialAudioEmbyIndex ?? null;
+  }
+
+  if (selectedSubId === "no") {
+    return { audioEmbyIndex, subtitle: { off: true } };
+  }
+  let subtitleEmbyIndex: number | null = null;
+  if (mappingMatches) {
+    subtitleEmbyIndex = mapping.subtitleByMpvId.get(selectedSubId) ?? null;
+  }
+  if (subtitleEmbyIndex === null) {
+    subtitleEmbyIndex = plan.initialSubtitleEmbyIndex ?? null;
+  }
+  if (subtitleEmbyIndex === null && plan.initialSubtitleMpvId === "no") {
+    return { audioEmbyIndex, subtitle: { off: true } };
+  }
+  return { audioEmbyIndex, subtitle: { off: false, embyIndex: subtitleEmbyIndex } };
+}
+
+/**
+ * Re-maps a confirmed selection onto a new/reloaded plan using its own track tables.
+ * Never carries mpv track numbers across files; external subtitle selection is derived
+ * from the matched Emby stream index.
+ */
+export function applyTrackSelectionToPlan(
+  plan: ResolvedPlaybackPlan,
+  selection: ConfirmedTrackSelection,
+): ResolvedPlaybackPlan {
+  let next: ResolvedPlaybackPlan = { ...plan };
+  if (selection.audioEmbyIndex !== null) {
+    const audio = plan.audioTracks.find((track) => track.embyIndex === selection.audioEmbyIndex);
+    if (audio) {
+      next = {
+        ...next,
+        initialAudioMpvId: audio.mpvId,
+        initialAudioEmbyIndex: audio.embyIndex,
+      };
+    }
+  }
+  if (selection.subtitle.off) {
+    next = {
+      ...next,
+      initialSubtitleMpvId: "no",
+      initialSubtitleEmbyIndex: null,
+      externalSubtitles: next.externalSubtitles.map((sub) => ({ ...sub, select: false })),
+    };
+  } else if (selection.subtitle.embyIndex !== null) {
+    const targetIndex = selection.subtitle.embyIndex;
+    const sub = plan.subtitleTracks.find((track) => track.embyIndex === targetIndex);
+    if (sub) {
+      const embedded = !sub.isExternal && sub.mpvId !== null;
+      next = {
+        ...next,
+        initialSubtitleMpvId: embedded ? String(sub.mpvId) : "no",
+        initialSubtitleEmbyIndex: sub.embyIndex,
+        externalSubtitles: next.externalSubtitles.map((entry) => ({
+          ...entry,
+          select: entry.embyIndex === sub.embyIndex,
+        })),
+      };
+    }
+  }
+  return next;
+}
+
+/**
+ * Builds a portable series track preference from a plan selection.
+ * Prefers language/script/role over raw stream indices so adjacent episodes with
+ * different track ordering still resolve to the same logical track.
+ */
+export function buildSeriesTrackPreference(
+  plan: ResolvedPlaybackPlan,
+  selection: { audioEmbyIndex?: number | null; subtitleEmbyIndex?: number | "off" | null },
+): TrackPreferenceLayer {
+  const layer: TrackPreferenceLayer = {};
+  if (selection.audioEmbyIndex !== undefined && selection.audioEmbyIndex !== null) {
+    const audio = plan.audioTracks.find((track) => track.embyIndex === selection.audioEmbyIndex);
+    if (audio) {
+      const classified = classifyAudioTrack(audio);
+      layer.audio = classified.language
+        ? { language: classified.language, allowCommentary: classified.isCommentary }
+        : { embyIndex: audio.embyIndex };
+    } else {
+      layer.audio = { embyIndex: selection.audioEmbyIndex };
+    }
+  }
+  if (selection.subtitleEmbyIndex === "off") {
+    layer.subtitle = { mode: "off" };
+  } else if (typeof selection.subtitleEmbyIndex === "number") {
+    const sub = plan.subtitleTracks.find((track) => track.embyIndex === selection.subtitleEmbyIndex);
+    if (sub) {
+      const classified = classifySubtitleTrack(sub);
+      if (classified.language || classified.script !== "other" || classified.role !== "full") {
+        layer.subtitle = {
+          mode: "select",
+          ...(classified.language ? { language: classified.language } : {}),
+          ...(classified.script !== "other" ? { script: classified.script } : {}),
+          role: classified.role,
+        };
+      } else {
+        layer.subtitle = { mode: "select", embyIndex: sub.embyIndex };
+      }
+    } else {
+      layer.subtitle = { mode: "select", embyIndex: selection.subtitleEmbyIndex };
+    }
+  }
+  return layer;
+}
+
 export const subtitleDelayBindings = new Map<string, number>();
 
 export function formatSubtitleDelayKey(key: SubtitleDelayBindingKey): string {
