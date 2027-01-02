@@ -88,7 +88,8 @@ import type { EmbyMediaItem } from "./src/lib/emby/media";
 import type { EmbyServerConfig, MediaServerKind } from "./src/lib/emby/types";
 import type { PlaybackSelection } from "./src/lib/emby/playback";
 import type { MergedWorkSource, SourceIdentity } from "./src/sources/catalog";
-import { activeServer, bootstrapAppState, multiServerBrowseEnabled } from "./src/lib/config";
+import { activeServer, bootstrapAppState } from "./src/lib/config";
+import { effectiveBrowseScope } from "./src/features/media/browseScope";
 
 installGlobalErrorCapture();
 installGlobalFetchLogging();
@@ -115,7 +116,7 @@ function App() {
   const route = signal<TopRoute>("home");
   const pureMusicOnly = computed(
     () =>
-      !multiServerBrowseEnabled() &&
+      effectiveBrowseScope().mode !== "all" &&
       hasAnyMusicLibrary() &&
       activeLibraryViews().length > 0 &&
       !hasAnyVideoLibrary(),
