@@ -81,13 +81,14 @@ import {
   resolveActiveRoute,
 } from "../../lib/mediabrowser/routes";
 import { routePlayerKeyEvent } from "./keyRouting";
+import { buildLoadCommand, formatRouteSwitchNotice } from "./commands";
 import {
   buildSystemMediaSnapshot,
   sharedSystemMedia,
   type SystemMediaHandlers,
 } from "./systemMedia";
 import { setMusicFocusVideoPauseHandler } from "../music/store";
-import { clearPreloadedNext, preloadedNextState } from "./preload";
+import { pauseNextEpisodePrefetch, preloadedNextState } from "./preload";
 import {
   activeVisibleSkipSegment,
   applyMpvState,
@@ -126,6 +127,7 @@ import {
   playbackDiagnosticId,
   playerPlan,
   playerPosition,
+  playerPrepareFailure,
   playerRecoveryNotice,
   playerRecoveryState,
   playerRouteSwitching,
@@ -144,6 +146,9 @@ import {
   reportDiscretePlayerEvent,
   resetOsdInteractionState,
   retryCurrentPlaybackRoute,
+  retryPreparedPlayback,
+  selectPlayerAudioTrack,
+  selectPlayerSubtitleTrack,
   setActivePlayerPopover,
   setPointerInOsd,
   setOsdFocus,
@@ -283,30 +288,12 @@ export function PlayerScreen(props: PlayerScreenProps) {
   const isFullscreen = computed(() => win?.state()?.mode === "fullScreen");
 
   function dispatchLoad() {
-    const plan = playerPlan();
-    if (!plan || !surfaceRef) return;
-    const loadGeneration = plan.loadGeneration ?? playerLoadGeneration();
-    const loadKey = `${playbackDiagnosticId()}:${loadGeneration}`;
-    if (lastLoadedKey === loadKey) return;
-    lastLoadedKey = loadKey;
+    if (!surfaceRef) return;
+    const command = buildLoadCommand(playerPlan(), playbackDiagnosticId(), playerLoadGeneration());
+    if (!command || lastLoadedKey === command.key) return;
+    lastLoadedKey = command.key;
     beginVideoLoad();
-
-    surfaceRef.command("load", {
-      diagnosticId: playbackDiagnosticId(),
-      loadGeneration,
-      url: plan.streamUrl,
-      headers: plan.headers,
-      startSeconds: plan.startSeconds,
-      audioTrack: plan.initialAudioMpvId,
-      subtitleTrack: plan.initialSubtitleMpvId,
-      externalSubtitles: plan.externalSubtitles.map((s) => ({
-        url: s.url,
-        title: s.title,
-        lang: s.lang,
-        select: s.select,
-      })),
-      paused: Boolean(plan.startPaused),
-    });
+    surfaceRef.command("load", command.args as unknown as Record<string, unknown>);
   }
 
   effect(() => {
@@ -486,7 +473,6 @@ export function PlayerScreen(props: PlayerScreenProps) {
     pokePlayerOsd();
     playerPaused.set(nextPaused);
     sendCommand("setPaused", { paused: nextPaused });
-    reportDiscretePlayerEvent(nextPaused ? "Pause" : "Unpause");
     if (!playerLoading() && !playerInternalHold() && !playerBuffering() && !playerError()) {
       pauseCue.pulse(nextPaused ? t("player.pauseLabel") : t("player.playLabel"));
     }
@@ -565,7 +551,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
   }
 
   function handleSelectAudio(mpvId: number) {
-    playerSelectedAudioId.set(mpvId);
+    selectPlayerAudioTrack(mpvId);
     sendCommand("setAudioTrack", { id: mpvId });
     reportDiscretePlayerEvent("AudioTrackChange");
     setActivePlayerPopover(null);
@@ -573,7 +559,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
   }
 
   function handleSelectSubtitle(mpvId: string) {
-    playerSelectedSubId.set(mpvId);
+    selectPlayerSubtitleTrack(mpvId);
     sendCommand("setSubtitleTrack", { id: mpvId });
     reportDiscretePlayerEvent("SubtitleTrackChange");
     setActivePlayerPopover(null);
@@ -840,13 +826,8 @@ export function PlayerScreen(props: PlayerScreenProps) {
     setActivePlayerPopover(null);
     focusPlayerRoot();
     const res = await switchPlaybackRoute(routeId, { reason: "manual" });
-    if (res.ok && res.routeName) {
-      toast(t("routes.switched", { name: res.routeName }));
-    } else if (res.error) {
-      const reason =
-        res.error === "identityMismatch" ? t("routes.identityMismatch") : res.error;
-      toast(t("routes.switchFailed", { reason }));
-    }
+    const notice = formatRouteSwitchNotice(res);
+    if (notice) toast(notice);
   }
 
   async function handleProbePlayerRoutes() {
@@ -862,15 +843,22 @@ export function PlayerScreen(props: PlayerScreenProps) {
 
   async function handleManualSwitchRouteFromError() {
     const res = await switchPlaybackRoute(undefined, { reason: "manual" });
-    if (res.ok && res.routeName) {
-      toast(t("routes.switched", { name: res.routeName }));
-    } else if (res.error) {
-      const reason =
-        res.error === "identityMismatch" ? t("routes.identityMismatch") : res.error;
-      toast(t("routes.switchFailed", { reason }));
-    } else {
+    const notice = formatRouteSwitchNotice(res);
+    if (notice) {
+      toast(notice);
+    } else if (!res.ok) {
       setActivePlayerPopover("routes");
     }
+  }
+
+  function handleRetryFromError() {
+    focusPlayerRoot();
+    const failure = playerPrepareFailure();
+    if (failure) {
+      if (failure.retryable) void retryPreparedPlayback();
+      return;
+    }
+    retryCurrentPlaybackRoute();
   }
 
   const bufferSegment = computed(() =>
@@ -962,7 +950,7 @@ export function PlayerScreen(props: PlayerScreenProps) {
             dismissedForTask: rifeAutoInterveneDismissed(),
           });
           if (action === "pause-prefetch") {
-            clearPreloadedNext();
+            pauseNextEpisodePrefetch();
           } else if (action === "downgrade") {
             applyTaskRifeDowngrade("sustained-frame-drops");
             applyRifeToSurface("native-smooth");
@@ -1085,16 +1073,15 @@ export function PlayerScreen(props: PlayerScreenProps) {
               {playerError()}
             </Text>
             <View class="flex-row items-center gap-2 flex-wrap justify-center">
-              <Button
-                label={t("player.recoveryRetryButton")}
-                variant="default"
-                size="sm"
-                onPress={() => {
-                  focusPlayerRoot();
-                  retryCurrentPlaybackRoute();
-                }}
-              />
-              {availableRoutes().length > 1 ? (
+              {!playerPrepareFailure() || playerPrepareFailure()?.retryable ? (
+                <Button
+                  label={t("player.recoveryRetryButton")}
+                  variant="default"
+                  size="sm"
+                  onPress={handleRetryFromError}
+                />
+              ) : null}
+              {!playerPrepareFailure() && availableRoutes().length > 1 ? (
                 <Button
                   label={t("player.recoverySwitchRouteButton")}
                   variant="secondary"

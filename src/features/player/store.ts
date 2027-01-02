@@ -26,6 +26,7 @@ import {
   secondsToTicks,
   type PlaybackReporter,
   type PlaybackSelection,
+  type ReporterStateSnapshot,
   type ResolvedChapter,
   type ResolvedPlaybackPlan,
   type SkipSegment,
@@ -79,9 +80,14 @@ import {
   clearPreloadedNext,
   consumePreloadedNext,
   createNativeTransportHooks,
+  observeNextEpisodePrefetchBuffer,
+  pauseNextEpisodePrefetch,
   preloadedNextState,
+  prefetchPauseActive,
   prepareNextEpisodePreload,
+  PREFETCH_PAUSE_CACHE_SECONDS,
   releaseTransportStream,
+  resetPrefetchPauseState,
   shouldTriggerNextPreload,
 } from "./preload";
 import { resetTaskRifeState } from "./rife";
@@ -93,10 +99,15 @@ import {
 } from "./preferences";
 import { recordLastPlayedItemVersion } from "../detail/versionPreferences";
 import {
+  applyTrackSelectionToPlan,
   buildRuntimeTrackMapping,
+  buildSeriesTrackPreference,
+  extractConfirmedTrackSelection,
   resetSubtitleDelayOnSwitch,
   resolveReportedTrackIndices,
+  selectPreferredTracks,
   setSubtitleDelay,
+  type ConfirmedTrackSelection,
   type RuntimeTrackMapping,
   type SeriesTrackPreference,
   type SubtitleDelayBindingKey,
@@ -115,6 +126,7 @@ export interface PlaybackTask {
   session: EmbySessionAuth;
   mediaItem: EmbyMediaItem;
   upstreamStreamUrl?: string;
+  lastSnapshot?: ReporterStateSnapshot;
 }
 
 export interface PlaybackStoreDeps {
@@ -122,6 +134,8 @@ export interface PlaybackStoreDeps {
   fetchSkipSegments: typeof fetchSkipSegments;
   fetchSeriesEpisodes: typeof fetchSeriesEpisodes;
   createPlaybackReporter: typeof createPlaybackReporter;
+  prepareNextEpisodePreload: typeof prepareNextEpisodePreload;
+  clearPreloadedNext: typeof clearPreloadedNext;
   probeRoute: typeof probeRoute;
   probeServerRoutes: typeof probeServerRoutes;
   updateTransportUpstream: (streamId: string, url: string, headersJson: string) => boolean;
@@ -134,6 +148,8 @@ const defaultPlaybackStoreDeps: PlaybackStoreDeps = {
   fetchSkipSegments,
   fetchSeriesEpisodes,
   createPlaybackReporter,
+  prepareNextEpisodePreload,
+  clearPreloadedNext,
   probeRoute,
   probeServerRoutes,
   updateTransportUpstream: (streamId, url, headersJson) => {
@@ -184,6 +200,18 @@ export function beginVideoLoad(): void {
 
 export const playerLoading = signal<boolean>(false);
 export const playerError = signal<string | null>(null);
+
+export type PlayerPrepareFailureKind = "account" | "source-unavailable" | "prepare-failed";
+
+export interface PlayerPrepareFailure {
+  kind: PlayerPrepareFailureKind;
+  item: EmbyMediaItem;
+  selection?: PlaybackSelection;
+  retryable: boolean;
+}
+
+/** Set when playback failed before an active task was established. */
+export const playerPrepareFailure = signal<PlayerPrepareFailure | null>(null);
 export const playerSkipSegments = signal<SkipSegment[]>([]);
 export const playerDismissedSkipKey = signal<string | null>(null);
 export const playerNextEpisode = signal<EmbyMediaItem | null>(null);
@@ -196,6 +224,8 @@ export const playerScrubPreview = signal<number | null>(null);
 export const playerPosition = signal<number>(0);
 export const playerDuration = signal<number>(0);
 export const playerPaused = signal<boolean>(false);
+/** Last pause state confirmed by the native player; drives Pause/Unpause reporting. */
+export const playerConfirmedPaused = signal<boolean>(false);
 export const playerEof = signal<boolean>(false);
 export const playerBuffering = signal<boolean>(false);
 export const playerBufferPercent = signal<number>(0);
@@ -260,6 +290,103 @@ export const playerActivePopover = signal<PlayerPopoverId | null>(null);
 export const playerRouteSwitching = signal<boolean>(false);
 export const playerRecoveryState = signal<RecoveryState>(createInitialRecoveryState());
 export const playerRecoveryNotice = signal<string | null>(null);
+
+function sourceIdentityOf(ref: Pick<SourceItemRef, "sourceId" | "sourceName" | "serverKind" | "userId">): SourceIdentity {
+  return {
+    sourceId: ref.sourceId,
+    sourceName: ref.sourceName,
+    serverKind: ref.serverKind,
+    userId: ref.userId,
+  };
+}
+
+function activeSourceIdentity(): SourceIdentity | undefined {
+  const task = activeTask;
+  if (!task || endingSession) return undefined;
+  if (!isSourceSessionAlive(task.sourceRef, task.accountGeneration)) return undefined;
+  return sourceIdentityOf(task.sourceRef);
+}
+
+function seriesTrackKeyFor(
+  identity: Pick<SourceIdentity, "sourceId" | "userId"> | null,
+  item: Pick<EmbyMediaItem, "Type" | "SeriesId"> | null,
+): string | null {
+  if (!identity || !item || item.Type !== "Episode" || !item.SeriesId) return null;
+  return `${identity.sourceId}:${identity.userId}:${item.SeriesId}`;
+}
+
+function activeSeriesTrackKey(): string | null {
+  const task = activeTask;
+  if (!task) return null;
+  return seriesTrackKeyFor(task.sourceRef, task.mediaItem);
+}
+
+function buildReporterSnapshot(): ReporterStateSnapshot {
+  const { audioStreamIndex, subtitleStreamIndex } = resolveReportedTrackIndices(
+    playerTrackMapping(),
+    playerSelectedAudioId(),
+    playerSelectedSubId(),
+  );
+  return {
+    positionSeconds: playerPosition(),
+    paused: playerConfirmedPaused(),
+    muted: playerMuted(),
+    volume: playerVolume(),
+    audioStreamIndex,
+    subtitleStreamIndex,
+  };
+}
+
+function selectInitialPlanTracks(
+  plan: ResolvedPlaybackPlan,
+  seriesKey: string | null,
+): ResolvedPlaybackPlan {
+  const preferred = selectPreferredTracks({
+    audioTracks: plan.audioTracks.map((track) => ({
+      embyIndex: track.embyIndex,
+      label: track.label,
+      language: track.language,
+      codec: track.codec,
+      isDefault: track.isDefault,
+    })),
+    subtitleTracks: plan.subtitleTracks.map((track) => ({
+      embyIndex: track.embyIndex,
+      label: track.label,
+      language: track.language,
+      codec: track.codec,
+      isDefault: track.isDefault,
+    })),
+    seriesMemory: seriesKey ? getSeriesTrackPreference(seriesKey) : null,
+  });
+  const selection: ConfirmedTrackSelection = {
+    audioEmbyIndex: preferred.audioEmbyIndex,
+    subtitle:
+      preferred.subtitleEmbyIndex === "off"
+        ? { off: true }
+        : {
+            off: false,
+            embyIndex:
+              typeof preferred.subtitleEmbyIndex === "number"
+                ? preferred.subtitleEmbyIndex
+                : null,
+          },
+  };
+  return applyTrackSelectionToPlan(plan, selection);
+}
+
+function setPrepareFailure(
+  item: EmbyMediaItem,
+  selection: PlaybackSelection | undefined,
+  kind: PlayerPrepareFailureKind,
+  retryable: boolean,
+): void {
+  playerPrepareFailure.set({
+    kind,
+    item,
+    ...(selection ? { selection: { ...selection } } : {}),
+    retryable,
+  });
+}
 
 let activeTask: PlaybackTask | null = null;
 let reportingStarted = false;
@@ -678,7 +805,7 @@ export function formatMpvErrorMessage(event: MpvErrorEvent): string {
   }
 }
 
-export function applyMpvState(ev: MpvStateEvent): void {
+export function applyMpvState(ev: MpvStateEvent, nowMs = Date.now()): void {
   if (endingSession || !playerPlan() || playerError() || !isCurrentPlaybackEvent(ev)) return;
   if (ev.renderGeneration !== undefined) {
     if (ev.renderGeneration < renderGeneration) return;
@@ -693,8 +820,9 @@ export function applyMpvState(ev: MpvStateEvent): void {
   if (ev.duration > 0) {
     playerDuration.set(ev.duration);
   }
-  const prevPaused = playerPaused();
+  const prevConfirmedPaused = playerConfirmedPaused();
   playerPaused.set(ev.paused);
+  playerConfirmedPaused.set(ev.paused);
   if (!heldForVideo) playerEof.set(ev.eof);
   playerBuffering.set(ev.buffering);
   playerBufferPercent.set(ev.bufferPercent);
@@ -709,10 +837,30 @@ export function applyMpvState(ev: MpvStateEvent): void {
   const startReporting = !reportingStarted && !ev.buffering ? activeReporter : null;
   if (startReporting) {
     reportingStarted = true;
-    void startReporting.start();
+    const reportingTask = activeTask;
+    const reporter = startReporting;
+    void (async () => {
+      await reporter.start();
+      // Teardown already ran (and queued a final stop when the account is alive).
+      if (activeReporter !== reporter) return;
+      if (
+        endingSession ||
+        activeTask !== reportingTask ||
+        !reportingTask ||
+        !isSourceSessionAlive(reportingTask.sourceRef, reportingTask.accountGeneration)
+      ) {
+        reporter.dispose();
+      }
+    })();
     const item = playerCurrentItem();
-    if (item && !ev.paused && ev.duration > 0) {
-      void scrobblePlaybackEvent("start", item, Math.max(0, Math.min(100, ev.position / ev.duration * 100)));
+    const source = reportingTask ? activeSourceIdentity() : undefined;
+    if (item && source && !ev.paused && ev.duration > 0) {
+      void scrobblePlaybackEvent(
+        "start",
+        item,
+        Math.max(0, Math.min(100, ev.position / ev.duration * 100)),
+        { source },
+      );
     }
   }
 
@@ -732,12 +880,13 @@ export function applyMpvState(ev: MpvStateEvent): void {
     }
   }
 
-  if (reportingStarted && !startReporting && prevPaused !== ev.paused) {
+  if (reportingStarted && !startReporting && prevConfirmedPaused !== ev.paused) {
     void activeReporter?.reportEvent(ev.paused ? "Pause" : "Unpause");
     const activeItem = playerCurrentItem();
-    if (activeItem && ev.duration > 0) {
+    const source = activeSourceIdentity();
+    if (activeItem && source && ev.duration > 0) {
       const pct = Math.max(0, Math.min(100, (ev.position / ev.duration) * 100));
-      void scrobblePlaybackEvent(ev.paused ? "pause" : "start", activeItem, pct);
+      void scrobblePlaybackEvent(ev.paused ? "pause" : "start", activeItem, pct, { source });
     }
     if (ev.paused) {
       playerOsdVisible.set(true);
@@ -748,17 +897,20 @@ export function applyMpvState(ev: MpvStateEvent): void {
   }
 
   const item = playerCurrentItem();
-  const now = Date.now();
+  const now = nowMs;
   const held = ev.paused || ev.buffering || playerScrubPreview() !== null;
   const previous = lastSample;
   lastSample = held ? null : { position: ev.position, time: now };
-  if (!held && previous && item && !trackerSyncedForSession && ev.duration > 0) {
+  const thresholdSource = activeSourceIdentity();
+  if (!held && previous && item && thresholdSource && !trackerSyncedForSession && ev.duration > 0) {
     const threshold = ev.duration * trackerAutoSyncThreshold() / 100;
     const elapsed = Math.max(0, now - previous.time) / 1000;
     if (previous.position < threshold && ev.position >= threshold &&
         ev.position - previous.position <= elapsed * ev.speed + 1) {
       trackerSyncedForSession = true;
-      void syncPlaybackProgressToTrackers(item, ev.position / ev.duration);
+      void syncPlaybackProgressToTrackers(item, ev.position / ev.duration, {
+        source: thresholdSource,
+      });
     }
   }
 
@@ -775,6 +927,20 @@ export function applyMpvState(ev: MpvStateEvent): void {
     startNextEpisodeCountdownIfNeeded();
   }
 
+  if (
+    ev.buffering ||
+    !Number.isFinite(ev.cacheDuration) ||
+    ev.cacheDuration < PREFETCH_PAUSE_CACHE_SECONDS
+  ) {
+    pauseNextEpisodePrefetch(nowMs);
+  } else {
+    observeNextEpisodePrefetchBuffer({
+      nowMs,
+      buffering: ev.buffering,
+      cacheDurationSeconds: ev.cacheDuration,
+    });
+  }
+
   const nextEp = playerNextEpisode();
   if (
     nextEp &&
@@ -782,6 +948,8 @@ export function applyMpvState(ev: MpvStateEvent): void {
       hasNextEpisode: true,
       paused: ev.paused,
       hasError: Boolean(playerError()),
+      buffering: ev.buffering,
+      prefetchPaused: prefetchPauseActive(),
       durationSeconds: ev.duration,
       positionSeconds: ev.position,
       cacheDurationSeconds: ev.cacheDuration,
@@ -789,14 +957,9 @@ export function applyMpvState(ev: MpvStateEvent): void {
   ) {
     const task = activeTask;
     if (task && isSourceSessionAlive(task.sourceRef, task.accountGeneration)) {
-      void prepareNextEpisodePreload(task.session, nextEp, {
+      void playbackStoreDeps.prepareNextEpisodePreload(task.session, nextEp, {
         ...createNativeTransportHooks(),
-        sourceIdentity: {
-          sourceId: task.sourceRef.sourceId,
-          sourceName: task.sourceRef.sourceName,
-          serverKind: task.sourceRef.serverKind,
-          userId: task.sourceRef.userId,
-        },
+        sourceIdentity: sourceIdentityOf(task.sourceRef),
         accountGeneration: task.accountGeneration,
         fromStart: true,
       });
@@ -855,6 +1018,34 @@ export function applyMpvTracks(input: MpvTrackItem[] | MpvTracksEvent): void {
     activeSubtitleDelayKey = null;
     playerSubtitleDelay.set(delay);
   }
+}
+
+export function selectPlayerAudioTrack(mpvId: number): void {
+  playerSelectedAudioId.set(mpvId);
+  const seriesKey = activeSeriesTrackKey();
+  const plan = playerPlan();
+  if (!seriesKey || !plan) return;
+  const mapping = playerTrackMapping();
+  const embyIndex = mapping?.audioByMpvId.get(mpvId) ?? null;
+  if (embyIndex === null) return;
+  const preference = buildSeriesTrackPreference(plan, { audioEmbyIndex: embyIndex });
+  if (preference.audio) recordSeriesTrackPreference(seriesKey, preference);
+}
+
+export function selectPlayerSubtitleTrack(mpvId: string): void {
+  playerSelectedSubId.set(mpvId);
+  const seriesKey = activeSeriesTrackKey();
+  const plan = playerPlan();
+  if (!seriesKey || !plan) return;
+  if (mpvId === "no") {
+    recordSeriesTrackPreference(seriesKey, { subtitle: { mode: "off" } });
+    return;
+  }
+  const mapping = playerTrackMapping();
+  const embyIndex = mapping?.subtitleByMpvId.get(mpvId) ?? null;
+  if (embyIndex === null) return;
+  const preference = buildSeriesTrackPreference(plan, { subtitleEmbyIndex: embyIndex });
+  if (preference.subtitle) recordSeriesTrackPreference(seriesKey, preference);
 }
 
 export function rewritePlanForRoute(
@@ -952,10 +1143,16 @@ export async function switchPlaybackRoute(
 
     const resumeAt = Math.max(0, playerPosition());
     const wasPaused = playerPaused();
-    clearPreloadedNext();
+    const trackSelection = extractConfirmedTrackSelection(
+      plan,
+      playerTrackMapping(),
+      playerSelectedAudioId(),
+      playerSelectedSubId(),
+    );
+    playbackStoreDeps.clearPreloadedNext();
     setActiveRouteForServer(baseServer.id, nextRoute.id, { auto: isAuto });
     task.loadGeneration += 1;
-    task.session = { ...task.session, url: nextRoute.url };
+    const nextSession: EmbySessionAuth = { ...task.session, url: nextRoute.url };
     playerLoadGeneration.set(task.loadGeneration);
 
     let nextPlan: ResolvedPlaybackPlan;
@@ -998,7 +1195,7 @@ export async function switchPlaybackRoute(
         playbackStoreDeps.releaseTransportStream(activeTransportStreamId);
         activeTransportStreamId = null;
         const directUrl = buildDirectPlayUrl(
-          task.session,
+          nextSession,
           plan.itemId,
           plan.mediaSourceId,
           plan.playSessionId,
@@ -1023,6 +1220,8 @@ export async function switchPlaybackRoute(
       };
     }
 
+    nextPlan = applyTrackSelectionToPlan(nextPlan, trackSelection);
+    task.session = nextSession;
     playerTrackMapping.set(null);
     playerError.set(null);
     playerBuffering.set(true);
@@ -1053,17 +1252,26 @@ export function retryCurrentPlaybackRoute(): boolean {
     playerError.set(t("emby.sessionExpired"));
     return false;
   }
-  clearPreloadedNext();
+  const trackSelection = extractConfirmedTrackSelection(
+    plan,
+    playerTrackMapping(),
+    playerSelectedAudioId(),
+    playerSelectedSubId(),
+  );
+  playbackStoreDeps.clearPreloadedNext();
   const resumeAt = Math.max(0, playerPosition());
   const wasPaused = playerPaused();
   task.loadGeneration += 1;
   playerLoadGeneration.set(task.loadGeneration);
-  const nextPlan: ResolvedPlaybackPlan = {
-    ...plan,
-    startSeconds: resumeAt,
-    loadGeneration: task.loadGeneration,
-    startPaused: wasPaused,
-  };
+  const nextPlan = applyTrackSelectionToPlan(
+    {
+      ...plan,
+      startSeconds: resumeAt,
+      loadGeneration: task.loadGeneration,
+      startPaused: wasPaused,
+    },
+    trackSelection,
+  );
   playerTrackMapping.set(null);
   playerError.set(null);
   playerBuffering.set(true);
@@ -1081,7 +1289,13 @@ export async function refreshTemporaryPlaybackLink(): Promise<boolean> {
     playerError.set(t("emby.sessionExpired"));
     return false;
   }
-  clearPreloadedNext();
+  const trackSelection = extractConfirmedTrackSelection(
+    plan,
+    playerTrackMapping(),
+    playerSelectedAudioId(),
+    playerSelectedSubId(),
+  );
+  playbackStoreDeps.clearPreloadedNext();
   const resumeAt = Math.max(0, playerPosition());
   const wasPaused = playerPaused();
   const playbackInfo = await playbackStoreDeps
@@ -1129,17 +1343,19 @@ export async function refreshTemporaryPlaybackLink(): Promise<boolean> {
       activeTransportStreamId = null;
     }
   }
+  const refreshedSelected = applyTrackSelectionToPlan(refreshed, trackSelection);
   task.upstreamStreamUrl = nextUpstreamUrl;
   task.loadGeneration += 1;
   playerLoadGeneration.set(task.loadGeneration);
   const nextPlan: ResolvedPlaybackPlan = {
-    ...plan,
+    ...refreshedSelected,
+    playSessionId: plan.playSessionId,
+    mediaSourceId: plan.mediaSourceId,
     streamUrl: finalStreamUrl,
-    headers: refreshed.headers,
-    externalSubtitles: refreshed.externalSubtitles,
     startSeconds: resumeAt,
     loadGeneration: task.loadGeneration,
     startPaused: wasPaused,
+    ...(plan.sourceRef ? { sourceRef: plan.sourceRef } : {}),
   };
   playerTrackMapping.set(null);
   playerError.set(null);
@@ -1187,7 +1403,7 @@ export async function handlePlaybackInterruption(ev: MpvErrorEvent): Promise<voi
   if (endingSession || !playerPlan() || playerRouteSwitching() || !isCurrentPlaybackEvent(ev)) {
     return;
   }
-  clearPreloadedNext();
+  playbackStoreDeps.clearPreloadedNext();
 
   if (ev.code !== "loadFailed" && ev.code !== "playbackInterrupted") {
     playerRecoveryState.set(failRecoveryAttempt(playerRecoveryState()));
@@ -1295,6 +1511,9 @@ export async function startPlaybackSession(
   item: EmbyMediaItem,
   selection?: PlaybackSelection,
 ): Promise<ResolvedPlaybackPlan | null> {
+  const prepareSelection: PlaybackSelection | undefined = selection
+    ? { ...selection, ...(selection.targetSource ? { targetSource: { ...selection.targetSource } } : {}) }
+    : undefined;
   const resolved = resolveTargetPlaybackSession(selection);
   const preloaded = resolved
     ? consumePreloadedNext({
@@ -1308,37 +1527,39 @@ export async function startPlaybackSession(
         releaseOnMismatch: true,
       })
     : null;
+  let preloadedHandedOff = false;
+  let preloadedReleased = false;
+  const releaseOwnedPreloaded = () => {
+    if (!preloaded || preloadedHandedOff || preloadedReleased) return;
+    preloadedReleased = true;
+    const streamId = preloaded.transportStreamId;
+    if (streamId) {
+      playbackStoreDeps.releaseTransportStream(streamId);
+      if (activeTransportStreamId === streamId) activeTransportStreamId = null;
+    }
+  };
+  playerPrepareFailure.set(null);
   if (!preloaded) {
-    clearPreloadedNext();
+    playbackStoreDeps.clearPreloadedNext();
   }
 
-  const activeForDiag = activeServer();
-  const diagSourceId = resolved?.identity.sourceId ?? selection?.targetSource?.sourceId ?? activeForDiag?.id;
-  const diagServerKind = resolved?.identity.serverKind ?? selection?.targetSource?.serverKind ?? activeForDiag?.kind;
+  try {
+    const activeForDiag = activeServer();
+    const diagSourceId = resolved?.identity.sourceId ?? selection?.targetSource?.sourceId ?? activeForDiag?.id;
+    const diagServerKind = resolved?.identity.serverKind ?? selection?.targetSource?.serverKind ?? activeForDiag?.kind;
 
-  const nextSeriesKey =
-    resolved && item.Type === "Episode" && item.SeriesId
-      ? `${resolved.identity.sourceId}:${resolved.identity.userId}:${item.SeriesId}`
-      : null;
-  const sid = nextSession();
-  const begin = Date.now();
-  const generation = ++playbackGeneration;
-  await clearPlaybackSession(generation, nextSeriesKey);
-  if (generation !== playbackGeneration) return null;
-  resetTaskRifeState();
-  playbackDiagnosticId.set(sid);
-  record("playback.prepare", sid, {
-    context: playbackDiagContext({
-      sourceId: diagSourceId,
-      serverKind: diagServerKind,
-      step: "resolve-account",
-      mediaSourceId: selection?.sourceId,
-    }),
-  });
-  playerSourceUnavailable.set(null);
-
-  if (!resolved) {
-    record("playback.failed", sid, {
+    const nextSeriesKey =
+      resolved && item.Type === "Episode" && item.SeriesId
+        ? `${resolved.identity.sourceId}:${resolved.identity.userId}:${item.SeriesId}`
+        : null;
+    const sid = nextSession();
+    const begin = Date.now();
+    const generation = ++playbackGeneration;
+    await clearPlaybackSession(generation, nextSeriesKey);
+    if (generation !== playbackGeneration) return null;
+    resetTaskRifeState();
+    playbackDiagnosticId.set(sid);
+    record("playback.prepare", sid, {
       context: playbackDiagContext({
         sourceId: diagSourceId,
         serverKind: diagServerKind,
@@ -1346,295 +1567,358 @@ export async function startPlaybackSession(
         mediaSourceId: selection?.sourceId,
       }),
     });
-    playerError.set(t("player.startingError"));
-    return null;
-  }
+    playerSourceUnavailable.set(null);
 
-  await notifyVideoPlaybackStarting();
-  if (generation !== playbackGeneration) return null;
+    if (!resolved) {
+      record("playback.failed", sid, {
+        context: playbackDiagContext({
+          sourceId: diagSourceId,
+          serverKind: diagServerKind,
+          step: "resolve-account",
+          mediaSourceId: selection?.sourceId,
+        }),
+      });
+      const target = selection?.targetSource;
+      const sourceExists = target ? Boolean(resolveServerForSource(target)) : Boolean(activeServer());
+      playerError.set(sourceExists ? t("emby.sessionExpired") : t("player.startingError"));
+      setPrepareFailure(item, prepareSelection, "account", false);
+      return null;
+    }
 
-  const { session, identity, accountGeneration } = resolved;
-  const sourceRef: SourceItemRef = { ...identity, itemId: item.Id };
+    await notifyVideoPlaybackStarting();
+    if (generation !== playbackGeneration) return null;
 
-  playerLoading.set(true);
-  playerCurrentItem.set(item);
-  playerActiveSource.set(identity);
-  playerLoadGeneration.set(1);
-  playerError.set(null);
-  playerStats.set(null);
-  playerStatsVisible.set(false);
-  playerTracks.set([]);
-  playerTrackMapping.set(null);
-  playerSubtitleDelay.set(resetSubtitleDelayOnSwitch(activeSubtitleDelayKey, null, false));
-  activeSubtitleDelayKey = null;
-  playerActivePopover.set(null);
-  playerOsdVisible.set(true);
-  playerSkipSegments.set([]);
-  playerDismissedSkipKey.set(null);
-  playerNextEpisode.set(null);
-  playerNextCountdown.set(null);
-  playerNextDismissed.set(false);
-  if (nextSeriesKey !== loadedEpisodesKey) {
-    loadedEpisodesKey = null;
-    playerSeriesEpisodes.set([]);
-    playerSeriesEpisodesLoading.set(false);
-  }
-  trackerSyncedForSession = false;
-
-  try {
-    let plan: ResolvedPlaybackPlan;
-    let upstreamStreamUrl: string | undefined;
-    if (preloaded) {
-      plan = preloaded.plan;
-      activeTransportStreamId = preloaded.transportStreamId ?? null;
-      upstreamStreamUrl =
-        preloaded.upstreamUrl ?? (activeTransportStreamId ? undefined : plan.streamUrl);
-      record("playback.info", sid, {
-        ms: 0,
+    const { session, identity, accountGeneration } = resolved;
+    const sourceRef: SourceItemRef = { ...identity, itemId: item.Id };
+    if (!isSourceSessionAlive(identity, accountGeneration)) {
+      record("playback.failed", sid, {
+        message: "目标账号会话已失效",
         context: playbackDiagContext({
           sourceId: identity.sourceId,
           serverKind: identity.serverKind,
-          step: "playback-info",
-          mediaSourceId: plan.mediaSourceId,
+          step: "resolve-account",
+          mediaSourceId: selection?.sourceId,
           loadGeneration: 1,
         }),
       });
-    } else {
-      const startTicks = selection?.fromStart
-        ? 0
-        : (item.UserData?.PlaybackPositionTicks ?? 0);
-      let http: number | undefined;
-      const playbackInfo = await playbackStoreDeps
-        .fetchPlaybackInfo(session, item.Id, {
-          mediaSourceId: selection?.sourceId,
-          startTimeTicks: startTicks,
-        })
-        .catch((error) => {
-          if (error instanceof PlaybackHttpError) http = error.status;
-          return null;
-        });
-      if (generation !== playbackGeneration) return null;
-      if (!isSourceSessionAlive(identity, accountGeneration)) {
-        record("playback.failed", sid, {
-          message: "目标账号会话已失效",
+      playerActiveSource.set(null);
+      playerLoadGeneration.set(0);
+      playerError.set(t("emby.sessionExpired"));
+      setPrepareFailure(item, prepareSelection, "account", false);
+      notifyVideoPlaybackStopped();
+      return null;
+    }
+
+    playerLoading.set(true);
+    playerCurrentItem.set(item);
+    playerActiveSource.set(identity);
+    playerLoadGeneration.set(1);
+    playerError.set(null);
+    playerStats.set(null);
+    playerStatsVisible.set(false);
+    playerTracks.set([]);
+    playerTrackMapping.set(null);
+    playerSubtitleDelay.set(resetSubtitleDelayOnSwitch(activeSubtitleDelayKey, null, false));
+    activeSubtitleDelayKey = null;
+    playerActivePopover.set(null);
+    playerOsdVisible.set(true);
+    playerSkipSegments.set([]);
+    playerDismissedSkipKey.set(null);
+    playerNextEpisode.set(null);
+    playerNextCountdown.set(null);
+    playerNextDismissed.set(false);
+    if (nextSeriesKey !== loadedEpisodesKey) {
+      loadedEpisodesKey = null;
+      playerSeriesEpisodes.set([]);
+      playerSeriesEpisodesLoading.set(false);
+    }
+    trackerSyncedForSession = false;
+    resetPrefetchPauseState();
+
+    try {
+      let plan: ResolvedPlaybackPlan;
+      let upstreamStreamUrl: string | undefined;
+      if (preloaded) {
+        plan = preloaded.plan;
+        activeTransportStreamId = preloaded.transportStreamId ?? null;
+        upstreamStreamUrl =
+          preloaded.upstreamUrl ?? (activeTransportStreamId ? undefined : plan.streamUrl);
+        record("playback.info", sid, {
+          ms: 0,
           context: playbackDiagContext({
             sourceId: identity.sourceId,
             serverKind: identity.serverKind,
-            step: "resolve-account",
+            step: "playback-info",
+            mediaSourceId: plan.mediaSourceId,
+            loadGeneration: 1,
+          }),
+        });
+      } else {
+        const startTicks = selection?.fromStart
+          ? 0
+          : (item.UserData?.PlaybackPositionTicks ?? 0);
+        let http: number | undefined;
+        const playbackInfo = await playbackStoreDeps
+          .fetchPlaybackInfo(session, item.Id, {
+            mediaSourceId: selection?.sourceId,
+            startTimeTicks: startTicks,
+          })
+          .catch((error) => {
+            if (error instanceof PlaybackHttpError) http = error.status;
+            return null;
+          });
+        if (generation !== playbackGeneration) return null;
+        if (!isSourceSessionAlive(identity, accountGeneration)) {
+          record("playback.failed", sid, {
+            message: "目标账号会话已失效",
+            context: playbackDiagContext({
+              sourceId: identity.sourceId,
+              serverKind: identity.serverKind,
+              step: "resolve-account",
+              mediaSourceId: selection?.sourceId,
+              loadGeneration: 1,
+            }),
+          });
+          playerActiveSource.set(null);
+          playerLoadGeneration.set(0);
+          playerError.set(t("emby.sessionExpired"));
+          setPrepareFailure(item, prepareSelection, "account", false);
+          notifyVideoPlaybackStopped();
+          return null;
+        }
+        record(playbackInfo ? "playback.info" : "playback.fallback", sid, {
+          http,
+          ms: Math.max(0, Date.now() - begin),
+          context: playbackDiagContext({
+            sourceId: identity.sourceId,
+            serverKind: identity.serverKind,
+            step: "playback-info",
             mediaSourceId: selection?.sourceId,
             loadGeneration: 1,
           }),
         });
-        playerActiveSource.set(null);
-        playerLoadGeneration.set(0);
-        playerError.set(t("player.startingError"));
-        notifyVideoPlaybackStopped();
-        return null;
-      }
-      record(playbackInfo ? "playback.info" : "playback.fallback", sid, {
-        http,
-        ms: Math.max(0, Date.now() - begin),
-        context: playbackDiagContext({
-          sourceId: identity.sourceId,
-          serverKind: identity.serverKind,
-          step: "playback-info",
-          mediaSourceId: selection?.sourceId,
-          loadGeneration: 1,
-        }),
-      });
-      plan = resolvePlaybackPlan(session, item, playbackInfo, {
-        ...selection,
-        targetSource: identity,
-      });
-      upstreamStreamUrl = plan.streamUrl;
-    }
-
-    plan = {
-      ...plan,
-      sourceRef,
-      loadGeneration: 1,
-      startPaused: false,
-    };
-
-    const task: PlaybackTask = {
-      taskId: generation,
-      loadGeneration: 1,
-      sourceRef,
-      accountGeneration,
-      mediaSourceId: plan.mediaSourceId,
-      playSessionId: plan.playSessionId,
-      session,
-      mediaItem: item,
-      upstreamStreamUrl,
-    };
-    activeTask = task;
-
-    endingSession = false;
-    playerPlan.set(plan);
-    recordLastPlayedItemVersion({
-      sourceId: task.sourceRef.sourceId,
-      userId: task.sourceRef.userId,
-      itemId: task.sourceRef.itemId,
-      mediaSourceId: plan.mediaSourceId,
-      audioIndex: plan.initialAudioEmbyIndex ?? undefined,
-      subtitleIndex:
-        plan.initialSubtitleMpvId === "no"
-          ? "off"
-          : (plan.initialSubtitleEmbyIndex ?? undefined),
-    });
-    playerSkipSegments.set(
-      preloaded && preloaded.skipSegments.length > 0
-        ? preloaded.skipSegments
-        : extractSkipSegmentsFromChapters(plan.chapters, plan.durationSeconds),
-    );
-    playerPosition.set(plan.startSeconds);
-    playerDuration.set(plan.durationSeconds);
-    playerPaused.set(Boolean(plan.startPaused));
-    playerEof.set(false);
-    playerBuffering.set(true);
-    playerSelectedAudioId.set(plan.initialAudioMpvId);
-    playerSelectedSubId.set(plan.initialSubtitleMpvId);
-
-    // Best-effort MediaSegments / Intro Skipper segments (merges with chapter heuristics)
-    if (item.Type === "Episode") {
-      if (!preloaded || preloaded.skipSegments.length === 0) {
-        void playbackStoreDeps.fetchSkipSegments(task.session, item.Id).then((remoteSegs) => {
-          if (
-            generation !== playbackGeneration ||
-            activeTask !== task ||
-            !isSourceSessionAlive(task.sourceRef, task.accountGeneration) ||
-            remoteSegs.length === 0
-          ) {
-            return;
-          }
-          playerSkipSegments.set(remoteSegs);
+        plan = resolvePlaybackPlan(session, item, playbackInfo, {
+          ...selection,
+          targetSource: identity,
         });
+        upstreamStreamUrl = plan.streamUrl;
       }
 
-      // Resolve series episodes for episode sidebar and auto-play countdown
-      if (item.SeriesId) {
-        const seriesKey = `${task.sourceRef.sourceId}:${task.sourceRef.userId}:${item.SeriesId}`;
-        const existingEps = playerSeriesEpisodes();
-        const cachedEps = detailEpisodes();
-        const cachedSrc = detailSource();
-        const sameDetailSource =
-          cachedSrc?.sourceId === task.sourceRef.sourceId &&
-          cachedSrc?.userId === task.sourceRef.userId;
+      plan = {
+        ...plan,
+        sourceRef,
+        loadGeneration: 1,
+        startPaused: false,
+      };
+      plan = selectInitialPlanTracks(plan, nextSeriesKey);
 
-        if (loadedEpisodesKey === seriesKey && existingEps.length > 0) {
-          playerSeriesEpisodesLoading.set(false);
-          playerNextEpisode.set(findNextEpisode(existingEps, item));
-        } else if (
-          sameDetailSource &&
-          cachedEps.length > 0 &&
-          cachedEps[0]?.SeriesId === item.SeriesId
-        ) {
-          const sorted = sortSeriesEpisodes(cachedEps);
-          loadedEpisodesKey = seriesKey;
-          playerSeriesEpisodes.set(sorted);
-          playerSeriesEpisodesLoading.set(false);
-          playerNextEpisode.set(findNextEpisode(sorted, item));
+      const task: PlaybackTask = {
+        taskId: generation,
+        loadGeneration: 1,
+        sourceRef,
+        accountGeneration,
+        mediaSourceId: plan.mediaSourceId,
+        playSessionId: plan.playSessionId,
+        session,
+        mediaItem: item,
+        upstreamStreamUrl,
+      };
+      activeTask = task;
+
+      endingSession = false;
+      playerPlan.set(plan);
+      recordLastPlayedItemVersion({
+        sourceId: task.sourceRef.sourceId,
+        userId: task.sourceRef.userId,
+        itemId: task.sourceRef.itemId,
+        mediaSourceId: plan.mediaSourceId,
+        audioIndex: plan.initialAudioEmbyIndex ?? undefined,
+        subtitleIndex:
+          plan.initialSubtitleMpvId === "no"
+            ? "off"
+            : (plan.initialSubtitleEmbyIndex ?? undefined),
+      });
+      playerSkipSegments.set(
+        preloaded && preloaded.skipSegments.length > 0
+          ? preloaded.skipSegments
+          : extractSkipSegmentsFromChapters(plan.chapters, plan.durationSeconds),
+      );
+      playerPosition.set(plan.startSeconds);
+      playerDuration.set(plan.durationSeconds);
+      playerPaused.set(Boolean(plan.startPaused));
+      playerConfirmedPaused.set(Boolean(plan.startPaused));
+      playerEof.set(false);
+      playerBuffering.set(true);
+      playerSelectedAudioId.set(plan.initialAudioMpvId);
+      playerSelectedSubId.set(plan.initialSubtitleMpvId);
+
+      // Best-effort MediaSegments / Intro Skipper segments (merges with chapter heuristics)
+      if (item.Type === "Episode") {
+        if (!preloaded || preloaded.skipSegments.length === 0) {
+          void playbackStoreDeps.fetchSkipSegments(task.session, item.Id).then((remoteSegs) => {
+            if (
+              generation !== playbackGeneration ||
+              activeTask !== task ||
+              !isSourceSessionAlive(task.sourceRef, task.accountGeneration) ||
+              remoteSegs.length === 0
+            ) {
+              return;
+            }
+            playerSkipSegments.set(remoteSegs);
+          });
+        }
+
+        // Resolve series episodes for episode sidebar and auto-play countdown
+        if (item.SeriesId) {
+          const seriesKey = `${task.sourceRef.sourceId}:${task.sourceRef.userId}:${item.SeriesId}`;
+          const existingEps = playerSeriesEpisodes();
+          const cachedEps = detailEpisodes();
+          const cachedSrc = detailSource();
+          const sameDetailSource =
+            cachedSrc?.sourceId === task.sourceRef.sourceId &&
+            cachedSrc?.userId === task.sourceRef.userId;
+
+          if (loadedEpisodesKey === seriesKey && existingEps.length > 0) {
+            playerSeriesEpisodesLoading.set(false);
+            playerNextEpisode.set(findNextEpisode(existingEps, item));
+          } else if (
+            sameDetailSource &&
+            cachedEps.length > 0 &&
+            cachedEps[0]?.SeriesId === item.SeriesId
+          ) {
+            const sorted = sortSeriesEpisodes(cachedEps);
+            loadedEpisodesKey = seriesKey;
+            playerSeriesEpisodes.set(sorted);
+            playerSeriesEpisodesLoading.set(false);
+            playerNextEpisode.set(findNextEpisode(sorted, item));
+          } else {
+            loadedEpisodesKey = null;
+            playerSeriesEpisodes.set([]);
+            playerSeriesEpisodesLoading.set(true);
+            void playbackStoreDeps
+              .fetchSeriesEpisodes(task.session, item.SeriesId)
+              .then((eps) => {
+                if (
+                  generation !== playbackGeneration ||
+                  activeTask !== task ||
+                  !isSourceSessionAlive(task.sourceRef, task.accountGeneration)
+                ) {
+                  return;
+                }
+                const sorted = sortSeriesEpisodes(eps);
+                loadedEpisodesKey = seriesKey;
+                playerSeriesEpisodes.set(sorted);
+                playerSeriesEpisodesLoading.set(false);
+                playerNextEpisode.set(findNextEpisode(sorted, item));
+              })
+              .catch(() => {
+                if (generation === playbackGeneration && activeTask === task) {
+                  playerSeriesEpisodesLoading.set(false);
+                }
+              });
+          }
         } else {
           loadedEpisodesKey = null;
           playerSeriesEpisodes.set([]);
-          playerSeriesEpisodesLoading.set(true);
-          void playbackStoreDeps
-            .fetchSeriesEpisodes(task.session, item.SeriesId)
-            .then((eps) => {
-              if (
-                generation !== playbackGeneration ||
-                activeTask !== task ||
-                !isSourceSessionAlive(task.sourceRef, task.accountGeneration)
-              ) {
-                return;
-              }
-              const sorted = sortSeriesEpisodes(eps);
-              loadedEpisodesKey = seriesKey;
-              playerSeriesEpisodes.set(sorted);
-              playerSeriesEpisodesLoading.set(false);
-              playerNextEpisode.set(findNextEpisode(sorted, item));
-            })
-            .catch(() => {
-              if (generation === playbackGeneration && activeTask === task) {
-                playerSeriesEpisodesLoading.set(false);
-              }
-            });
+          playerSeriesEpisodesLoading.set(false);
         }
       } else {
         loadedEpisodesKey = null;
         playerSeriesEpisodes.set([]);
         playerSeriesEpisodesLoading.set(false);
       }
-    } else {
-      loadedEpisodesKey = null;
-      playerSeriesEpisodes.set([]);
-      playerSeriesEpisodesLoading.set(false);
-    }
 
-    const reporter = playbackStoreDeps.createPlaybackReporter(
-      task.session,
-      plan,
-      () => {
-        const { audioStreamIndex, subtitleStreamIndex } = resolveReportedTrackIndices(
-          playerTrackMapping(),
-          playerSelectedAudioId(),
-          playerSelectedSubId(),
+      task.lastSnapshot = buildReporterSnapshot();
+      const taskSnapshot = (): ReporterStateSnapshot => {
+        if (activeTask !== task || endingSession || generation !== playbackGeneration) {
+          return task.lastSnapshot ?? buildReporterSnapshot();
+        }
+        const snap = buildReporterSnapshot();
+        task.lastSnapshot = snap;
+        return snap;
+      };
+      const reporter = playbackStoreDeps.createPlaybackReporter(
+        task.session,
+        plan,
+        taskSnapshot,
+        {
+          intervalMs: 10_000,
+          observe: (code, fields) => record(code, sid, fields),
+          getSession: () => task.session,
+        },
+      );
+
+      activeReporter = reporter;
+      pokePlayerOsd();
+      preloadedHandedOff = true;
+      return plan;
+    } catch (err) {
+      if (generation === playbackGeneration) notifyVideoPlaybackStopped();
+      if (err instanceof PlaybackSourceUnavailableError) {
+        playerSourceUnavailable.set({
+          mediaSourceId: err.mediaSourceId,
+          availableSourceIds: err.availableSourceIds,
+        });
+        playerError.set(err.message);
+        setPrepareFailure(
+          item,
+          prepareSelection,
+          "source-unavailable",
+          err.availableSourceIds.length > 0,
         );
-        return {
-          positionSeconds: playerPosition(),
-          paused: playerPaused(),
-          muted: playerMuted(),
-          volume: playerVolume(),
-          audioStreamIndex,
-          subtitleStreamIndex,
-        };
-      },
-      { intervalMs: 10_000, observe: (code, fields) => record(code, sid, fields) },
-    );
-
-    activeReporter = reporter;
-    pokePlayerOsd();
-    return plan;
-  } catch (err) {
-    if (generation === playbackGeneration) notifyVideoPlaybackStopped();
-    if (err instanceof PlaybackSourceUnavailableError) {
-      playerSourceUnavailable.set({
-        mediaSourceId: err.mediaSourceId,
-        availableSourceIds: err.availableSourceIds,
-      });
-      playerError.set(err.message);
+        record("playback.failed", sid, {
+          message: "请求的媒体源不可用",
+          error: err.message,
+          context: playbackDiagContext({
+            sourceId: identity.sourceId,
+            serverKind: identity.serverKind,
+            step: "source-unavailable",
+            mediaSourceId: err.mediaSourceId,
+            loadGeneration: 1,
+          }),
+        });
+        return null;
+      }
+      const info = extractErrorInfo(err);
       record("playback.failed", sid, {
-        message: "请求的媒体源不可用",
-        error: err.message,
+        message: "准备播放会话失败",
+        error: info.error,
+        location: info.location,
+        stack: info.stack,
         context: playbackDiagContext({
           sourceId: identity.sourceId,
           serverKind: identity.serverKind,
-          step: "source-unavailable",
-          mediaSourceId: err.mediaSourceId,
+          step: "resolve-plan",
+          mediaSourceId: selection?.sourceId,
           loadGeneration: 1,
         }),
       });
+      playerError.set(err instanceof Error ? err.message : t("player.prepareFailed"));
+      setPrepareFailure(item, prepareSelection, "prepare-failed", true);
       return null;
+    } finally {
+      if (generation === playbackGeneration) playerLoading.set(false);
     }
-    const info = extractErrorInfo(err);
-    record("playback.failed", sid, {
-      message: "准备播放会话失败",
-      error: info.error,
-      location: info.location,
-      stack: info.stack,
-      context: playbackDiagContext({
-        sourceId: identity.sourceId,
-        serverKind: identity.serverKind,
-        step: "resolve-plan",
-        mediaSourceId: selection?.sourceId,
-        loadGeneration: 1,
-      }),
-    });
-    playerError.set(err instanceof Error ? err.message : t("player.prepareFailed"));
-    return null;
   } finally {
-    if (generation === playbackGeneration) playerLoading.set(false);
+    releaseOwnedPreloaded();
   }
+}
+
+export async function retryPreparedPlayback(): Promise<boolean> {
+  const failure = playerPrepareFailure();
+  if (!failure || !failure.retryable) return false;
+  let selection = failure.selection ? { ...failure.selection } : undefined;
+  if (failure.kind === "source-unavailable") {
+    const unavailable = playerSourceUnavailable();
+    const available = unavailable?.availableSourceIds ?? [];
+    if (available.length > 0) {
+      selection = { ...(selection ?? {}), sourceId: available[0] };
+    } else {
+      return false;
+    }
+  }
+  const plan = await startPlaybackSession(failure.item, selection);
+  return plan !== null;
 }
 
 export function stopPlaybackSession(): Promise<void> {
@@ -1645,13 +1929,23 @@ async function clearPlaybackSession(
   generation: number,
   preserveSeriesKey: string | null = null,
 ): Promise<void> {
+  const task = activeTask;
   const prevItem = playerCurrentItem();
   const prevPos = playerPosition();
   const prevDur = playerDuration();
   const prevSid = playbackDiagnosticId();
-  if (reportingStarted && prevItem && prevDur > 0 && !endingSession) {
+  const taskAlive = Boolean(
+    task && isSourceSessionAlive(task.sourceRef, task.accountGeneration),
+  );
+  if (task && !endingSession) {
+    task.lastSnapshot = buildReporterSnapshot();
+  }
+  const finalSnapshot = task?.lastSnapshot;
+  if (reportingStarted && task && taskAlive && prevItem && prevDur > 0 && !endingSession) {
     const stopPct = Math.max(0, Math.min(100, (prevPos / prevDur) * 100));
-    void scrobblePlaybackEvent("stop", prevItem, stopPct);
+    void scrobblePlaybackEvent("stop", prevItem, stopPct, {
+      source: sourceIdentityOf(task.sourceRef),
+    });
   }
   endingSession = true;
   lastSample = null;
@@ -1659,32 +1953,35 @@ async function clearPlaybackSession(
   playerScrubPreview.set(null);
   clearOsdHideTimer();
   clearNextEpisodeTimer();
-  clearPreloadedNext();
+  playbackStoreDeps.clearPreloadedNext();
+  resetPrefetchPauseState();
   resetTaskRifeState();
   playerRecoveryState.set(resetRecoveryState());
   playerRecoveryNotice.set(null);
   playbackStoreDeps.releaseTransportStream(activeTransportStreamId);
   activeTransportStreamId = null;
-  const task = activeTask;
   activeTask = null;
   const reporter = activeReporter;
   activeReporter = null;
   reportingStarted = false;
   let stopped: Promise<void> | undefined;
   if (reporter) {
-    if (task && !isSourceSessionAlive(task.sourceRef, task.accountGeneration)) {
-      record("progress.stop_failed", prevSid, {
-        message: "源账号已登出或失效，跳过播放停止回写",
-        context: playbackDiagContext({
-          sourceId: task.sourceRef.sourceId,
-          serverKind: task.sourceRef.serverKind,
-          step: "stop-report",
-          mediaSourceId: task.mediaSourceId,
-          loadGeneration: task.loadGeneration,
-        }),
-      });
+    if (task && taskAlive) {
+      stopped = reporter.stop(finalSnapshot);
     } else {
-      stopped = reporter.stop();
+      reporter.dispose();
+      if (task) {
+        record("progress.stop_failed", prevSid, {
+          message: "源账号已登出或失效，跳过播放停止回写",
+          context: playbackDiagContext({
+            sourceId: task.sourceRef.sourceId,
+            serverKind: task.sourceRef.serverKind,
+            step: "stop-report",
+            mediaSourceId: task.mediaSourceId,
+            loadGeneration: task.loadGeneration,
+          }),
+        });
+      }
     }
   }
   if (generation !== playbackGeneration) return stopped;
@@ -1697,6 +1994,9 @@ async function clearPlaybackSession(
   playerLoadGeneration.set(0);
   playerSourceUnavailable.set(null);
   playerError.set(null);
+  playerPrepareFailure.set(null);
+  playerPaused.set(false);
+  playerConfirmedPaused.set(false);
   playerTracks.set([]);
   playerTrackMapping.set(null);
   playerSubtitleDelay.set(resetSubtitleDelayOnSwitch(activeSubtitleDelayKey, null, false));

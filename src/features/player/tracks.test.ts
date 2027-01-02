@@ -473,6 +473,7 @@ test("store playback reporter uses RuntimeTrackMapping for external subtitles an
       return {
         start: async () => {},
         reportEvent: async () => {},
+        dispose: () => {},
         stop: async () => {},
       };
     },

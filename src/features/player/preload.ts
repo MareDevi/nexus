@@ -14,6 +14,10 @@ import { sameSourceItem, type SourceIdentity, type SourceItemRef } from "../../s
 
 export const DEFAULT_PRELOAD_TRIGGER_SECONDS = 90;
 export const DEFAULT_PREFETCH_BYTES = 24 * 1024 * 1024; // 24 MiB (~30-60s 1080p)
+export const PREFETCH_PAUSE_CACHE_SECONDS = 2;
+export const PREFETCH_RESUME_CACHE_SECONDS = 6;
+export const PREFETCH_BASE_BACKOFF_MS = 1_500;
+export const PREFETCH_MAX_BACKOFF_MS = 30_000;
 
 export type PreloadStatus = "idle" | "fetching" | "caching" | "ready" | "failed";
 
@@ -35,10 +39,79 @@ export const preloadedNextState = signal<PreloadedNextEpisode | null>(null);
 
 let preloadGeneration = 0;
 
+interface PrefetchPauseState {
+  paused: boolean;
+  pausedAtMs: number;
+  pauseCount: number;
+  backoffMs: number;
+}
+
+const prefetchPause: PrefetchPauseState = {
+  paused: false,
+  pausedAtMs: 0,
+  pauseCount: 0,
+  backoffMs: PREFETCH_BASE_BACKOFF_MS,
+};
+
+export function prefetchPauseActive(): boolean {
+  return prefetchPause.paused;
+}
+
+export function resetPrefetchPauseState(): void {
+  prefetchPause.paused = false;
+  prefetchPause.pausedAtMs = 0;
+  prefetchPause.pauseCount = 0;
+  prefetchPause.backoffMs = PREFETCH_BASE_BACKOFF_MS;
+}
+
+/**
+ * Marks next-episode prefetch as paused for the current playback task.
+ * Clears any existing preload only when transitioning into the paused state,
+ * so repeated buffering samples never cancel/register the same stream repeatedly.
+ */
+export function pauseNextEpisodePrefetch(nowMs = Date.now()): boolean {
+  if (prefetchPause.paused) return false;
+  prefetchPause.paused = true;
+  prefetchPause.pausedAtMs = nowMs;
+  prefetchPause.pauseCount += 1;
+  const exponent = Math.min(4, prefetchPause.pauseCount - 1);
+  prefetchPause.backoffMs = Math.min(
+    PREFETCH_MAX_BACKOFF_MS,
+    PREFETCH_BASE_BACKOFF_MS * Math.pow(2, exponent),
+  );
+  clearPreloadedNext();
+  return true;
+}
+
+/**
+ * Updates pause state from buffer telemetry. Releases only once buffering stops,
+ * cache reaches the resume threshold, and the pause backoff elapsed.
+ */
+export function observeNextEpisodePrefetchBuffer(input: {
+  nowMs: number;
+  buffering: boolean;
+  cacheDurationSeconds: number;
+}): boolean {
+  if (!prefetchPause.paused) return true;
+  if (input.buffering) return false;
+  if (
+    !Number.isFinite(input.cacheDurationSeconds) ||
+    input.cacheDurationSeconds < PREFETCH_RESUME_CACHE_SECONDS
+  ) {
+    return false;
+  }
+  if (input.nowMs - prefetchPause.pausedAtMs < prefetchPause.backoffMs) return false;
+  prefetchPause.paused = false;
+  prefetchPause.pausedAtMs = 0;
+  return true;
+}
+
 export interface PreloadTriggerInput {
   hasNextEpisode: boolean;
   paused: boolean;
   hasError: boolean;
+  buffering?: boolean;
+  prefetchPaused?: boolean;
   durationSeconds: number;
   positionSeconds: number;
   cacheDurationSeconds: number;
@@ -47,7 +120,15 @@ export interface PreloadTriggerInput {
 
 export function shouldTriggerNextPreload(input: PreloadTriggerInput): boolean {
   if (!input.hasNextEpisode || input.paused || input.hasError) return false;
+  if (input.buffering || input.prefetchPaused) return false;
   if (!Number.isFinite(input.durationSeconds) || input.durationSeconds <= 0) return false;
+  if (
+    Number.isFinite(input.cacheDurationSeconds) &&
+    input.cacheDurationSeconds >= 0 &&
+    input.cacheDurationSeconds < PREFETCH_PAUSE_CACHE_SECONDS
+  ) {
+    return false;
+  }
   const remaining = Math.max(0, input.durationSeconds - Math.max(0, input.positionSeconds));
   const windowSec = input.triggerWindowSeconds ?? DEFAULT_PRELOAD_TRIGGER_SECONDS;
   if (remaining <= windowSec) return true;
@@ -109,6 +190,7 @@ export async function prepareNextEpisodePreload(
   nextItem: EmbyMediaItem,
   deps: PreloadDeps = {},
 ): Promise<PreloadedNextEpisode | null> {
+  if (prefetchPause.paused) return null;
   const identity = deps.sourceIdentity ?? deriveFallbackSourceIdentity(session);
   const sourceRef: SourceItemRef = { ...identity, itemId: nextItem.Id };
   const fromStart = deps.fromStart ?? true;

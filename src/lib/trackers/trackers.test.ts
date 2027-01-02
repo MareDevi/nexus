@@ -1,8 +1,9 @@
 import { appInfo } from "nsh";
 import { expect, test } from "nsh/test";
-import { SecretStore } from "nexus-native";
+import { SecretStore, StateStore } from "nexus-native";
 import type { FetchLike } from "../emby/client";
 import type { EmbyMediaItem } from "../emby/media";
+import { persistActiveSourceRef, saveMediaServer } from "../config";
 import { anilistTracker } from "./anilist";
 import { bangumiTracker } from "./bangumi";
 import { malTracker } from "./mal";
@@ -17,12 +18,17 @@ import {
   getTrackerClientSecret,
   getTrackerRedirectUri,
   hydrateTrackerPreferences,
+  hydrateTrackerSourceState,
+  resetTrackerStoreDepsForTest,
+  resolveItemTrackerRemoteId,
   saveTrackerClientSecret,
   saveTrackerTokens,
   scrobblePlaybackEvent,
   setTrackerAutoSync,
+  setTrackerStoreDepsForTest,
   setTrackerSyncThreshold,
   syncPlaybackProgressToTrackers,
+  trackerBindings,
   trackerRetryQueue,
   updateTrackerAccountConfig,
 } from "./store";
@@ -342,5 +348,260 @@ test("Trakt and Simkl adapters build OAuth URLs, match via ProviderIds, and scro
     if (prevSimkl) SecretStore.setSecret("tracker:simkl:access", prevSimkl);
     else SecretStore.deleteSecret("tracker:simkl:access");
     hydrateTrackerPreferences(null);
+  }
+});
+
+test("tracker progress and scrobble stay scoped to explicit source identity and never fall back to active source", async () => {
+  const now = Date.now();
+  const srvA = `tracker-src-a-${now}`;
+  const srvB = `tracker-src-b-${now}`;
+  const userA = `u-track-a-${crypto.randomUUID()}`;
+  const userB = `u-track-b-${crypto.randomUUID()}`;
+  const identityA = { sourceId: srvA, userId: userA };
+  const identityB = { sourceId: srvB, userId: userB };
+  const prevBgm = SecretStore.getSecret("tracker:bangumi:access");
+  const prevTrakt = SecretStore.getSecret("tracker:trakt:access");
+  resetTrackerStoreDepsForTest();
+
+  try {
+    hydrateTrackerPreferences({
+      autoSyncEnabled: true,
+      autoSyncThresholdPercent: 85,
+      bindings: {},
+      retryQueue: [],
+    });
+    setTrackerAutoSync(true);
+    setTrackerSyncThreshold(85);
+    updateTrackerAccountConfig("bangumi", { enabled: true });
+    updateTrackerAccountConfig("trakt", { enabled: false, clientId: "trakt-cid" });
+    saveTrackerTokens("bangumi", { accessToken: "{{SECRET_q4k9m2xw}}" });
+    saveTrackerTokens("trakt", { accessToken: "{{SECRET_h7n3v8pt}}" });
+
+    expect(
+      saveMediaServer({
+        id: srvA,
+        externalId: `ext-${srvA}`,
+        kind: "emby",
+        name: "Tracker A",
+        url: "https://tracker-a.example.com",
+        userId: userA,
+        username: "alice",
+        credentialId: crypto.randomUUID(),
+      }),
+    ).toBe(true);
+    expect(
+      saveMediaServer({
+        id: srvB,
+        externalId: `ext-${srvB}`,
+        kind: "emby",
+        name: "Tracker B",
+        url: "https://tracker-b.example.com",
+        userId: userB,
+        username: "bob",
+        credentialId: crypto.randomUUID(),
+      }),
+    ).toBe(true);
+    expect(persistActiveSourceRef({ kind: "emby", id: srvA })).toBe(true);
+
+    // Bind the same local item id on both sources to different remote works.
+    expect(bindTrackerRemoteId("shared-movie", "bangumi", "400602", identityA)).toBe(true);
+    expect(bindTrackerRemoteId("shared-movie", "bangumi", "500602", identityB)).toBe(true);
+    expect(bindTrackerRemoteId("shared-movie", "trakt", "movie:991", identityA)).toBe(true);
+    expect(bindTrackerRemoteId("shared-movie", "trakt", "movie:992", identityB)).toBe(true);
+
+    const itemB: EmbyMediaItem = { Id: "shared-movie", Name: "Movie B", Type: "Movie" };
+    const itemA: EmbyMediaItem = { Id: "shared-movie", Name: "Movie A", Type: "Movie" };
+    expect(resolveItemTrackerRemoteId(itemB, "bangumi", identityB)).toBe("500602");
+    expect(resolveItemTrackerRemoteId(itemA, "bangumi", identityA)).toBe("400602");
+    // Legacy call without explicit identity still resolves active source A.
+    expect(resolveItemTrackerRemoteId(itemA, "bangumi")).toBe("400602");
+
+    const syncUrls: string[] = [];
+    const okFetch: FetchLike = async (url) => {
+      syncUrls.push(String(url));
+      return new Response(null, { status: 204 });
+    };
+    const syncB = await syncPlaybackProgressToTrackers(itemB, 0.9, {
+      fetcher: okFetch,
+      silent: true,
+      source: identityB,
+    });
+    expect(syncB.succeeded).toEqual(["bangumi"]);
+    expect(syncB.queuedForRetry).toEqual([]);
+    expect(syncUrls.length).toBe(1);
+    expect(syncUrls[0]?.includes("/collections/500602")).toBe(true);
+    expect(syncUrls.some((url) => url.includes("400602"))).toBe(false);
+
+    // Failing sync for B must queue under B's storage, not active A's queue.
+    const failingFetch: FetchLike = async (url) => {
+      syncUrls.push(String(url));
+      return new Response("down", { status: 503 });
+    };
+    const failedB = await syncPlaybackProgressToTrackers(itemB, 0.9, {
+      fetcher: failingFetch,
+      silent: true,
+      source: identityB,
+    });
+    expect(failedB.queuedForRetry).toEqual(["bangumi"]);
+    expect(trackerRetryQueue().length).toBe(0);
+    const storedBRetries = JSON.parse(StateStore.listTrackerRetries(srvB)) as Array<{ remoteId: string }>;
+    expect(storedBRetries.length).toBe(1);
+    expect(storedBRetries[0]?.remoteId).toBe("500602");
+
+    const flushUrls: string[] = [];
+    const flushFetch: FetchLike = async (url) => {
+      flushUrls.push(String(url));
+      return new Response(null, { status: 204 });
+    };
+    const flushedB = await flushTrackerRetryQueue(flushFetch, identityB);
+    expect(flushedB).toEqual({ succeeded: 1, remaining: 0 });
+    expect(flushUrls[0]?.includes("/collections/500602")).toBe(true);
+    expect(flushUrls.some((url) => url.includes("400602"))).toBe(false);
+
+    // Identity mismatch skips instead of falling back to the active source.
+    const mismatchSync = await syncPlaybackProgressToTrackers(itemB, 0.9, {
+      fetcher: okFetch,
+      silent: true,
+      source: { sourceId: srvB, userId: userA },
+    });
+    expect(mismatchSync.status).toBe("source-mismatch");
+    expect(mismatchSync.triggered).toBe(false);
+    expect(mismatchSync.skipped).toContain("bangumi");
+
+    // Scrobble uses B's binding only when given B's identity.
+    updateTrackerAccountConfig("bangumi", { enabled: false });
+    updateTrackerAccountConfig("trakt", { enabled: true, clientId: "trakt-cid" });
+    const scrobbleCalls: Array<{ url: string; body?: string }> = [];
+    const scrobbleFetch: FetchLike = async (url, init) => {
+      scrobbleCalls.push({
+        url: String(url),
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
+      return jsonResponse({ action: "pause" }, 201);
+    };
+    const sentB = await scrobblePlaybackEvent("pause", itemB, 42, {
+      fetcher: scrobbleFetch,
+      source: identityB,
+    });
+    expect(sentB).toEqual(["trakt"]);
+    expect(scrobbleCalls.length).toBe(1);
+    expect(scrobbleCalls[0]?.url).toContain("/scrobble/pause");
+    expect(scrobbleCalls[0]?.body).toContain("992");
+    expect(scrobbleCalls[0]?.body).not.toContain("991");
+
+    scrobbleCalls.length = 0;
+    const skippedScrobble = await scrobblePlaybackEvent("pause", itemB, 42, {
+      fetcher: scrobbleFetch,
+      source: { sourceId: srvB, userId: userA },
+    });
+    expect(skippedScrobble).toEqual([]);
+    expect(scrobbleCalls.length).toBe(0);
+  } finally {
+    resetTrackerStoreDepsForTest();
+    persistActiveSourceRef(null);
+    hydrateTrackerSourceState(null);
+    hydrateTrackerPreferences(null);
+    StateStore.purgeSource(srvA);
+    StateStore.purgeSource(srvB);
+    if (prevBgm) SecretStore.setSecret("tracker:bangumi:access", prevBgm);
+    else SecretStore.deleteSecret("tracker:bangumi:access");
+    if (prevTrakt) SecretStore.setSecret("tracker:trakt:access", prevTrakt);
+    else SecretStore.deleteSecret("tracker:trakt:access");
+  }
+});
+
+test("bindTrackerRemoteId checks persistence before committing memory or clearing retry queue", () => {
+  const now = Date.now();
+  const srv = `tracker-bind-fail-${now}`;
+  let failUpsert = false;
+  let failDelete = false;
+  let failReplace = false;
+  hydrateTrackerPreferences({
+    autoSyncEnabled: true,
+    autoSyncThresholdPercent: 85,
+    bindings: {},
+    retryQueue: [],
+  });
+  setTrackerStoreDepsForTest({
+    upsertBinding: (json) => (failUpsert ? false : StateStore.upsertTrackerBinding(json)),
+    deleteBinding: (sourceId, itemId, trackerId) =>
+      (failDelete ? false : StateStore.deleteTrackerBinding(sourceId, itemId, trackerId)),
+    replaceRetries: (sourceId, jobsJson) =>
+      (failReplace ? false : StateStore.replaceTrackerRetries(sourceId, jobsJson)),
+  });
+
+  try {
+    expect(
+      saveMediaServer({
+        id: srv,
+        externalId: `ext-${srv}`,
+        kind: "emby",
+        name: "Bind Server",
+        url: "https://bind.example.com",
+        userId: "u-bind",
+        username: "binder",
+        credentialId: crypto.randomUUID(),
+      }),
+    ).toBe(true);
+    expect(persistActiveSourceRef({ kind: "emby", id: srv })).toBe(true);
+    saveTrackerTokens("bangumi", { accessToken: "{{SECRET_j2m5w9zq}}" });
+
+    expect(bindTrackerRemoteId("bind-item", "bangumi", "400602")).toBe(true);
+    expect(trackerBindings()["bind-item"]?.bangumi).toBe("400602");
+    trackerRetryQueue.set([
+      {
+        id: "job-1",
+        trackerId: "bangumi",
+        embyItemId: "bind-item",
+        remoteId: "400602",
+        title: "Bind Item",
+        update: { status: "watching", progress: 1 },
+        attempts: 1,
+        createdAt: Date.now(),
+      },
+    ]);
+
+    // New binding save failure keeps old binding and retry queue.
+    failUpsert = true;
+    expect(bindTrackerRemoteId("bind-item", "bangumi", "500602")).toBe(false);
+    expect(trackerBindings()["bind-item"]?.bangumi).toBe("400602");
+    expect(trackerRetryQueue().length).toBe(1);
+    const storedAfterFail = JSON.parse(StateStore.listTrackerBindings(srv)) as Array<{ remoteId: string }>;
+    expect(storedAfterFail[0]?.remoteId).toBe("400602");
+
+    // Brand-new binding failure must not create an in-memory binding.
+    expect(bindTrackerRemoteId("new-item", "bangumi", "600602")).toBe(false);
+    expect(trackerBindings()["new-item"]).toBeUndefined();
+
+    // Retry persistence failure rolls back the binding write.
+    failUpsert = false;
+    failReplace = true;
+    expect(bindTrackerRemoteId("bind-item", "bangumi", "500602")).toBe(false);
+    expect(trackerBindings()["bind-item"]?.bangumi).toBe("400602");
+    expect(trackerRetryQueue().length).toBe(1);
+    const storedAfterRollback = JSON.parse(StateStore.listTrackerBindings(srv)) as Array<{ remoteId: string }>;
+    expect(storedAfterRollback[0]?.remoteId).toBe("400602");
+
+    // Unbind failure keeps old binding.
+    failReplace = false;
+    failDelete = true;
+    expect(bindTrackerRemoteId("bind-item", "bangumi", "")).toBe(false);
+    expect(trackerBindings()["bind-item"]?.bangumi).toBe("400602");
+    expect(trackerRetryQueue().length).toBe(1);
+
+    // Successful unbind commits memory and removes matching retry job.
+    failDelete = false;
+    expect(bindTrackerRemoteId("bind-item", "bangumi", "")).toBe(true);
+    expect(trackerBindings()["bind-item"]?.bangumi).toBeUndefined();
+    expect(trackerRetryQueue().length).toBe(0);
+    const afterUnbind = JSON.parse(StateStore.listTrackerBindings(srv)) as Array<{ remoteId: string }>;
+    expect(afterUnbind.length).toBe(0);
+  } finally {
+    resetTrackerStoreDepsForTest();
+    persistActiveSourceRef(null);
+    hydrateTrackerSourceState(null);
+    hydrateTrackerPreferences(null);
+    StateStore.purgeSource(srv);
+    SecretStore.deleteSecret("tracker:bangumi:access");
   }
 });
