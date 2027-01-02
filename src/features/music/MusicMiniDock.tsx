@@ -129,19 +129,16 @@ export function MusicMiniDock(props: MusicMiniDockProps) {
 
   return (
     <View
-      class="absolute left-0 right-0 items-center"
+      class="absolute left-0 right-0 items-center px-8"
       style={{
         bottom: uiLayout.music.miniDock.bottom,
-        paddingLeft: uiLayout.music.miniDock.insetX,
-        paddingRight: uiLayout.music.miniDock.insetX,
         pointerEvents: "box-none",
       }}
     >
       <View
-        class="w-full flex-row items-center gap-4 rounded-2xl border border-border bg-card/95 px-4 shadow-xl"
+        class="w-full flex-row items-center gap-6 rounded-2xl border border-border bg-card/95 px-4 shadow-xl"
         style={{
           height: uiLayout.music.miniDock.height,
-          maxWidth: uiLayout.music.miniDock.maxWidth,
           pointerEvents: "auto",
           ...dockEntrance,
         }}
@@ -169,22 +166,19 @@ export function MusicMiniDock(props: MusicMiniDockProps) {
           </View>
 
           <View class="flex-1 min-w-0 gap-0.5">
-            <View class="flex-row items-center gap-2 min-w-0">
-              <Text class="flex-1 min-w-0 text-sm font-medium text-foreground line-clamp-1">
-                {props.track?.name ?? t("music.nothingPlaying")}
+            <Text class="w-full text-sm font-semibold text-foreground line-clamp-1">
+              {props.track?.name ?? t("music.nothingPlaying")}
+            </Text>
+            {subtitle() || quality() ? (
+              <Text class="w-full text-xs text-muted-foreground line-clamp-1">
+                {[subtitle(), quality()].filter(Boolean).join(" · ")}
               </Text>
-              {quality() ? (
-                <Text class="shrink-0 font-mono text-xs text-muted-foreground">{quality()}</Text>
-              ) : null}
-            </View>
-            {subtitle() ? (
-              <Text class="text-xs text-muted-foreground line-clamp-1">{subtitle()}</Text>
             ) : null}
           </View>
         </View>
 
         {/* Center: progress + transport */}
-        <View class="min-w-0 flex-col gap-1" style={{ flexBasis: 0, flexGrow: 2 }}>
+        <View class="flex-1 min-w-0 flex-col gap-1">
           <View class="flex-row items-center gap-2 min-w-0">
             <Text
               class="tabular-nums text-xs text-muted-foreground"
