@@ -642,7 +642,7 @@ function App() {
         </View>
       ) : null}
 
-      {screen() !== "player" && currentTrack() ? (
+      {screen() !== "player" && Boolean(currentTrack()) ? (
         <MusicMiniDock
           track={currentTrack()}
           coverUrl={currentMusicCoverUrl()}
@@ -671,7 +671,7 @@ function App() {
         />
       ) : null}
 
-      {screen() !== "player" && currentTrack() && nowPlayingOpen() ? (
+      {screen() !== "player" && Boolean(currentTrack()) && nowPlayingOpen() ? (
         <NowPlayingOverlay
           track={currentTrack()}
           coverUrl={currentMusicCoverUrl()}
