@@ -582,7 +582,6 @@
     "fontSearchPlaceholder": "Search installed fonts or type a family name…",
     "applyTypedFont": "Apply typed font",
     "fontNoMatch": "No matching installed font found. You can still apply the typed family name above.",
-    "fontListTruncated": "Showing first %{shown} of %{total} fonts — type to filter",
     "resetDefault": "Reset",
     "fontScaleTitle": "Global Font Scale",
     "fontScaleHint": "Scales app typography natively in real time without distorting layout spacing",

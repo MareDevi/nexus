@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { List, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Button, Input } from "nsh-shadcn";
 import { SystemFonts } from "nexus-native";
@@ -54,8 +54,6 @@ function FontFamilyPicker(props: {
     return props.families.filter((f) => f.toLowerCase().includes(q));
   };
 
-  const filtered = () => matched().slice(0, uiLayout.settingsPage.fontListLimit);
-
   return (
     <View class="gap-2.5">
       <View class="flex-row items-center justify-between gap-3 flex-wrap">
@@ -107,8 +105,14 @@ function FontFamilyPicker(props: {
             ) : null}
           </View>
 
-          <Scroll style={{ maxHeight: uiLayout.settingsPage.fontListMaxHeight }} smoothWheel>
-            <View class="gap-0.5">
+          <List
+            each={matched()}
+            keyExtractor={(family) => family}
+            estimatedItemSize={uiLayout.settingsPage.fontListItemHeight}
+            style={{ height: uiLayout.settingsPage.fontListMaxHeight }}
+            contentClass="gap-0.5"
+            smoothWheel
+            header={
               <View
                 focusable
                 onPress={() => {
@@ -126,44 +130,34 @@ function FontFamilyPicker(props: {
                 </Text>
                 {props.value === null ? <Text class="text-foreground text-xs">✓</Text> : null}
               </View>
-
-              <Each of={filtered()}>
-                {(family) => {
-                  const active = () => props.value === family();
-                  return (
-                    <View
-                      focusable
-                      onPress={() => {
-                        props.onChange(family());
-                        pickerOpen.set(false);
-                      }}
-                      class={
-                        active()
-                          ? "flex-row items-center justify-between px-2.5 py-1.5 rounded-sm bg-muted/60"
-                          : "flex-row items-center justify-between px-2.5 py-1.5 rounded-sm hover:bg-accent/40"
-                      }
-                    >
-                      <Text class="text-foreground text-xs line-clamp-1">{family()}</Text>
-                      {active() ? <Text class="text-foreground text-xs shrink-0">✓</Text> : null}
-                    </View>
-                  );
-                }}
-              </Each>
-
-              {filtered().length === 0 ? (
-                <Text class="text-muted-foreground text-xs px-2.5 py-2">
-                  {t("settings.fontNoMatch")}
-                </Text>
-              ) : matched().length > uiLayout.settingsPage.fontListLimit ? (
-                <Text class="text-muted-foreground text-xs px-2.5 py-1.5">
-                  {t("settings.fontListTruncated", {
-                    shown: uiLayout.settingsPage.fontListLimit,
-                    total: matched().length,
-                  })}
-                </Text>
-              ) : null}
-            </View>
-          </Scroll>
+            }
+            empty={
+              <Text class="text-muted-foreground text-xs px-2.5 py-2">
+                {t("settings.fontNoMatch")}
+              </Text>
+            }
+          >
+            {(family) => {
+              const active = () => props.value === family();
+              return (
+                <View
+                  focusable
+                  onPress={() => {
+                    props.onChange(family());
+                    pickerOpen.set(false);
+                  }}
+                  class={
+                    active()
+                      ? "flex-row items-center justify-between px-2.5 py-1.5 rounded-sm bg-muted/60"
+                      : "flex-row items-center justify-between px-2.5 py-1.5 rounded-sm hover:bg-accent/40"
+                  }
+                >
+                  <Text class="text-foreground text-xs line-clamp-1">{family()}</Text>
+                  {active() ? <Text class="text-foreground text-xs shrink-0">✓</Text> : null}
+                </View>
+              );
+            }}
+          </List>
         </View>
       ) : null}
     </View>
