@@ -1142,6 +1142,16 @@
     "createPlaylist": "Create playlist",
     "creatingPlaylist": "Creating…",
     "playlistTracks": "%{count} tracks",
-    "noPlaylists": "No playlists yet"
+    "noPlaylists": "No playlists yet",
+    "loadMore": "Load more",
+    "errorSessionUnavailable": "Music server account is unavailable",
+    "errorRequestFailed": "Music request failed",
+    "errorPlaybackFailed": "Playback failed",
+    "errorEngineLoad": "The audio engine could not load this track",
+    "errorEnginePlay": "The audio engine could not start playback",
+    "errorPauseFailed": "Could not pause music playback",
+    "discoveryFailed": "Could not load music servers",
+    "partialDiscoveryFailed": "Some music sources failed to load",
+    "playlistLoadFailed": "Could not load playlists"
   }
 }

@@ -18,6 +18,18 @@ export type MusicQueuePreviousResult =
 
 export type MusicQueueNextReason = "eof" | "manual";
 
+export interface MusicQueueSnapshot {
+  entries: MusicQueueItem[];
+  currentId: string | null;
+  manualNextIds: string[];
+  history: MusicQueueItem[];
+  shufflePlayed: string[];
+  shuffle: boolean;
+  repeatMode: RepeatMode;
+  generationId: number;
+  entryCounter: number;
+}
+
 /**
  * Deterministic queue state machine for music playback.
  *
@@ -245,6 +257,32 @@ export class MusicQueueEngine {
     this.history = [];
     this.shufflePlayed.clear();
     this.generationId += 1;
+  }
+
+  createSnapshot(): MusicQueueSnapshot {
+    return {
+      entries: this.entries.slice(),
+      currentId: this.currentId,
+      manualNextIds: this.manualNextIds.slice(),
+      history: this.history.slice(),
+      shufflePlayed: Array.from(this.shufflePlayed),
+      shuffle: this.shuffle,
+      repeatMode: this.repeatMode,
+      generationId: this.generationId,
+      entryCounter: this.entryCounter,
+    };
+  }
+
+  restoreSnapshot(snapshot: MusicQueueSnapshot): void {
+    this.entries = snapshot.entries.slice();
+    this.currentId = snapshot.currentId;
+    this.manualNextIds = snapshot.manualNextIds.slice();
+    this.history = snapshot.history.slice();
+    this.shufflePlayed = new Set(snapshot.shufflePlayed);
+    this.shuffle = snapshot.shuffle;
+    this.repeatMode = snapshot.repeatMode;
+    this.generationId = snapshot.generationId;
+    this.entryCounter = snapshot.entryCounter;
   }
 
   isStaleGeneration(generationId: number): boolean {

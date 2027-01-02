@@ -151,6 +151,13 @@ const MUSIC_PLAYLIST_FIELDS =
 const DEFAULT_LIMIT = 60;
 const DEFAULT_ARTIST_TOP_TRACKS_LIMIT = 10;
 
+export const MUSIC_BROWSE_PAGE_SIZE = DEFAULT_LIMIT;
+
+export interface MusicPlaylistPage {
+  items: MusicPlaylist[];
+  rawCount: number;
+}
+
 function sessionFlavor(session: MediaSessionAuth): MediaBrowserFlavor {
   return getMediaBrowserFlavor(resolveServerKind(session));
 }
@@ -392,11 +399,11 @@ export async function fetchMusicTracks(
   return fetchItems<MusicTrack>(session, params, fetcher);
 }
 
-export async function fetchMusicPlaylists(
+export async function fetchMusicPlaylistsPage(
   session: MediaSessionAuth,
   options: MusicPlaylistOptions = {},
   fetcher: FetchLike = fetch,
-): Promise<MusicPlaylist[]> {
+): Promise<MusicPlaylistPage> {
   const params = new URLSearchParams({
     Recursive: "true",
     IncludeItemTypes: "Playlist",
@@ -409,11 +416,20 @@ export async function fetchMusicPlaylists(
   if (options.parentId) {
     params.set("ParentId", options.parentId);
   }
-  const playlists = await fetchItems<MusicPlaylist>(session, params, fetcher);
-  return playlists.filter((playlist) => {
+  const raw = await fetchItems<MusicPlaylist>(session, params, fetcher);
+  const items = raw.filter((playlist) => {
     const mediaType = (playlist.PlaylistMediaType ?? playlist.MediaType ?? "").trim().toLowerCase();
     return !mediaType || mediaType === "audio";
   });
+  return { items, rawCount: raw.length };
+}
+
+export async function fetchMusicPlaylists(
+  session: MediaSessionAuth,
+  options: MusicPlaylistOptions = {},
+  fetcher: FetchLike = fetch,
+): Promise<MusicPlaylist[]> {
+  return (await fetchMusicPlaylistsPage(session, options, fetcher)).items;
 }
 
 export async function fetchPlaylistTracks(

@@ -17,34 +17,47 @@ import { MusicPlaylistDialog } from "./MusicPlaylistDialog";
 import { MusicTrackList } from "./MusicTrackList";
 import {
   activeMusicDetail,
-  addTrackToPlaylistAction,
   albums,
   appendTrackToQueue,
   artists,
   closeMusicDetail,
-  createPlaylistAction,
+  closeMusicPlaylistPicker,
   currentTrack,
+  failedMusicDiscoverySources,
   favoriteTracks,
-  musicError,
+  loadAllMusicBrowseTracks,
+  loadMoreMusicBrowse,
+  musicBrowseError,
+  musicBrowseHasMore,
+  musicBrowseLoadingMore,
+  musicBrowseMoreError,
+  musicBrowseSnapshot,
+  musicDetailError,
+  musicDiscoveryLoading,
+  musicFilteredPlaylists,
   musicFilterQuery,
   musicImageUrl,
   musicLoading,
+  musicPlaylistPicker,
+  musicServerForSource,
   musicServers,
   musicSortBy,
   musicSubTab,
   musicViews,
   openAlbumDetail,
   openArtistDetail,
+  openMusicPlaylistPicker,
   openPlaylistDetail,
   playAlbumAt,
   playNextTrack,
   playPlaylistAt,
   playSingleTrack,
   playlistReadOnlyByServer,
-  playlists,
   refreshMusicBrowse,
   refreshMusicDiscovery,
   removeTrackFromPlaylistAction,
+  retryMusicDiscoveryForSource,
+  retryMusicPlaylistPicker,
   selectMusicServer,
   selectMusicView,
   selectedMusicServer,
@@ -54,9 +67,14 @@ import {
   setMusicSortBy,
   setMusicSubTab,
   shuffleEnabled,
+  submitAddToMusicPlaylist,
+  submitCreateMusicPlaylist,
   toggleShuffle,
   toggleTrackFavorite,
   tracks,
+  type ActiveMusicDetail,
+  type MusicError,
+  type MusicSourceRef,
   type MusicSubTab,
 } from "./store";
 
@@ -148,10 +166,6 @@ export function MusicScreen() {
   });
   const tabBodyMotion = musicViewTransition(() => musicSubTab());
   const isDetailOpen = computed(() => Boolean(activeMusicDetail()));
-  const playlistDialogOpen = signal(false);
-  const playlistDialogTrackIds = signal<string[]>([]);
-  const playlistDialogError = signal<string | null>(null);
-  const playlistDialogCreating = signal(false);
   const serverMenuOpen = signal(false);
 
   const gridColumns = computed(() => {
@@ -177,17 +191,53 @@ export function MusicScreen() {
     );
   });
 
-  function sourceServerId(): string {
-    return selectedMusicServer()?.id ?? selectedMusicServerId();
+  function browseSourceRef(): MusicSourceRef | null {
+    const snapshot = musicBrowseSnapshot();
+    const entry = selectedMusicServer();
+    if (!snapshot || !entry) return null;
+    if (
+      snapshot.sourceId !== entry.id ||
+      snapshot.userId !== entry.userId ||
+      snapshot.viewId !== selectedMusicViewId() ||
+      snapshot.tab !== musicSubTab() ||
+      snapshot.sortBy !== musicSortBy() ||
+      snapshot.searchTerm !== musicFilterQuery().trim()
+    ) {
+      return null;
+    }
+    return {
+      sourceId: snapshot.sourceId,
+      userId: snapshot.userId,
+      accountGeneration: snapshot.accountGeneration,
+    };
   }
 
-  function isPlaylistReadOnly(): boolean {
-    const id = sourceServerId();
+  function detailSourceRef(detail: ActiveMusicDetail): MusicSourceRef {
+    return {
+      sourceId: detail.sourceId,
+      userId: detail.userId,
+      accountGeneration: detail.accountGeneration,
+    };
+  }
+
+  function isPlaylistReadOnly(sourceId?: string): boolean {
+    const id = sourceId ?? selectedMusicServer()?.id ?? selectedMusicServerId();
     return id ? playlistReadOnlyByServer()[id] === true : false;
   }
 
-  function coverFor(itemId: string | undefined, tag: string | undefined): string | null {
-    return musicImageUrl(itemId, tag, selectedMusicServer()?.server);
+  function coverFor(
+    itemId: string | undefined,
+    tag: string | undefined,
+    sourceId?: string,
+  ): string | null {
+    const server = sourceId
+      ? musicServerForSource(sourceId)?.server ?? selectedMusicServer()?.server
+      : selectedMusicServer()?.server;
+    return musicImageUrl(itemId, tag, server);
+  }
+
+  function errorMessage(error: MusicError): string {
+    return t(error.key, error.params as never);
   }
 
   function serverTriggerLabel(): string {
@@ -198,55 +248,20 @@ export function MusicScreen() {
     return entry.name;
   }
 
-  function openAddToPlaylist(track: MusicTrack) {
-    playlistDialogTrackIds.set([track.Id]);
-    playlistDialogError.set(null);
-    playlistDialogOpen.set(true);
+  function openAddToPlaylist(track: MusicTrack, sourceRef: MusicSourceRef | null) {
+    if (!sourceRef) return;
+    void openMusicPlaylistPicker(sourceRef, track);
   }
 
-  function openAddTracksToPlaylist(list: MusicTrack[]) {
-    if (list.length === 0) return;
-    playlistDialogTrackIds.set(list.map((track) => track.Id));
-    playlistDialogError.set(null);
-    playlistDialogOpen.set(true);
+  function openAddTracksToPlaylist(list: MusicTrack[], sourceRef: MusicSourceRef | null) {
+    if (!sourceRef || list.length === 0) return;
+    void openMusicPlaylistPicker(sourceRef, list);
   }
 
   function openNewPlaylist() {
-    playlistDialogTrackIds.set([]);
-    playlistDialogError.set(null);
-    playlistDialogOpen.set(true);
-  }
-
-  function closePlaylistDialog() {
-    playlistDialogOpen.set(false);
-    playlistDialogError.set(null);
-  }
-
-  async function handleSelectPlaylist(playlistId: string) {
-    const ids = playlistDialogTrackIds();
-    if (ids.length === 0) {
-      playlistDialogOpen.set(false);
-      return;
-    }
-    const result = await addTrackToPlaylistAction(playlistId, ids);
-    if (result.ok || result.readOnly) {
-      playlistDialogOpen.set(false);
-      playlistDialogError.set(null);
-    } else {
-      playlistDialogError.set(result.error ?? null);
-    }
-  }
-
-  async function handleCreatePlaylist(name: string) {
-    playlistDialogCreating.set(true);
-    const result = await createPlaylistAction(name, playlistDialogTrackIds());
-    playlistDialogCreating.set(false);
-    if (result.ok || result.readOnly) {
-      playlistDialogOpen.set(false);
-      playlistDialogError.set(null);
-    } else {
-      playlistDialogError.set(result.error ?? null);
-    }
+    const sourceRef = browseSourceRef();
+    if (!sourceRef) return;
+    void openMusicPlaylistPicker(sourceRef, []);
   }
 
   function retryBrowse() {
@@ -257,31 +272,40 @@ export function MusicScreen() {
   function retryDetail() {
     const detail = activeMusicDetail();
     if (!detail) return;
-    if (detail.kind === "album") void openAlbumDetail(detail.album, sourceServerId());
-    else if (detail.kind === "artist") void openArtistDetail(detail.artist, sourceServerId());
-    else void openPlaylistDetail(detail.playlist, sourceServerId());
+    const ref = detailSourceRef(detail);
+    if (detail.kind === "album") void openAlbumDetail(detail.album, ref.sourceId, ref.userId);
+    else if (detail.kind === "artist") {
+      void openArtistDetail(detail.artist, ref.sourceId, ref.userId);
+    } else {
+      void openPlaylistDetail(detail.playlist, ref.sourceId, ref.userId);
+    }
   }
 
-  function shuffleSource(): MusicTrack[] {
-    if (musicSubTab() === "tracks") return tracks();
-    if (musicSubTab() === "favorites") return favoriteTracks();
-    return [];
+  function canShuffleBrowse(): boolean {
+    const snapshot = musicBrowseSnapshot();
+    if (!snapshot || !browseSourceRef()) return false;
+    if (snapshot.tab === "tracks") return tracks().length > 0;
+    if (snapshot.tab === "favorites") return favoriteTracks().length > 0;
+    return false;
   }
 
-  function handleShuffleAll() {
-    const list = shuffleSource();
+  async function handleShuffleAll() {
+    const sourceRef = browseSourceRef();
+    if (!sourceRef) return;
+    const list = await loadAllMusicBrowseTracks();
     if (list.length === 0) return;
     if (!shuffleEnabled()) toggleShuffle();
     const start = Math.floor(Math.random() * list.length);
-    void playPlaylistAt(list, start, sourceServerId());
+    void playPlaylistAt(list, start, sourceRef.sourceId, sourceRef.userId);
   }
 
-  function renderAlbumGrid(list: MusicAlbum[]) {
+  function renderAlbumGrid(list: MusicAlbum[], sourceRef: MusicSourceRef | null) {
     return (
       <View class="w-full flex-row flex-wrap" style={{ gap: uiLayout.music.screen.gridGap }}>
         <Each of={list} key={(album) => album.Id}>
           {(album) => {
-            const cover = () => coverFor(album().Id, album().ImageTags?.Primary);
+            const cover = () =>
+              coverFor(album().Id, album().ImageTags?.Primary, sourceRef?.sourceId);
             const subtitle = () => albumSubtitle(album());
             return (
               <View
@@ -293,7 +317,11 @@ export function MusicScreen() {
                 activeStyle={cardFeedback.pressed}
                 focusVisibleStyle={cardFeedback.focus}
                 accessibilityLabel={album().Name}
-                onPress={() => void openAlbumDetail(album(), sourceServerId())}
+                onPress={() => {
+                  if (sourceRef) {
+                    void openAlbumDetail(album(), sourceRef.sourceId, sourceRef.userId);
+                  }
+                }}
               >
                 <View
                   class="w-full items-center justify-center overflow-hidden rounded-xl border border-border bg-secondary"
@@ -321,12 +349,13 @@ export function MusicScreen() {
     );
   }
 
-  function renderArtistGrid(list: MusicArtist[]) {
+  function renderArtistGrid(list: MusicArtist[], sourceRef: MusicSourceRef | null) {
     return (
       <View class="w-full flex-row flex-wrap" style={{ gap: uiLayout.music.screen.gridGap }}>
         <Each of={list} key={(artist) => artist.Id}>
           {(artist) => {
-            const cover = () => coverFor(artist().Id, artist().ImageTags?.Primary);
+            const cover = () =>
+              coverFor(artist().Id, artist().ImageTags?.Primary, sourceRef?.sourceId);
             const subtitle = () => artistSubtitle(artist());
             return (
               <View
@@ -338,7 +367,11 @@ export function MusicScreen() {
                 activeStyle={cardFeedback.pressed}
                 focusVisibleStyle={cardFeedback.focus}
                 accessibilityLabel={artist().Name}
-                onPress={() => void openArtistDetail(artist(), sourceServerId())}
+                onPress={() => {
+                  if (sourceRef) {
+                    void openArtistDetail(artist(), sourceRef.sourceId, sourceRef.userId);
+                  }
+                }}
               >
                 <View
                   class="w-full items-center justify-center overflow-hidden rounded-xl border border-border bg-secondary"
@@ -366,12 +399,13 @@ export function MusicScreen() {
     );
   }
 
-  function renderPlaylistGrid(list: MusicPlaylist[]) {
+  function renderPlaylistGrid(list: MusicPlaylist[], sourceRef: MusicSourceRef | null) {
     return (
       <View class="w-full flex-row flex-wrap" style={{ gap: uiLayout.music.screen.gridGap }}>
         <Each of={list} key={(playlist) => playlist.Id}>
           {(playlist) => {
-            const cover = () => coverFor(playlist().Id, playlist().ImageTags?.Primary);
+            const cover = () =>
+              coverFor(playlist().Id, playlist().ImageTags?.Primary, sourceRef?.sourceId);
             const subtitle = () => playlistSubtitle(playlist());
             return (
               <View
@@ -383,7 +417,11 @@ export function MusicScreen() {
                 activeStyle={cardFeedback.pressed}
                 focusVisibleStyle={cardFeedback.focus}
                 accessibilityLabel={playlist().Name}
-                onPress={() => void openPlaylistDetail(playlist(), sourceServerId())}
+                onPress={() => {
+                  if (sourceRef) {
+                    void openPlaylistDetail(playlist(), sourceRef.sourceId, sourceRef.userId);
+                  }
+                }}
               >
                 <View
                   class="w-full items-center justify-center overflow-hidden rounded-xl border border-border bg-secondary"
@@ -413,6 +451,7 @@ export function MusicScreen() {
 
   function renderTrackList(
     list: MusicTrack[],
+    sourceRef: MusicSourceRef | null,
     onPlay: (track: MusicTrack) => void,
     onRemoveFromPlaylist?: (track: MusicTrack) => void,
     albumArtist?: string,
@@ -423,14 +462,20 @@ export function MusicScreen() {
         albumArtist={albumArtist}
         currentTrackId={currentTrack()?.itemId}
         onPlay={onPlay}
-        onToggleFavorite={(track) => void toggleTrackFavorite(track, sourceServerId())}
+        onToggleFavorite={(track) => {
+          if (sourceRef) void toggleTrackFavorite(track, sourceRef.sourceId, sourceRef.userId);
+        }}
         onPlayNext={(track) => {
-          playNextTrack(track, sourceServerId());
+          if (sourceRef) playNextTrack(track, sourceRef.sourceId, sourceRef.userId);
         }}
         onAppendToQueue={(track) => {
-          appendTrackToQueue(track, sourceServerId());
+          if (sourceRef) appendTrackToQueue(track, sourceRef.sourceId, sourceRef.userId);
         }}
-        onAddToPlaylist={isPlaylistReadOnly() ? undefined : openAddToPlaylist}
+        onAddToPlaylist={
+          sourceRef && !isPlaylistReadOnly(sourceRef.sourceId)
+            ? (track) => openAddToPlaylist(track, sourceRef)
+            : undefined
+        }
         onRemoveFromPlaylist={onRemoveFromPlaylist}
       />
     );
@@ -445,10 +490,10 @@ export function MusicScreen() {
     );
   }
 
-  function renderErrorState(onRetry: () => void) {
+  function renderErrorState(error: MusicError, onRetry: () => void) {
     return (
       <View class="w-full items-center justify-center gap-3 py-16">
-        <Text class="text-sm text-destructive text-center">{musicError()}</Text>
+        <Text class="text-sm text-destructive text-center">{errorMessage(error)}</Text>
         <Button
           style={transition()}
           label={t("music.retry")}
@@ -461,6 +506,11 @@ export function MusicScreen() {
   }
 
   function renderEmptyState() {
+    if (musicServers().length === 0 && failedMusicDiscoverySources().length > 0) {
+      return renderErrorState({ key: "music.discoveryFailed" }, () => {
+        void refreshMusicDiscovery();
+      });
+    }
     const message =
       musicServers().length === 0 ? t("music.noMusicLibraries") : t("music.noResults");
     return (
@@ -570,7 +620,8 @@ export function MusicScreen() {
   }
 
   function renderBrowseContent() {
-    if (musicError()) return renderErrorState(retryBrowse);
+    const browseError = musicBrowseError();
+    if (browseError) return renderErrorState(browseError, retryBrowse);
     const tab = musicSubTab();
     const listEmpty =
       tab === "albums"
@@ -580,21 +631,22 @@ export function MusicScreen() {
           : tab === "tracks"
             ? tracks().length === 0
             : tab === "playlists"
-              ? playlists().length === 0
+              ? musicFilteredPlaylists().length === 0
               : favoriteTracks().length === 0;
-    if (musicLoading() && listEmpty) return renderLoadingState();
+    if ((musicLoading() || musicDiscoveryLoading()) && listEmpty) return renderLoadingState();
     if (listEmpty) return renderEmptyState();
 
-    if (tab === "albums") return renderAlbumGrid(albums());
-    if (tab === "artists") return renderArtistGrid(artists());
-    if (tab === "playlists") return renderPlaylistGrid(playlists());
+    const sourceRef = browseSourceRef();
+    if (tab === "albums") return renderAlbumGrid(albums(), sourceRef);
+    if (tab === "artists") return renderArtistGrid(artists(), sourceRef);
+    if (tab === "playlists") return renderPlaylistGrid(musicFilteredPlaylists(), sourceRef);
     if (tab === "tracks") {
-      return renderTrackList(tracks(), (track) => {
-        void playSingleTrack(track, sourceServerId());
+      return renderTrackList(tracks(), sourceRef, (track) => {
+        if (sourceRef) void playSingleTrack(track, sourceRef.sourceId, sourceRef.userId);
       });
     }
-    return renderTrackList(favoriteTracks(), (track) => {
-      void playSingleTrack(track, sourceServerId());
+    return renderTrackList(favoriteTracks(), sourceRef, (track) => {
+      if (sourceRef) void playSingleTrack(track, sourceRef.sourceId, sourceRef.userId);
     });
   }
 
@@ -653,7 +705,9 @@ export function MusicScreen() {
                 }}
               />
             </View>
-            {musicSubTab() === "playlists" && !isPlaylistReadOnly() ? (
+            {musicSubTab() === "playlists" &&
+            browseSourceRef() &&
+            !isPlaylistReadOnly(browseSourceRef()?.sourceId) ? (
               <Button
                 style={transition()}
                 label={t("music.newPlaylist")}
@@ -669,15 +723,52 @@ export function MusicScreen() {
               icon={musicIcons.shuffle}
               variant="default"
               size="sm"
-              disabled={shuffleSource().length === 0}
-              onPress={handleShuffleAll}
+              disabled={!canShuffleBrowse()}
+              onPress={() => void handleShuffleAll()}
             />
           </View>
         </View>
+        {failedMusicDiscoverySources().length > 0 && musicServers().length > 0 ? (
+          <View class="w-full flex-row flex-wrap items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2">
+            <Text class="text-xs text-destructive">
+              {t("music.partialDiscoveryFailed")}
+            </Text>
+            <Each of={failedMusicDiscoverySources()} key={(source) => source.sourceId}>
+              {(source) => (
+                <Button
+                  style={transition()}
+                  label={`${source().name} · ${t("music.retry")}`}
+                  variant="outline"
+                  size="sm"
+                  onPress={() => void retryMusicDiscoveryForSource(source().sourceId)}
+                />
+              )}
+            </Each>
+          </View>
+        ) : null}
         <Separator />
         <View class="w-full" style={tabBodyMotion}>
           {renderBrowseContent()}
         </View>
+        {musicBrowseSnapshot() ? (
+          <View class="w-full items-center gap-2">
+            {musicBrowseMoreError() ? (
+              <Text class="text-xs text-destructive">
+                {errorMessage(musicBrowseMoreError()!)}
+              </Text>
+            ) : null}
+            {musicBrowseHasMore() || musicBrowseLoadingMore() ? (
+              <Button
+                style={transition()}
+                label={musicBrowseLoadingMore() ? t("music.loading") : t("music.loadMore")}
+                variant="outline"
+                size="sm"
+                disabled={musicBrowseLoadingMore()}
+                onPress={() => void loadMoreMusicBrowse()}
+              />
+            ) : null}
+          </View>
+        ) : null}
       </View>
     );
   }
@@ -685,7 +776,6 @@ export function MusicScreen() {
   function MusicDetailView() {
     const detailKind = computed(() => activeMusicDetail()?.kind ?? null);
     const isAlbum = computed(() => detailKind() === "album");
-    const isArtist = computed(() => detailKind() === "artist");
     const isPlaylist = computed(() => detailKind() === "playlist");
 
     const detailTracks = computed<MusicTrack[]>(() => {
@@ -699,11 +789,17 @@ export function MusicScreen() {
     const coverUrl = computed(() => {
       const detail = activeMusicDetail();
       if (!detail) return null;
-      if (detail.kind === "album") return coverFor(detail.album.Id, detail.album.ImageTags?.Primary);
-      if (detail.kind === "artist") {
-        return coverFor(detail.artist.Id, detail.artist.ImageTags?.Primary);
+      if (detail.kind === "album") {
+        return coverFor(detail.album.Id, detail.album.ImageTags?.Primary, detail.sourceId);
       }
-      return coverFor(detail.playlist.Id, detail.playlist.ImageTags?.Primary);
+      if (detail.kind === "artist") {
+        return coverFor(detail.artist.Id, detail.artist.ImageTags?.Primary, detail.sourceId);
+      }
+      return coverFor(
+        detail.playlist.Id,
+        detail.playlist.ImageTags?.Primary,
+        detail.sourceId,
+      );
     });
 
     const title = computed(() => {
@@ -834,7 +930,7 @@ export function MusicScreen() {
     });
 
     const bodyMode = computed<"error" | "loading" | "artist" | "tracks">(() => {
-      if (musicError()) return "error";
+      if (musicDetailError()) return "error";
       const detail = activeMusicDetail();
       if (!detail) return "tracks";
       const list = detail.kind === "artist" ? detail.topTracks : detail.tracks;
@@ -845,10 +941,13 @@ export function MusicScreen() {
     function playAll() {
       const detail = activeMusicDetail();
       if (!detail) return;
-      const serverId = sourceServerId();
-      if (detail.kind === "playlist") void playPlaylistAt(detail.tracks, 0, serverId);
-      else if (detail.kind === "album") void playAlbumAt(detail.tracks, 0, serverId);
-      else if (detail.topTracks.length > 0) void playAlbumAt(detail.topTracks, 0, serverId);
+      if (detail.kind === "playlist") {
+        void playPlaylistAt(detail.tracks, 0, detail.sourceId, detail.userId);
+      } else if (detail.kind === "album") {
+        void playAlbumAt(detail.tracks, 0, detail.sourceId, detail.userId);
+      } else if (detail.topTracks.length > 0) {
+        void playAlbumAt(detail.topTracks, 0, detail.sourceId, detail.userId);
+      }
     }
 
     function shuffleAll() {
@@ -858,31 +957,67 @@ export function MusicScreen() {
       if (list.length === 0) return;
       if (!shuffleEnabled()) toggleShuffle();
       const start = Math.floor(Math.random() * list.length);
-      const serverId = sourceServerId();
-      if (detail.kind === "playlist") void playPlaylistAt(detail.tracks, start, serverId);
-      else void playAlbumAt(list, start, serverId);
+      if (detail.kind === "playlist") {
+        void playPlaylistAt(detail.tracks, start, detail.sourceId, detail.userId);
+      } else {
+        void playAlbumAt(list, start, detail.sourceId, detail.userId);
+      }
     }
 
     function playTrack(track: MusicTrack) {
       const detail = activeMusicDetail();
       if (!detail) return;
-      const serverId = sourceServerId();
       if (detail.kind === "artist") {
         const index = detail.topTracks.findIndex((item) => item.Id === track.Id);
-        void playAlbumAt(detail.topTracks, Math.max(0, index), serverId);
+        void playAlbumAt(detail.topTracks, Math.max(0, index), detail.sourceId, detail.userId);
       } else if (detail.kind === "album") {
         const index = detail.tracks.findIndex((item) => item.Id === track.Id);
-        void playAlbumAt(detail.tracks, Math.max(0, index), serverId);
+        void playAlbumAt(detail.tracks, Math.max(0, index), detail.sourceId, detail.userId);
       } else {
         const index = detail.tracks.findIndex((item) => item.Id === track.Id);
-        void playPlaylistAt(detail.tracks, Math.max(0, index), serverId);
+        void playPlaylistAt(detail.tracks, Math.max(0, index), detail.sourceId, detail.userId);
       }
     }
 
     function removePlaylistTrack(track: MusicTrack) {
       const detail = activeMusicDetail();
       if (!detail || detail.kind !== "playlist") return;
-      void removeTrackFromPlaylistAction(detail.playlist.Id, track.PlaylistItemId ?? track.Id);
+      void removeTrackFromPlaylistAction(
+        detail.playlist.Id,
+        track.PlaylistItemId ?? track.Id,
+        detail.sourceId,
+        detail.userId,
+      );
+    }
+
+    function addDetailTracksToPlaylist(list: MusicTrack[]) {
+      const detail = activeMusicDetail();
+      if (!detail) return;
+      openAddTracksToPlaylist(list, detailSourceRef(detail));
+    }
+
+    function toggleDetailFavorite(track: MusicTrack) {
+      const detail = activeMusicDetail();
+      if (!detail) return;
+      void toggleTrackFavorite(track, detail.sourceId, detail.userId);
+    }
+
+    function queueNextFromDetail(track: MusicTrack) {
+      const detail = activeMusicDetail();
+      if (!detail) return;
+      playNextTrack(track, detail.sourceId, detail.userId);
+    }
+
+    function appendFromDetail(track: MusicTrack) {
+      const detail = activeMusicDetail();
+      if (!detail) return;
+      appendTrackToQueue(track, detail.sourceId, detail.userId);
+    }
+
+    function addTrackFromDetailToPlaylist(track: MusicTrack) {
+      const detail = activeMusicDetail();
+      if (!detail) return;
+      openAddToPlaylist(track, detailSourceRef(detail));
     }
 
     return (
@@ -927,12 +1062,15 @@ export function MusicScreen() {
                       role="button"
                       focusable
                       accessibilityLabel={artistName()}
-                      onPress={() =>
+                      onPress={() => {
+                        const detail = activeMusicDetail();
+                        if (!detail) return;
                         void openArtistDetail(
                           { Id: artistId()!, Name: artistName(), Type: "MusicArtist" },
-                          sourceServerId(),
-                        )
-                      }
+                          detail.sourceId,
+                          detail.userId,
+                        );
+                      }}
                     >
                       <Text class="text-base font-semibold text-foreground/90 line-clamp-1">
                         {artistName()}
@@ -980,7 +1118,7 @@ export function MusicScreen() {
                 disabled={!hasTracks()}
                 onPress={shuffleAll}
               />
-              {!isPlaylistReadOnly() ? (
+              {!isPlaylistReadOnly(activeMusicDetail()?.sourceId) ? (
                 <Button
                   class="ml-auto"
                   style={transition("colors, opacity, transform")}
@@ -989,7 +1127,7 @@ export function MusicScreen() {
                   size="icon-sm"
                   accessibilityLabel={t("music.addToPlaylist")}
                   disabled={!hasTracks()}
-                  onPress={() => openAddTracksToPlaylist(detailTracks())}
+                  onPress={() => addDetailTracksToPlaylist(detailTracks())}
                 />
               ) : null}
             </View>
@@ -997,7 +1135,7 @@ export function MusicScreen() {
         </View>
 
         {bodyMode() === "error" ? (
-          renderErrorState(retryDetail)
+          renderErrorState(musicDetailError()!, retryDetail)
         ) : bodyMode() === "loading" ? (
           renderLoadingState()
         ) : bodyMode() === "artist" ? (
@@ -1005,7 +1143,10 @@ export function MusicScreen() {
             {artistAlbums().length > 0 ? (
               <View class="w-full gap-3">
                 <Text class="text-base font-semibold text-foreground">{t("music.albums")}</Text>
-                {renderAlbumGrid(artistAlbums())}
+                {renderAlbumGrid(
+                  artistAlbums(),
+                  activeMusicDetail() ? detailSourceRef(activeMusicDetail()!) : null,
+                )}
               </View>
             ) : null}
             <View class="w-full gap-3">
@@ -1020,14 +1161,14 @@ export function MusicScreen() {
                   albumArtist={albumArtistLabel()}
                   currentTrackId={currentTrack()?.itemId}
                   onPlay={playTrack}
-                  onToggleFavorite={(track) => void toggleTrackFavorite(track, sourceServerId())}
-                  onPlayNext={(track) => {
-                    playNextTrack(track, sourceServerId());
-                  }}
-                  onAppendToQueue={(track) => {
-                    appendTrackToQueue(track, sourceServerId());
-                  }}
-                  onAddToPlaylist={isPlaylistReadOnly() ? undefined : openAddToPlaylist}
+                  onToggleFavorite={toggleDetailFavorite}
+                  onPlayNext={queueNextFromDetail}
+                  onAppendToQueue={appendFromDetail}
+                  onAddToPlaylist={
+                    isPlaylistReadOnly(activeMusicDetail()?.sourceId)
+                      ? undefined
+                      : addTrackFromDetailToPlaylist
+                  }
                 />
               )}
             </View>
@@ -1039,15 +1180,19 @@ export function MusicScreen() {
               albumArtist={albumArtistLabel()}
               currentTrackId={currentTrack()?.itemId}
               onPlay={playTrack}
-              onToggleFavorite={(track) => void toggleTrackFavorite(track, sourceServerId())}
-              onPlayNext={(track) => {
-                playNextTrack(track, sourceServerId());
-              }}
-              onAppendToQueue={(track) => {
-                appendTrackToQueue(track, sourceServerId());
-              }}
-              onAddToPlaylist={isPlaylistReadOnly() ? undefined : openAddToPlaylist}
-              onRemoveFromPlaylist={isPlaylist() && !isPlaylistReadOnly() ? removePlaylistTrack : undefined}
+              onToggleFavorite={toggleDetailFavorite}
+              onPlayNext={queueNextFromDetail}
+              onAppendToQueue={appendFromDetail}
+              onAddToPlaylist={
+                isPlaylistReadOnly(activeMusicDetail()?.sourceId)
+                  ? undefined
+                  : addTrackFromDetailToPlaylist
+              }
+              onRemoveFromPlaylist={
+                isPlaylist() && !isPlaylistReadOnly(activeMusicDetail()?.sourceId)
+                  ? removePlaylistTrack
+                  : undefined
+              }
             />
             {isAlbum() && footerText() ? (
               <View class="gap-0.5 pt-4">
@@ -1078,13 +1223,19 @@ export function MusicScreen() {
         </View>
       </Scroll>
       <MusicPlaylistDialog
-        open={playlistDialogOpen()}
-        playlists={playlists()}
-        creating={playlistDialogCreating()}
-        error={playlistDialogError()}
-        onSelectPlaylist={(playlistId) => void handleSelectPlaylist(playlistId)}
-        onCreatePlaylist={handleCreatePlaylist}
-        onClose={closePlaylistDialog}
+        open={musicPlaylistPicker().open}
+        playlists={musicPlaylistPicker().playlists}
+        loading={musicPlaylistPicker().loading}
+        creating={musicPlaylistPicker().submitting}
+        error={
+          musicPlaylistPicker().error
+            ? errorMessage(musicPlaylistPicker().error!)
+            : null
+        }
+        onRetry={() => void retryMusicPlaylistPicker()}
+        onSelectPlaylist={(playlistId) => void submitAddToMusicPlaylist(playlistId)}
+        onCreatePlaylist={(name) => void submitCreateMusicPlaylist(name)}
+        onClose={closeMusicPlaylistPicker}
       />
     </View>
   );

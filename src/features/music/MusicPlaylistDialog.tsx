@@ -1,6 +1,6 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Button, Input } from "nsh-shadcn";
+import { Button, Input, Spinner } from "nsh-shadcn";
 import { MotionDialog } from "../../components/MotionDialog";
 import { uiLayout } from "../../theme/layout";
 import { dialogPanelMotion, transition } from "../../theme/motion";
@@ -10,7 +10,9 @@ export interface MusicPlaylistDialogProps {
   open: boolean;
   playlists: MusicPlaylist[];
   creating?: boolean;
+  loading?: boolean;
   error?: string | null;
+  onRetry?: () => void;
   onSelectPlaylist: (playlistId: string) => void;
   onCreatePlaylist: (name: string) => void | Promise<void>;
   onClose: () => void;
@@ -22,7 +24,7 @@ export function MusicPlaylistDialog(props: MusicPlaylistDialogProps) {
 
   function submitNewPlaylist() {
     const name = newName().trim();
-    if (!name || props.creating) return;
+    if (!name || props.creating || props.loading) return;
     newName.set("");
     void props.onCreatePlaylist(name);
   }
@@ -67,12 +69,28 @@ export function MusicPlaylistDialog(props: MusicPlaylistDialogProps) {
         </View>
 
         {props.error ? (
-          <Text class="text-xs text-destructive">{props.error}</Text>
+          <View class="flex-row items-center gap-2">
+            <Text class="flex-1 min-w-0 text-xs text-destructive">{props.error}</Text>
+            {props.onRetry ? (
+              <Button
+                style={transition()}
+                label={t("music.retry")}
+                variant="outline"
+                size="sm"
+                onPress={props.onRetry}
+              />
+            ) : null}
+          </View>
         ) : null}
 
         <View class="gap-2">
           <Text class="text-xs font-medium text-muted-foreground">{t("music.playlists")}</Text>
-          {props.playlists.length === 0 ? (
+          {props.loading ? (
+            <View class="flex-row items-center justify-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-4 py-6">
+              <Spinner />
+              <Text class="text-xs text-muted-foreground">{t("music.loading")}</Text>
+            </View>
+          ) : props.playlists.length === 0 ? (
             <View class="items-center justify-center rounded-lg border border-border/70 bg-muted/20 px-4 py-6">
               <Text class="text-xs text-muted-foreground">{t("music.noPlaylists")}</Text>
             </View>
@@ -85,7 +103,10 @@ export function MusicPlaylistDialog(props: MusicPlaylistDialogProps) {
                     style={transition()}
                     role="button"
                     accessibilityLabel={playlist.Name}
-                    onPress={() => props.onSelectPlaylist(playlist.Id)}
+                    onPress={() => {
+                      if (props.loading || props.creating) return;
+                      props.onSelectPlaylist(playlist.Id);
+                    }}
                   >
                     <Text class="flex-1 min-w-0 text-sm font-medium text-foreground line-clamp-1">
                       {playlist.Name}
@@ -110,7 +131,7 @@ export function MusicPlaylistDialog(props: MusicPlaylistDialogProps) {
                 value={newName()}
                 placeholder={t("music.newPlaylistPlaceholder")}
                 accessibilityLabel={t("music.newPlaylistPlaceholder")}
-                disabled={Boolean(props.creating)}
+                disabled={Boolean(props.creating) || Boolean(props.loading)}
                 onSubmit={submitNewPlaylist}
                 onChange={(event) => newName.set(event.value)}
               />
@@ -123,7 +144,11 @@ export function MusicPlaylistDialog(props: MusicPlaylistDialogProps) {
               icon="plus"
               variant="default"
               size="sm"
-              disabled={newName().trim().length === 0 || Boolean(props.creating)}
+              disabled={
+                newName().trim().length === 0 ||
+                Boolean(props.creating) ||
+                Boolean(props.loading)
+              }
               onPress={submitNewPlaylist}
             />
           </View>

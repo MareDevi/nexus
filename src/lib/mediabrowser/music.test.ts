@@ -14,6 +14,7 @@ import {
   fetchMusicAlbums,
   fetchMusicArtists,
   fetchMusicPlaylists,
+  fetchMusicPlaylistsPage,
   fetchMusicTracks,
   fetchMusicViews,
   fetchPlaylistTracks,
@@ -372,6 +373,36 @@ test("music albums, artists, tracks, and playlists use flavor-prefixed endpoints
     expect(playlistUrl.searchParams.get("IncludeItemTypes")).toBe("Playlist");
     expect(playlistUrl.searchParams.get("ParentId")).toBe("view-1");
   }
+});
+
+test("fetchMusicPlaylistsPage reports raw server count while filtering audio playlists", async () => {
+  const starts: string[] = [];
+  const fetcher: FetchLike = async (url) => {
+    const parsed = new URL(String(url));
+    const start = parsed.searchParams.get("StartIndex") ?? "0";
+    starts.push(start);
+    if (start === "0") {
+      return jsonResponse({
+        Items: [
+          { Id: "pl-audio", Name: "Audio", Type: "Playlist", MediaType: "Audio" },
+          { Id: "pl-video-1", Name: "Video 1", Type: "Playlist", MediaType: "Video" },
+          { Id: "pl-video-2", Name: "Video 2", Type: "Playlist", MediaType: "Video" },
+        ],
+      });
+    }
+    return jsonResponse({
+      Items: [{ Id: "pl-audio-2", Name: "Audio 2", Type: "Playlist", MediaType: "Audio" }],
+    });
+  };
+
+  const first = await fetchMusicPlaylistsPage(JF_SESSION, { limit: 3, startIndex: 0 }, fetcher);
+  expect(first.items.map((playlist) => playlist.Id)).toEqual(["pl-audio"]);
+  expect(first.rawCount).toBe(3);
+
+  const second = await fetchMusicPlaylistsPage(JF_SESSION, { limit: 3, startIndex: 3 }, fetcher);
+  expect(second.items.map((playlist) => playlist.Id)).toEqual(["pl-audio-2"]);
+  expect(second.rawCount).toBe(1);
+  expect(starts).toEqual(["0", "3"]);
 });
 
 test("playlist CRUD preserves PlaylistItemId and uses flavor-prefixed endpoints", async () => {

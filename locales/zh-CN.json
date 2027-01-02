@@ -1142,6 +1142,16 @@
     "createPlaylist": "创建播放列表",
     "creatingPlaylist": "正在创建…",
     "playlistTracks": "%{count} 首曲目",
-    "noPlaylists": "暂无播放列表"
+    "noPlaylists": "暂无播放列表",
+    "loadMore": "加载更多",
+    "errorSessionUnavailable": "音乐服务器账号不可用",
+    "errorRequestFailed": "音乐请求失败",
+    "errorPlaybackFailed": "播放失败",
+    "errorEngineLoad": "音频引擎无法加载此曲目",
+    "errorEnginePlay": "音频引擎无法开始播放",
+    "errorPauseFailed": "无法暂停音乐播放",
+    "discoveryFailed": "无法加载音乐服务器",
+    "partialDiscoveryFailed": "部分音乐源加载失败",
+    "playlistLoadFailed": "无法加载播放列表"
   }
 }
