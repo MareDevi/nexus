@@ -14,7 +14,7 @@ import { t } from "nsh/i18n";
 import { Tab, Tabs } from "nsh/base";
 import { Button, Slider, Spinner } from "nsh-shadcn";
 import { uiLayout } from "../../theme/layout";
-import { animateLocalLayout, musicSheetMotion, musicViewTransition, reducedMotion, transition } from "../../theme/motion";
+import { animateLocalLayout, lyricLineTransition, musicSheetMotion, musicViewTransition, reducedMotion, transition } from "../../theme/motion";
 import type { MusicLyricsResult, MusicLyricLine } from "../../lib/mediabrowser/music";
 import type { AudioEngineState, MusicQueueItem, RepeatMode } from "./types";
 import { musicIcons } from "./MusicMiniDock";
@@ -491,15 +491,24 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                       }}
                       onLayout={(e) => lyricsViewport.set(e.bounds.size.height)}
                     >
-                      <View class="w-full gap-6 py-16">
+                      <View class="w-full gap-6 py-24">
                         {lyricLines().map((line, index) => {
-                          const isActive = activeLyric() === index;
                           const startSeconds = line.startSeconds;
                           const seekable = typeof startSeconds === "number";
+                          const lineClass = () => {
+                            const active = activeLyric();
+                            if (active === index) {
+                              return "text-3xl font-bold leading-snug text-foreground text-left";
+                            }
+                            if (active >= 0 && Math.abs(active - index) === 1) {
+                              return "text-3xl font-bold leading-snug text-foreground/45 hover:text-foreground/75 text-left";
+                            }
+                            return "text-3xl font-bold leading-snug text-foreground/25 hover:text-foreground/65 text-left";
+                          };
                           return (
                             <View
                               class="w-full items-start rounded-xl px-2 py-1 hover:bg-secondary/20"
-                              style={transition("colors, opacity, transform")}
+                              style={lyricLineTransition()}
                               role={seekable ? "button" : undefined}
                               focusable={seekable}
                               onPress={
@@ -515,12 +524,8 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
                               }}
                             >
                               <Text
-                                class={
-                                  isActive
-                                    ? "text-4xl font-bold leading-snug text-foreground text-left"
-                                    : "text-3xl font-semibold leading-snug text-foreground/30 hover:text-foreground/65 text-left"
-                                }
-                                style={transition("colors, opacity, transform")}
+                                class={lineClass()}
+                                style={lyricLineTransition()}
                               >
                                 {line.text}
                               </Text>

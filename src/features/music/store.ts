@@ -123,7 +123,7 @@ const defaultMusicStoreDeps: MusicStoreDeps = {
   reportMusicPlaybackProgress,
   reportMusicPlaybackStopped,
   setItemFavorite,
-  pollIntervalMs: 350,
+  pollIntervalMs: 120,
 };
 
 let musicStoreDeps: MusicStoreDeps = { ...defaultMusicStoreDeps };

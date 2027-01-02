@@ -73,6 +73,14 @@ export function transition(property = "colors, opacity") {
   } as const;
 }
 
+export function lyricLineTransition() {
+  return {
+    transitionProperty: "colors, opacity, transform",
+    transitionDuration: reducedMotion() ? 0 : duration.heartbeat,
+    transitionTimingFunction: "ease-out",
+  } as const;
+}
+
 export function animateLocalLayout(
   node: { animateLayout?: (transition?: LayoutAnimationAnimation) => void } | null | undefined,
   spring: { stiffness: number; damping: number; mass: number } = springs.spatial.gentle,
