@@ -8,12 +8,13 @@ import {
   Text,
   View,
   type ScrollRef,
+  type ViewRef,
 } from "nsh";
 import { t } from "nsh/i18n";
 import { Tab, Tabs } from "nsh/base";
 import { Button, Slider, Spinner } from "nsh-shadcn";
 import { uiLayout } from "../../theme/layout";
-import { contentMotion, reducedMotion, transition } from "../../theme/motion";
+import { animateLocalLayout, contentMotion, reducedMotion, transition } from "../../theme/motion";
 import type { MusicLyricsResult, MusicLyricLine } from "../../lib/mediabrowser/music";
 import type { AudioEngineState, MusicQueueItem, RepeatMode } from "./types";
 import { musicIcons } from "./MusicMiniDock";
@@ -164,6 +165,19 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
   const lyricLines = () => props.lyrics?.lines ?? [];
   const isSynced = () => Boolean(props.lyrics?.synced);
   const activeLyric = computed(() => activeLyricIndex(lyricLines(), props.positionSeconds));
+  const showRightPane = computed(
+    () => activeTab() === "queue" || Boolean(props.lyricsLoading) || lyricLines().length > 0,
+  );
+
+  let splitContainerRef: ViewRef | null = null;
+  let lastSplitVisible: boolean | null = null;
+  effect(() => {
+    const visible = showRightPane();
+    if (lastSplitVisible !== null && lastSplitVisible !== visible) {
+      animateLocalLayout(splitContainerRef);
+    }
+    lastSplitVisible = visible;
+  });
 
   let lyricsScrollRef: ScrollRef | null = null;
   const lyricOffsets: number[] = [];
@@ -250,10 +264,13 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
           </Text>
         </View>
 
-        {/* Full-width 50/50 split: Left half album cover & controls, Right half lyrics / queue */}
+        {/* Full-width 50/50 split when lyrics/queue are visible; centered album art when no lyrics */}
         <View
+          ref={(r) => {
+            splitContainerRef = r;
+          }}
           class="flex-1 min-h-0 w-full flex-row items-stretch"
-          style={{ minHeight: 0, gap: uiLayout.music.nowPlaying.columnGap }}
+          style={{ minHeight: 0, gap: showRightPane() ? uiLayout.music.nowPlaying.columnGap : 0 }}
         >
           {/* Left half: centered album art, metadata, progress, transport */}
           <View class="flex-1 min-w-0 items-center justify-center">
@@ -424,7 +441,8 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
             </View>
           </View>
 
-          {/* Right half: unobstructed Apple Music-style lyrics or queue */}
+          {/* Right half: unobstructed Apple Music-style lyrics or queue (hidden when no lyrics so cover centers) */}
+          {showRightPane() ? (
           <View
             class="flex-1 min-w-0 min-h-0 flex-col"
             style={{
@@ -603,6 +621,7 @@ export function NowPlayingOverlay(props: NowPlayingOverlayProps) {
               )}
             </View>
           </View>
+          ) : null}
         </View>
 
         {/* Bottom-right Lyrics / Queue switcher (out of the lyrics' way, Apple Music style) */}
