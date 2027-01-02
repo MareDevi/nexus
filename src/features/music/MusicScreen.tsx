@@ -13,7 +13,6 @@ import { ticksToSeconds } from "../../lib/mediabrowser/playback";
 import { uiLayout } from "../../theme/layout";
 import { cardFeedback, contentMotion, reducedMotion, transition } from "../../theme/motion";
 import { musicIcons } from "./MusicMiniDock";
-import { MusicMeshBackdrop } from "./MusicMeshBackdrop";
 import { MusicPlaylistDialog } from "./MusicPlaylistDialog";
 import { MusicTrackList } from "./MusicTrackList";
 import {
@@ -980,18 +979,6 @@ export function MusicScreen() {
 
   return (
     <View class="flex-1 bg-background" style={{ flex: 1 }}>
-      {activeMusicDetail() ? (
-        <View
-          class="absolute inset-0 overflow-hidden"
-          style={{
-            position: "absolute",
-            pointerEvents: "none",
-            maskImage: uiLayout.music.screen.detailBackdropMask,
-          }}
-        >
-          <MusicMeshBackdrop coverUrl={detailCoverUrl(activeMusicDetail()!)} />
-        </View>
-      ) : null}
       <Scroll
         class="flex-1"
         smoothWheel
