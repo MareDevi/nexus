@@ -42,7 +42,7 @@ export function AboutSection() {
   return (
     <View class="gap-6">
       <View class="flex-row items-center gap-4">
-        <NexusBrand />
+        <NexusBrand showName={false} />
         <View class="gap-0.5">
           <Text class="text-foreground font-semibold text-xl">{appName}</Text>
           <Text class="text-muted-foreground text-xs font-mono">
