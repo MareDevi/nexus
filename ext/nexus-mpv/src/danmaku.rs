@@ -4,9 +4,12 @@
 //! discrete playback transitions (seek, pause/resume, rate change, or drift correction),
 //! enabling smooth 120Hz / 144Hz / 240Hz rendering on both Linux and Windows.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::Value as JsonValue;
+
+pub(crate) const CLOCK_DRIFT_RESYNC_SEC: f64 = 0.25;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DanmakuMode {
@@ -27,11 +30,12 @@ impl DanmakuMode {
 
 #[derive(Debug, Clone)]
 pub(crate) struct DanmakuItem {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub id: u64,
     pub time_sec: f64,
     pub mode: DanmakuMode,
     pub color_rgb: u32,
-    pub text: String,
+    pub text: Arc<str>,
     pub font_size: f32,
 }
 
@@ -77,6 +81,7 @@ pub(crate) struct DanmakuConfig {
     pub max_on_screen: usize,
     pub offset_sec: f64,
     pub blocked_keywords: Vec<String>,
+    blocked_revision: u64,
 }
 
 impl Default for DanmakuConfig {
@@ -90,6 +95,7 @@ impl Default for DanmakuConfig {
             max_on_screen: 80,
             offset_sec: 0.0,
             blocked_keywords: Vec::new(),
+            blocked_revision: 0,
         }
     }
 }
@@ -99,17 +105,25 @@ impl DanmakuConfig {
         if let Some(v) = value.get("enabled").and_then(JsonValue::as_bool) {
             self.enabled = v;
         }
-        if let Some(v) = value.get("opacity").and_then(JsonValue::as_f64) {
+        if let Some(v) = value.get("opacity").and_then(JsonValue::as_f64)
+            && v.is_finite()
+        {
             self.opacity = (v as f32).clamp(0.1, 1.0);
         }
-        if let Some(v) = value.get("fontScale").and_then(JsonValue::as_f64) {
+        if let Some(v) = value.get("fontScale").and_then(JsonValue::as_f64)
+            && v.is_finite()
+        {
             self.font_scale = (v as f32).clamp(0.5, 2.5);
         }
-        if let Some(v) = value.get("speedPxPerSec").and_then(JsonValue::as_f64) {
-            self.speed_px_per_sec = (v as f32).clamp(80.0, 600.0);
+        if let Some(v) = value.get("speedPxPerSec").and_then(JsonValue::as_f64)
+            && v.is_finite()
+        {
+            self.speed_px_per_sec = (v as f32).clamp(60.0, 600.0);
         }
-        if let Some(v) = value.get("areaRatio").and_then(JsonValue::as_f64) {
-            self.area_ratio = (v as f32).clamp(0.15, 1.0);
+        if let Some(v) = value.get("areaRatio").and_then(JsonValue::as_f64)
+            && v.is_finite()
+        {
+            self.area_ratio = (v as f32).clamp(0.1, 1.0);
         }
         if let Some(v) = value.get("maxOnScreen").and_then(JsonValue::as_u64) {
             self.max_on_screen = (v as usize).clamp(10, 300);
@@ -120,11 +134,20 @@ impl DanmakuConfig {
             self.offset_sec = v.clamp(-30.0, 30.0);
         }
         if let Some(arr) = value.get("blockedKeywords").and_then(JsonValue::as_array) {
-            self.blocked_keywords = arr
+            let mut next = Vec::with_capacity(arr.len());
+            for kw in arr
                 .iter()
-                .filter_map(|v| v.as_str().map(|s| s.trim().to_ascii_lowercase()))
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_lowercase()))
                 .filter(|s| !s.is_empty())
-                .collect();
+            {
+                if !next.contains(&kw) {
+                    next.push(kw);
+                }
+            }
+            if next != self.blocked_keywords {
+                self.blocked_keywords = next;
+                self.blocked_revision = self.blocked_revision.wrapping_add(1);
+            }
         }
     }
 }
@@ -174,6 +197,44 @@ impl MonotonicClock {
         };
     }
 
+    /// Re-anchors the clock only on discrete state transitions (seek, pause/resume, rate
+    /// change) or when measured drift exceeds `drift_threshold_sec`, preventing periodic
+    /// `time-pos` reports from introducing 5Hz jitter into high-refresh rendering.
+    pub(crate) fn sync_if_needed(
+        &mut self,
+        media_sec: f64,
+        paused: bool,
+        rate: f64,
+        is_seek: bool,
+        now: Instant,
+        drift_threshold_sec: f64,
+    ) -> bool {
+        let clamped_sec = if media_sec.is_finite() && media_sec >= 0.0 {
+            media_sec
+        } else {
+            0.0
+        };
+        let clamped_rate = if rate.is_finite() && rate > 0.0 {
+            rate.clamp(0.25, 4.0)
+        } else {
+            1.0
+        };
+
+        let discrete_change =
+            is_seek || paused != self.paused || (clamped_rate - self.rate).abs() > 1e-4;
+        let drifted = if paused {
+            (clamped_sec - self.anchor_media_sec).abs() > 1e-3
+        } else {
+            (self.now_sec(now) - clamped_sec).abs() > drift_threshold_sec
+        };
+
+        if !discrete_change && !drifted {
+            return false;
+        }
+        self.sync(clamped_sec, paused, clamped_rate, now);
+        true
+    }
+
     pub(crate) fn is_paused(&self) -> bool {
         self.paused
     }
@@ -194,9 +255,9 @@ struct ActiveComment {
 
 #[derive(Debug, Clone)]
 pub(crate) struct VisibleDanmaku {
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(test)]
     pub id: u64,
-    pub text: String,
+    pub text: Arc<str>,
     pub color_rgb: u32,
     pub font_size: f32,
     pub x: f32,
@@ -213,6 +274,8 @@ pub(crate) struct DanmakuEngine {
     last_media_sec: f64,
     last_viewport: (f32, f32),
     last_layout: Option<LayoutSignature>,
+    pending_seek: Option<f64>,
+    applied_blocked_revision: u64,
     stats: DanmakuStats,
 }
 
@@ -227,6 +290,8 @@ impl Default for DanmakuEngine {
             last_media_sec: 0.0,
             last_viewport: (0.0, 0.0),
             last_layout: None,
+            pending_seek: None,
+            applied_blocked_revision: 0,
             stats: DanmakuStats::default(),
         }
     }
@@ -234,21 +299,11 @@ impl Default for DanmakuEngine {
 
 impl DanmakuEngine {
     fn effective_time(&self, media_sec: f64) -> f64 {
-        (media_sec - self.config.offset_sec).max(0.0)
+        media_sec - self.config.offset_sec
     }
 
-    fn viewport_or_default(&self) -> (f32, f32) {
-        let vw = if self.last_viewport.0 > 1.0 {
-            self.last_viewport.0
-        } else {
-            1920.0
-        };
-        let vh = if self.last_viewport.1 > 1.0 {
-            self.last_viewport.1
-        } else {
-            1080.0
-        };
-        (vw, vh)
+    fn has_real_viewport(&self) -> bool {
+        self.last_viewport.0 > 1.0 && self.last_viewport.1 > 1.0
     }
 
     fn layout_signature(&self, viewport_w: f32, viewport_h: f32) -> LayoutSignature {
@@ -282,9 +337,38 @@ impl DanmakuEngine {
 
     pub(crate) fn apply_config_json(&mut self, value: &JsonValue) {
         self.config.apply_json(value);
-        if value.get("blockedKeywords").is_some() {
-            self.prune_blocked_active();
+        self.sync_blocked_filter_if_changed();
+    }
+
+    pub(crate) fn sync_clock(
+        &mut self,
+        media_sec: f64,
+        paused: bool,
+        rate: f64,
+        is_seek: bool,
+        now: Instant,
+    ) -> bool {
+        let changed = self.clock.sync_if_needed(
+            media_sec,
+            paused,
+            rate,
+            is_seek,
+            now,
+            CLOCK_DRIFT_RESYNC_SEC,
+        );
+        if is_seek {
+            self.seek_to(media_sec);
+            return true;
         }
+        changed
+    }
+
+    fn sync_blocked_filter_if_changed(&mut self) {
+        if self.applied_blocked_revision == self.config.blocked_revision {
+            return;
+        }
+        self.applied_blocked_revision = self.config.blocked_revision;
+        self.prune_blocked_active();
     }
 
     fn prune_blocked_active(&mut self) {
@@ -323,7 +407,7 @@ impl DanmakuEngine {
 
         match item.mode {
             DanmakuMode::Scroll => {
-                let speed = self.config.speed_px_per_sec.max(80.0);
+                let speed = self.config.speed_px_per_sec.max(60.0);
                 let duration = ((viewport_w + est_width) / speed) as f64;
                 if let Some(min_end) = min_end_sec
                     && item_time + duration < min_end
@@ -372,6 +456,7 @@ impl DanmakuEngine {
         self.cursor = 0;
         self.last_media_sec = 0.0;
         self.last_layout = None;
+        self.pending_seek = None;
         let Some(arr) = value.as_array() else {
             self.items.clear();
             return 0;
@@ -410,7 +495,7 @@ impl DanmakuEngine {
                 time_sec,
                 mode,
                 color_rgb,
-                text: trimmed.to_owned(),
+                text: Arc::from(trimmed),
                 font_size,
             });
         }
@@ -431,21 +516,41 @@ impl DanmakuEngine {
         self.cursor = 0;
         self.last_media_sec = 0.0;
         self.last_layout = None;
+        self.pending_seek = None;
     }
 
     pub(crate) fn seek_to(&mut self, media_sec: f64) {
-        self.stats.seek_count += 1;
-        self.active.clear();
         let raw_sec = media_sec.max(0.0);
+        if !self.has_real_viewport() {
+            // Defer lane assignment until the first frame provides actual logical bounds.
+            self.active.clear();
+            self.cursor = 0;
+            self.last_media_sec = self.effective_time(raw_sec);
+            self.last_layout = None;
+            self.pending_seek = Some(raw_sec);
+            return;
+        }
+        self.seek_to_with_viewport(raw_sec, self.last_viewport.0, self.last_viewport.1);
+    }
+
+    fn seek_to_with_viewport(&mut self, raw_sec: f64, vw: f32, vh: f32) {
+        self.stats.seek_count += 1;
+        self.pending_seek = None;
+        self.active.clear();
         let effective_sec = self.effective_time(raw_sec);
         self.last_media_sec = effective_sec;
+        self.last_layout = Some(self.layout_signature(vw, vh));
         if self.items.is_empty() {
             self.cursor = 0;
             return;
         }
 
-        let (vw, vh) = self.viewport_or_default();
-        let speed = self.config.speed_px_per_sec.max(80.0);
+        if effective_sec < 0.0 {
+            self.cursor = 0;
+            return;
+        }
+
+        let speed = self.config.speed_px_per_sec.max(60.0);
         let max_scroll_duration = f64::from((vw + 1200.0) / speed).clamp(6.0, 25.0);
         let lookback_window = FIXED_DURATION_SEC.max(max_scroll_duration);
         let lookback_start = (effective_sec - lookback_window).max(0.0);
@@ -492,7 +597,7 @@ impl DanmakuEngine {
         if !self.config.enabled || !self.has_items() || self.clock.is_paused() {
             return None;
         }
-        if self.has_active() {
+        if self.has_active() || self.pending_seek.is_some() {
             return Some(0);
         }
         let next_item = self.items.get(self.cursor)?;
@@ -528,22 +633,25 @@ impl DanmakuEngine {
 
         let sig = self.layout_signature(viewport_w, viewport_h);
         let layout_changed = self.last_layout.is_some_and(|prev| prev != sig);
-        self.last_layout = Some(sig);
+        let had_pending_seek = self.pending_seek.take().is_some();
 
         let forward_jump_threshold = (2.5 * self.clock.rate()).max(2.5);
-        if layout_changed
+        if had_pending_seek
+            || layout_changed
             || effective_sec + 0.25 < self.last_media_sec
             || effective_sec - self.last_media_sec > forward_jump_threshold
         {
-            self.seek_to(raw_media_sec);
+            self.seek_to_with_viewport(raw_media_sec, viewport_w, viewport_h);
+        } else {
+            self.last_layout = Some(sig);
+            self.last_media_sec = effective_sec;
         }
-        self.last_media_sec = effective_sec;
 
-        // Drop expired comments and enforce live keyword filter
+        // Drop expired comments; only re-run keyword filter when keywords actually changed.
         self.active.retain(|c| {
             effective_sec >= c.spawn_time && effective_sec <= c.spawn_time + c.duration
         });
-        self.prune_blocked_active();
+        self.sync_blocked_filter_if_changed();
 
         let metrics = self.layout_metrics(viewport_h);
 
@@ -594,9 +702,9 @@ impl DanmakuEngine {
                 }
             };
             out.push(VisibleDanmaku {
-                #[cfg(any(target_os = "linux", test))]
+                #[cfg(test)]
                 id: item.id,
-                text: item.text.clone(),
+                text: Arc::clone(&item.text),
                 color_rgb: item.color_rgb,
                 font_size: scaled_font,
                 x,
@@ -636,11 +744,10 @@ impl DanmakuEngine {
                             occupied = true;
                             break;
                         }
-                        // Prevent rear-end catch-up before previous comment leaves left edge
+                        // Guard against rear-end catch-up if durations diverge across comments.
                         let prev_remaining = (c.spawn_time + c.duration - now_sec).max(0.0);
                         let new_speed = (viewport_w + new_width) as f64 / new_duration.max(0.1);
-                        let new_travel = new_speed * prev_remaining;
-                        if new_travel > viewport_w as f64 {
+                        if new_speed * prev_remaining > viewport_w as f64 {
                             occupied = true;
                             break;
                         }
@@ -676,7 +783,7 @@ fn text_matches_keywords(text: &str, keywords: &[String]) -> bool {
     if keywords.is_empty() {
         return false;
     }
-    let lower = text.to_ascii_lowercase();
+    let lower = text.to_lowercase();
     keywords.iter().any(|kw| lower.contains(kw))
 }
 
@@ -792,7 +899,7 @@ mod tests {
         engine.clock.sync(2.0, false, 1.0, t0);
         engine.seek_to(2.0);
         let frame = engine.step(1280.0, 720.0, t0);
-        let texts: Vec<&str> = frame.iter().map(|d| d.text.as_str()).collect();
+        let texts: Vec<&str> = frame.iter().map(|d| d.text.as_ref()).collect();
         assert_eq!(frame.len(), 3);
         assert!(texts.contains(&"Scroll msg"));
         assert!(texts.contains(&"Top msg"));
@@ -808,13 +915,13 @@ mod tests {
         ]));
         let now = Instant::now();
         engine.clock.sync(0.0, false, 1.0, now);
-        assert_eq!(engine.step(1280.0, 720.0, now)[0].text, "opening");
+        assert_eq!(&*engine.step(1280.0, 720.0, now)[0].text, "opening");
 
         let resumed = now + Duration::from_millis(200);
         engine.clock.sync(900.5, false, 1.0, resumed);
         let frame = engine.step(1280.0, 720.0, resumed);
         assert_eq!(frame.len(), 1);
-        assert_eq!(frame[0].text, "resumed");
+        assert_eq!(&*frame[0].text, "resumed");
     }
 
     #[test]
@@ -841,7 +948,7 @@ mod tests {
         engine.clock.sync(1.6, false, 1.5, t2);
         let resumed_frame = engine.step(1280.0, 720.0, t2 + Duration::from_millis(400));
         assert_eq!(resumed_frame.len(), 1);
-        assert_eq!(resumed_frame[0].text, "Steady scroll");
+        assert_eq!(&*resumed_frame[0].text, "Steady scroll");
         assert!(resumed_frame[0].x < paused_frame[0].x);
     }
 
@@ -862,7 +969,7 @@ mod tests {
         let t1 = t0 + Duration::from_millis(1700);
         let delayed = engine.step(1280.0, 720.0, t1);
         assert_eq!(delayed.len(), 1);
-        assert_eq!(delayed[0].text, "Delayed comment");
+        assert_eq!(&*delayed[0].text, "Delayed comment");
     }
 
     #[test]
@@ -973,7 +1080,7 @@ mod tests {
             .apply_json(&json!({ "blockedKeywords": ["spoiler"] }));
         let after = engine.step(1280.0, 720.0, t0 + Duration::from_millis(100));
         assert_eq!(after.len(), 1);
-        assert_eq!(after[0].text, "Safe comment");
+        assert_eq!(&*after[0].text, "Safe comment");
         assert_eq!(engine.stats().dropped_blocked, 1);
     }
 
@@ -1052,5 +1159,83 @@ mod tests {
         assert!(empty_frame.is_empty());
         assert!(!engine.has_active());
         assert_eq!(engine.next_wake_delay_ms(t2), None);
+    }
+
+    #[test]
+    fn positive_offset_does_not_freeze_zero_second_comments_or_wake_early() {
+        let mut engine = DanmakuEngine::default();
+        engine.apply_config_json(&json!({ "offsetSec": 5.0 }));
+        engine.load_json(&json!([
+            { "time": 0.0, "mode": "top", "color": 0xFFFFFF, "text": "Opening", "fontSize": 24 }
+        ]));
+
+        let t0 = Instant::now();
+        engine.sync_clock(1.0, false, 1.0, true, t0);
+        // media_sec=1.0 with offset=+5.0 => effective=-4.0; Opening must NOT appear yet.
+        let early = engine.step(1280.0, 720.0, t0);
+        assert!(early.is_empty());
+        // Wake delay should accurately wait 4000ms until media_sec=5.0.
+        assert_eq!(engine.next_wake_delay_ms(t0), Some(4000));
+
+        // At media_sec=5.2 (effective=0.2), Opening appears cleanly.
+        let on_time = engine.step(1280.0, 720.0, t0 + Duration::from_millis(4200));
+        assert_eq!(on_time.len(), 1);
+        assert_eq!(&*on_time[0].text, "Opening");
+    }
+
+    #[test]
+    fn initial_seek_before_first_step_uses_real_viewport_not_1080p_default() {
+        let mut engine = DanmakuEngine::default();
+        engine.apply_config_json(&json!({ "areaRatio": 0.5, "fontScale": 1.0 }));
+        let mut rows = Vec::new();
+        for i in 0..12 {
+            rows.push(json!({
+                "time": 1.0,
+                "mode": "bottom",
+                "color": 0x00FF00,
+                "text": format!("Bottom {i}"),
+                "fontSize": 24
+            }));
+        }
+        engine.load_json(&JsonValue::Array(rows));
+
+        let t0 = Instant::now();
+        // Seek arrives BEFORE any step() provides the real 1280x720 viewport.
+        engine.sync_clock(1.5, false, 1.0, true, t0);
+        let frame = engine.step(1280.0, 720.0, t0);
+        let metrics = engine.layout_metrics(720.0);
+        assert_eq!(frame.len(), metrics.total_lanes);
+
+        // No comment may exceed 720p area_bottom or collapse onto a duplicate Y lane.
+        let mut ys: Vec<i32> = Vec::new();
+        for item in &frame {
+            assert!(item.y >= TOP_PAD);
+            assert!(item.y + metrics.line_height <= metrics.area_bottom + 1e-3);
+            ys.push(item.y.round() as i32);
+        }
+        ys.sort_unstable();
+        ys.dedup();
+        assert_eq!(ys.len(), frame.len());
+    }
+
+    #[test]
+    fn sync_clock_ignores_small_position_jitter_and_resyncs_on_drift_or_state_change() {
+        let mut engine = DanmakuEngine::default();
+        let t0 = Instant::now();
+        assert!(engine.sync_clock(10.0, false, 1.0, true, t0));
+
+        // 200ms later, mpv reports a slightly lagged position (10.16s vs clock 10.20s, drift 40ms).
+        let t1 = t0 + Duration::from_millis(200);
+        assert!(!engine.sync_clock(10.16, false, 1.0, false, t1));
+        assert!((engine.clock.now_sec(t1) - 10.20).abs() < 1e-6);
+
+        // Drift above 250ms triggers a re-anchor.
+        let t2 = t0 + Duration::from_millis(400);
+        assert!(engine.sync_clock(11.0, false, 1.0, false, t2));
+        assert!((engine.clock.now_sec(t2) - 11.0).abs() < 1e-6);
+
+        // Pause transition always triggers re-anchor even with zero drift.
+        assert!(engine.sync_clock(11.0, true, 1.0, false, t2));
+        assert!(engine.clock.is_paused());
     }
 }
