@@ -88,7 +88,7 @@ import type { EmbyMediaItem } from "./src/lib/emby/media";
 import type { EmbyServerConfig, MediaServerKind } from "./src/lib/emby/types";
 import type { PlaybackSelection } from "./src/lib/emby/playback";
 import type { MergedWorkSource, SourceIdentity } from "./src/sources/catalog";
-import { activeServer, bootstrapAppState } from "./src/lib/config";
+import { activeServer, bootstrapAppState, multiServerBrowseEnabled } from "./src/lib/config";
 
 installGlobalErrorCapture();
 installGlobalFetchLogging();
@@ -114,7 +114,11 @@ function App() {
   const settingsBackScreen = signal<Exclude<AppScreen, "player" | "settings">>("shell");
   const route = signal<TopRoute>("home");
   const pureMusicOnly = computed(
-    () => hasAnyMusicLibrary() && activeLibraryViews().length > 0 && !hasAnyVideoLibrary(),
+    () =>
+      !multiServerBrowseEnabled() &&
+      hasAnyMusicLibrary() &&
+      activeLibraryViews().length > 0 &&
+      !hasAnyVideoLibrary(),
   );
   const musicOverlayPlaylistOpen = signal(false);
   const musicOverlayPlaylistError = signal<string | null>(null);
